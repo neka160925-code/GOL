@@ -184,7 +184,7 @@ fun LiveMatchesScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "En cuanto comience cualquier encuentro de LaLiga, Premier, Champions, Serie A, Bundesliga, Ligue 1, Liga MX o Libertadores aparecerá aquí automáticamente.",
+                            text = "En cuanto comience cualquier encuentro en vivo en las ligas y copas del mundo aparecerá aquí automáticamente.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center

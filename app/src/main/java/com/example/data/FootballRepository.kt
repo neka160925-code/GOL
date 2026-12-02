@@ -51,48 +51,63 @@ class FootballRepository {
     private var serverTodayYyyyMmDd: String? = null
 
     suspend fun fetchLiveMatchesAllLeagues(): List<FootballMatch> = withContext(Dispatchers.IO) {
-        val slugs = SupportedLeagues.LEAGUES.map { it.slug }
         coroutineScope {
-            val standingsDeferred = slugs.map { slug ->
-                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+            // Query ESPN global soccer scoreboard ("all") so live matches from EVERY league/cup worldwide appear immediately
+            val globalDeferred = async(Dispatchers.IO) {
+                runCatching { fetchScoreboardForLeague("all", null) }
             }
-            val matchesDeferred = slugs.map { slug ->
+            val topDeferred = SupportedLeagues.TOP_GLOBAL_SLUGS.map { slug ->
                 async(Dispatchers.IO) {
                     runCatching { fetchScoreboardForLeague(slug, null) }
                 }
             }
-            val standingsMap = standingsDeferred.awaitAll().toMap()
-            val results = matchesDeferred.awaitAll()
-            if (results.all { it.isFailure }) {
-                val firstErr = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+
+            val globalRes = globalDeferred.await()
+            val topRes = topDeferred.awaitAll()
+            val allResults = listOf(globalRes) + topRes
+
+            if (allResults.all { it.isFailure }) {
+                val firstErr = allResults.firstNotNullOfOrNull { it.exceptionOrNull() }
                 throw firstErr ?: IllegalStateException("No se pudo conectar para obtener partidos en vivo.")
             }
-            results.flatMap { it.getOrDefault(emptyList()) }
+
+            // Prefer detailed league-specific items over generic "all" items when deduplicating by match id
+            val combinedLive = (topRes.flatMap { it.getOrDefault(emptyList()) } +
+                globalRes.getOrDefault(emptyList()))
                 .filter { it.status == MatchStatus.LIVE }
-                .map { match ->
-                    val leagueTable = standingsMap[match.leagueSlug].orEmpty()
-                    val homeRow = leagueTable.find {
-                        it.teamId == match.homeTeam.id || it.teamName.equals(match.homeTeam.name, true)
-                    }
-                    val awayRow = leagueTable.find {
-                        it.teamId == match.awayTeam.id || it.teamName.equals(match.awayTeam.name, true)
-                    }
-                    val updatedPred = PoissonPredictionEngine.calculatePrediction(
-                        homeTeam = match.homeTeam,
-                        awayTeam = match.awayTeam,
-                        homeStanding = homeRow,
-                        awayStanding = awayRow,
-                        status = match.status,
-                        currentMinute = match.currentMinute,
-                        liveStats = match.stats
-                    )
-                    match.copy(
-                        homeStanding = homeRow,
-                        awayStanding = awayRow,
-                        prediction = updatedPred
-                    )
+                .distinctBy { it.id }
+
+            val activeSlugs = combinedLive.map { it.leagueSlug }
+                .filter { it != "all" }
+                .distinct()
+            val standingsDeferred = activeSlugs.map { slug ->
+                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+            }
+            val standingsMap = standingsDeferred.awaitAll().toMap()
+
+            combinedLive.map { match ->
+                val leagueTable = standingsMap[match.leagueSlug].orEmpty()
+                val homeRow = leagueTable.find {
+                    it.teamId == match.homeTeam.id || it.teamName.equals(match.homeTeam.name, true)
                 }
-                .sortedByDescending { it.currentMinute }
+                val awayRow = leagueTable.find {
+                    it.teamId == match.awayTeam.id || it.teamName.equals(match.awayTeam.name, true)
+                }
+                val updatedPred = PoissonPredictionEngine.calculatePrediction(
+                    homeTeam = match.homeTeam,
+                    awayTeam = match.awayTeam,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    status = match.status,
+                    currentMinute = match.currentMinute,
+                    liveStats = match.stats
+                )
+                match.copy(
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    prediction = updatedPred
+                )
+            }.sortedByDescending { it.currentMinute }
         }
     }
 
@@ -149,18 +164,25 @@ class FootballRepository {
                 }
             }
 
+            val globalLiveDeferred = if (leagueSlug == "all" && dateOption == DateFilterOption.TODAY) {
+                async(Dispatchers.IO) {
+                    runCatching { fetchScoreboardForLeague("all", null) }.getOrDefault(emptyList())
+                        .filter { it.status == MatchStatus.LIVE }
+                }
+            } else null
+
             val standingsMap = standingsDeferred.awaitAll().toMap()
             val results = matchesDeferred.awaitAll()
 
             val allFailed = results.all { it.isFailure }
-            if (allFailed) {
+            if (allFailed && globalLiveDeferred == null) {
                 val firstErr = results.firstNotNullOfOrNull { it.exceptionOrNull() }
                 throw firstErr ?: IllegalStateException("No se pudo conectar con el servidor deportivo.")
             }
 
-            val rawMatches = results
-                .flatMap { it.getOrDefault(emptyList()) }
-                .distinctBy { "${it.leagueSlug}_${it.id}" }
+            val globalLive = globalLiveDeferred?.await().orEmpty()
+            val rawMatches = (results.flatMap { it.getOrDefault(emptyList()) } + globalLive)
+                .distinctBy { it.id }
             val allMatches = if (dateOption == DateFilterOption.PAST_WEEK) {
                 rawMatches.filter { it.status == MatchStatus.POST }
             } else {
@@ -219,16 +241,17 @@ class FootballRepository {
         val body = executeGet(url) ?: return@withContext null
         val parsed = parseMatchSummary(body, leagueSlug, eventId, standings) ?: return@withContext null
 
+        val effectiveSlug = parsed.leagueSlug.takeIf { it != "all" } ?: leagueSlug
         // Fetch previous match goals/history for both teams concurrently
         coroutineScope {
             val homeFormDef = async(Dispatchers.IO) {
                 runCatching {
-                    fetchTeamRecentForm(leagueSlug, parsed.homeTeam.id, parsed.homeTeam.shortName, parsed.id)
+                    fetchTeamRecentForm(effectiveSlug, parsed.homeTeam.id, parsed.homeTeam.shortName, parsed.id)
                 }.getOrNull()
             }
             val awayFormDef = async(Dispatchers.IO) {
                 runCatching {
-                    fetchTeamRecentForm(leagueSlug, parsed.awayTeam.id, parsed.awayTeam.shortName, parsed.id)
+                    fetchTeamRecentForm(effectiveSlug, parsed.awayTeam.id, parsed.awayTeam.shortName, parsed.id)
                 }.getOrNull()
             }
             parsed.copy(
@@ -341,6 +364,12 @@ class FootballRepository {
         val oddsDetails = comp.optJSONArray("odds")?.optJSONObject(0)?.optString("details").orEmpty()
 
         val (stageLabel, isKnockoutStage) = extractKnockoutStage(ev = ev, comp = comp, header = null)
+        val (resolvedLeagueSlug, resolvedLeagueName) = resolveEventLeague(
+            ev = ev,
+            comp = comp,
+            defaultSlug = leagueSlug,
+            defaultName = leagueName
+        )
 
         val pred = PoissonPredictionEngine.calculatePrediction(
             homeTeam = homeTeam,
@@ -354,8 +383,8 @@ class FootballRepository {
 
         return FootballMatch(
             id = id,
-            leagueSlug = leagueSlug,
-            leagueName = leagueName,
+            leagueSlug = resolvedLeagueSlug,
+            leagueName = resolvedLeagueName,
             dateIso = dateIso,
             localTimeDisplay = localTime,
             localDateDisplay = localDate,
@@ -384,8 +413,14 @@ class FootballRepository {
         val root = JSONObject(body)
         val header = root.optJSONObject("header") ?: return null
         val comp = header.optJSONArray("competitions")?.optJSONObject(0) ?: return null
-        val leagueName = header.optJSONObject("league")?.optString("name")
-            ?.takeIf { it.isNotBlank() } ?: SupportedLeagues.bySlug(leagueSlug).name
+        val headerLeague = header.optJSONObject("league")
+        val resolvedSlug = headerLeague?.optString("slug")
+            ?.takeIf { it.isNotBlank() && it != "all" }
+            ?: leagueSlug
+        val leagueName = headerLeague?.optString("name")
+            ?.takeIf { it.isNotBlank() }
+            ?: comp.optString("altGameNote").takeIf { it.isNotBlank() }
+            ?: SupportedLeagues.bySlug(resolvedSlug).name
 
         val dateIso = comp.optString("date")
         val (localTime, localDate) = formatIsoToLocal(dateIso)
@@ -454,7 +489,7 @@ class FootballRepository {
 
         return FootballMatch(
             id = eventId,
-            leagueSlug = leagueSlug,
+            leagueSlug = resolvedSlug,
             leagueName = leagueName,
             dateIso = dateIso,
             localTimeDisplay = localTime,
@@ -482,6 +517,46 @@ class FootballRepository {
         )
     }
 
+    private fun resolveEventLeague(
+        ev: JSONObject,
+        comp: JSONObject,
+        defaultSlug: String,
+        defaultName: String
+    ): Pair<String, String> {
+        if (defaultSlug != "all") return defaultSlug to defaultName
+
+        val oddsSlug = comp.optJSONArray("odds")
+            ?.optJSONObject(0)
+            ?.optJSONObject("moneyline")
+            ?.optJSONObject("home")
+            ?.optJSONObject("open")
+            ?.optJSONObject("link")
+            ?.optJSONObject("tracking")
+            ?.optJSONObject("tags")
+            ?.optString("league")
+            ?.takeIf { it.isNotBlank() }
+
+        val resolvedSlug = ev.optJSONObject("league")?.optString("slug")?.takeIf { it.isNotBlank() }
+            ?: oddsSlug
+            ?: defaultSlug
+
+        val seasonSlug = ev.optJSONObject("season")?.optString("slug").orEmpty()
+        val formattedSeason = seasonSlug
+            .removePrefix("2025-26-")
+            .removePrefix("2026-27-")
+            .removePrefix("2026-")
+            .replace("-", " ")
+            .trim()
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+
+        val resolvedName = comp.optString("altGameNote").takeIf { it.isNotBlank() }
+            ?: ev.optJSONObject("league")?.optString("name")?.takeIf { it.isNotBlank() }
+            ?: formattedSeason.takeIf { it.isNotBlank() }
+            ?: SupportedLeagues.bySlug(resolvedSlug).name
+
+        return resolvedSlug to resolvedName
+    }
+
     private fun extractKnockoutStage(
         ev: JSONObject?,
         comp: JSONObject,
@@ -502,6 +577,8 @@ class FootballRepository {
         }
         comp.optJSONObject("type")?.optString("text")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
         comp.optJSONObject("leg")?.optString("displayValue")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        comp.optString("altGameNote").takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        ev?.optJSONObject("season")?.optString("slug")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
         ev?.optJSONObject("seasonType")?.optString("name")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
         ev?.optString("name")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
         header?.optJSONObject("seasonType")?.optString("name")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
