@@ -1,0 +1,368 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
+import com.example.data.MatchPrediction
+import com.example.data.MatchStatItem
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.CarbonElevated
+import com.example.ui.theme.CarbonHighlight
+import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.LiveCrimsonContainer
+import com.example.ui.theme.TacticalCyan
+import com.example.ui.theme.TurfEmerald
+
+@Composable
+fun TeamCrest(
+    logoUrl: String,
+    abbreviation: String,
+    size: Dp = 36.dp,
+    accentColor: Color = TurfEmerald
+) {
+    if (logoUrl.isNotBlank()) {
+        SubcomposeAsyncImage(
+            model = logoUrl,
+            contentDescription = "Escudo de $abbreviation",
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(CarbonHighlight.copy(alpha = 0.55f))
+                .padding(3.dp),
+            contentScale = ContentScale.Fit,
+            loading = {
+                TeamMonogramFallback(abbreviation = abbreviation, size = size, accentColor = accentColor)
+            },
+            error = {
+                TeamMonogramFallback(abbreviation = abbreviation, size = size, accentColor = accentColor)
+            }
+        )
+    } else {
+        TeamMonogramFallback(abbreviation = abbreviation, size = size, accentColor = accentColor)
+    }
+}
+
+@Composable
+private fun TeamMonogramFallback(
+    abbreviation: String,
+    size: Dp,
+    accentColor: Color
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(accentColor.copy(alpha = 0.16f))
+            .border(1.dp, accentColor.copy(alpha = 0.5f), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = abbreviation.take(3).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = accentColor,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun LivePulseBadge(label: String = "EN VIVO") {
+    val transition = rememberInfiniteTransition(label = "liveDot")
+    val alpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "dotAlpha"
+    )
+
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = LiveCrimsonContainer,
+        border = androidx.compose.foundation.BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .alpha(alpha)
+                    .clip(CircleShape)
+                    .background(LiveCrimson)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = LiveCrimson
+            )
+        }
+    }
+}
+
+@Composable
+fun ProbabilityTriBar(
+    prediction: MatchPrediction,
+    homeShortName: String,
+    awayShortName: String,
+    compact: Boolean = false
+) {
+    val total = (prediction.homeWinProb + prediction.drawProb + prediction.awayWinProb).coerceAtLeast(1)
+    val hWeight = (prediction.homeWinProb.toFloat() / total).coerceAtLeast(0.08f)
+    val dWeight = (prediction.drawProb.toFloat() / total).coerceAtLeast(0.08f)
+    val aWeight = (prediction.awayWinProb.toFloat() / total).coerceAtLeast(0.08f)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "${if (compact) "1" else homeShortName} ${prediction.homeWinProb}%",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = TurfEmerald,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Empate ${prediction.drawProb}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = AmberGold
+            )
+            Text(
+                text = "${if (compact) "2" else awayShortName} ${prediction.awayWinProb}%",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = TacticalCyan,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (compact) 6.dp else 9.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(CarbonHighlight),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(hWeight)
+                    .fillMaxHeight()
+                    .background(TurfEmerald)
+            )
+            Box(
+                modifier = Modifier
+                    .weight(dWeight)
+                    .fillMaxHeight()
+                    .background(AmberGold)
+            )
+            Box(
+                modifier = Modifier
+                    .weight(aWeight)
+                    .fillMaxHeight()
+                    .background(TacticalCyan)
+            )
+        }
+    }
+}
+
+@Composable
+fun StatComparisonRow(stat: MatchStatItem) {
+    val total = (stat.homeValue + stat.awayValue).coerceAtLeast(0.001f)
+    val homeFrac = if (stat.homeValue + stat.awayValue == 0f) 0.5f else (stat.homeValue / total).coerceIn(0f, 1f)
+    val awayFrac = 1f - homeFrac
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stat.homeDisplay,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (stat.homeValue >= stat.awayValue) TurfEmerald else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = stat.label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = stat.awayDisplay,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (stat.awayValue > stat.homeValue) TacticalCyan else MaterialTheme.colorScheme.onSurface
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(CarbonElevated),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(homeFrac.coerceAtLeast(0.03f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp))
+                    .background(TurfEmerald.copy(alpha = if (stat.homeValue >= stat.awayValue) 1f else 0.45f))
+            )
+            Box(
+                modifier = Modifier
+                    .weight(awayFrac.coerceAtLeast(0.03f))
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topEnd = 999.dp, bottomEnd = 999.dp))
+                    .background(TacticalCyan.copy(alpha = if (stat.awayValue >= stat.homeValue) 1f else 0.45f))
+            )
+        }
+    }
+}
+
+@Composable
+fun FormBadgesRow(form: String) {
+    if (form.isBlank()) return
+    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        form.takeLast(5).uppercase().forEach { ch ->
+            val (bg, fg, label) = when (ch) {
+                'W', 'G', 'V' -> Triple(TurfEmerald.copy(alpha = 0.2f), TurfEmerald, "G")
+                'D', 'E', 'T' -> Triple(AmberGold.copy(alpha = 0.2f), AmberGold, "E")
+                else -> Triple(LiveCrimson.copy(alpha = 0.2f), LiveCrimson, "P")
+            }
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(bg)
+                    .border(0.5.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(4.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = fg
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MetricPill(
+    label: String,
+    value: String,
+    accent: Color = MaterialTheme.colorScheme.primary,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = CarbonElevated,
+        border = androidx.compose.foundation.BorderStroke(1.dp, BorderSubtle)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = accent,
+                maxLines = 1
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun KnockoutStageBadge(
+    stageLabel: String,
+    modifier: Modifier = Modifier
+) {
+    if (stageLabel.isBlank()) return
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = AmberGold.copy(alpha = 0.14f),
+        border = androidx.compose.foundation.BorderStroke(1.dp, AmberGold.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.EmojiEvents,
+                contentDescription = "Fase de eliminación directa",
+                tint = AmberGold,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = stageLabel.uppercase(),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = AmberGold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}

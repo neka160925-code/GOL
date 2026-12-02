@@ -1,0 +1,1220 @@
+package com.example.data
+
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+enum class DateFilterOption(val label: String) {
+    PAST_WEEK("Últ. 7 días"),
+    YESTERDAY("Ayer"),
+    TODAY("Hoy"),
+    TOMORROW("Mañana"),
+    NEXT_DAYS("Próx. 5 días")
+}
+
+class FootballRepository {
+
+    companion object {
+        private const val TAG = "FootballRepository"
+        private const val BASE_SITE_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer"
+        private const val BASE_STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/soccer"
+    }
+
+    private val client = OkHttpClient.Builder()
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 24
+        })
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    // In-memory cache of standings and team recent form
+    private val standingsCache = ConcurrentHashMap<String, List<StandingRow>>()
+    private val recentFormCache = ConcurrentHashMap<String, TeamRecentFormSummary>()
+
+    @Volatile
+    private var serverTodayYyyyMmDd: String? = null
+
+    suspend fun fetchLiveMatchesAllLeagues(): List<FootballMatch> = withContext(Dispatchers.IO) {
+        val slugs = SupportedLeagues.LEAGUES.map { it.slug }
+        coroutineScope {
+            val standingsDeferred = slugs.map { slug ->
+                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+            }
+            val matchesDeferred = slugs.map { slug ->
+                async(Dispatchers.IO) {
+                    runCatching { fetchScoreboardForLeague(slug, null) }
+                }
+            }
+            val standingsMap = standingsDeferred.awaitAll().toMap()
+            val results = matchesDeferred.awaitAll()
+            if (results.all { it.isFailure }) {
+                val firstErr = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                throw firstErr ?: IllegalStateException("No se pudo conectar para obtener partidos en vivo.")
+            }
+            results.flatMap { it.getOrDefault(emptyList()) }
+                .filter { it.status == MatchStatus.LIVE }
+                .map { match ->
+                    val leagueTable = standingsMap[match.leagueSlug].orEmpty()
+                    val homeRow = leagueTable.find {
+                        it.teamId == match.homeTeam.id || it.teamName.equals(match.homeTeam.name, true)
+                    }
+                    val awayRow = leagueTable.find {
+                        it.teamId == match.awayTeam.id || it.teamName.equals(match.awayTeam.name, true)
+                    }
+                    val updatedPred = PoissonPredictionEngine.calculatePrediction(
+                        homeTeam = match.homeTeam,
+                        awayTeam = match.awayTeam,
+                        homeStanding = homeRow,
+                        awayStanding = awayRow,
+                        status = match.status,
+                        currentMinute = match.currentMinute,
+                        liveStats = match.stats
+                    )
+                    match.copy(
+                        homeStanding = homeRow,
+                        awayStanding = awayRow,
+                        prediction = updatedPred
+                    )
+                }
+                .sortedByDescending { it.currentMinute }
+        }
+    }
+
+    suspend fun fetchStandings(leagueSlug: String, forceRefresh: Boolean = false): List<StandingRow> {
+        if (leagueSlug == "all") return emptyList()
+        if (!forceRefresh) {
+            standingsCache[leagueSlug]?.let { if (it.isNotEmpty()) return it }
+        }
+        return withContext(Dispatchers.IO) {
+            val url = "$BASE_STANDINGS_URL/$leagueSlug/standings"
+            val body = executeGet(url) ?: return@withContext emptyList()
+            val parsed = parseStandings(body)
+            if (parsed.isNotEmpty()) {
+                standingsCache[leagueSlug] = parsed
+            }
+            parsed
+        }
+    }
+
+    suspend fun fetchMatches(
+        leagueSlug: String,
+        dateOption: DateFilterOption
+    ): List<FootballMatch> = withContext(Dispatchers.IO) {
+        val targetSlugs = if (leagueSlug == "all") {
+            SupportedLeagues.TOP_GLOBAL_SLUGS
+        } else {
+            listOf(leagueSlug)
+        }
+
+        // If we haven't learned ESPN's authoritative server date yet and user chose a relative date,
+        // probe one scoreboard first so Ayer/Mañana/Próx. 5 días never miss due to emulator clock skew.
+        if (dateOption != DateFilterOption.TODAY && serverTodayYyyyMmDd == null) {
+            runCatching { fetchScoreboardForLeague(targetSlugs.first(), null) }
+        }
+
+        val dateParams: List<String?> = if (dateOption == DateFilterOption.TODAY) {
+            listOf(null)
+        } else {
+            buildDateParams(dateOption)
+        }
+
+        coroutineScope {
+            // Fetch standings and scoreboards in parallel on IO threads
+            val standingsDeferred = targetSlugs.map { slug ->
+                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+            }
+            val matchesDeferred = targetSlugs.flatMap { slug ->
+                dateParams.map { dateParam ->
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            fetchScoreboardForLeague(slug, dateParam)
+                        }
+                    }
+                }
+            }
+
+            val standingsMap = standingsDeferred.awaitAll().toMap()
+            val results = matchesDeferred.awaitAll()
+
+            val allFailed = results.all { it.isFailure }
+            if (allFailed) {
+                val firstErr = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                throw firstErr ?: IllegalStateException("No se pudo conectar con el servidor deportivo.")
+            }
+
+            val rawMatches = results
+                .flatMap { it.getOrDefault(emptyList()) }
+                .distinctBy { "${it.leagueSlug}_${it.id}" }
+            val allMatches = if (dateOption == DateFilterOption.PAST_WEEK) {
+                rawMatches.filter { it.status == MatchStatus.POST }
+            } else {
+                rawMatches
+            }
+
+            // Enrich predictions with real league standings
+            val enriched = allMatches.map { match ->
+                val leagueTable = standingsMap[match.leagueSlug].orEmpty()
+                val homeRow = leagueTable.find {
+                    it.teamId == match.homeTeam.id || it.teamName.equals(match.homeTeam.name, true)
+                }
+                val awayRow = leagueTable.find {
+                    it.teamId == match.awayTeam.id || it.teamName.equals(match.awayTeam.name, true)
+                }
+                val updatedPred = PoissonPredictionEngine.calculatePrediction(
+                    homeTeam = match.homeTeam,
+                    awayTeam = match.awayTeam,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    status = match.status,
+                    currentMinute = match.currentMinute,
+                    liveStats = match.stats
+                )
+                match.copy(
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    prediction = updatedPred
+                )
+            }
+
+            // Sort: LIVE first, then PRE (ascending by date), then POST (most recent result first)
+            enriched.sortedWith { a, b ->
+                val rankA = when (a.status) {
+                    MatchStatus.LIVE -> 0
+                    MatchStatus.PRE -> 1
+                    MatchStatus.POST -> 2
+                }
+                val rankB = when (b.status) {
+                    MatchStatus.LIVE -> 0
+                    MatchStatus.PRE -> 1
+                    MatchStatus.POST -> 2
+                }
+                when {
+                    rankA != rankB -> rankA.compareTo(rankB)
+                    a.status == MatchStatus.POST -> b.dateIso.compareTo(a.dateIso)
+                    else -> a.dateIso.compareTo(b.dateIso)
+                }
+            }
+        }
+    }
+
+    suspend fun fetchMatchDetail(leagueSlug: String, eventId: String): FootballMatch? = withContext(Dispatchers.IO) {
+        val standings = runCatching { fetchStandings(leagueSlug) }.getOrDefault(emptyList())
+        val url = "$BASE_SITE_URL/$leagueSlug/summary?event=$eventId"
+        val body = executeGet(url) ?: return@withContext null
+        val parsed = parseMatchSummary(body, leagueSlug, eventId, standings) ?: return@withContext null
+
+        // Fetch previous match goals/history for both teams concurrently
+        coroutineScope {
+            val homeFormDef = async(Dispatchers.IO) {
+                runCatching {
+                    fetchTeamRecentForm(leagueSlug, parsed.homeTeam.id, parsed.homeTeam.shortName, parsed.id)
+                }.getOrNull()
+            }
+            val awayFormDef = async(Dispatchers.IO) {
+                runCatching {
+                    fetchTeamRecentForm(leagueSlug, parsed.awayTeam.id, parsed.awayTeam.shortName, parsed.id)
+                }.getOrNull()
+            }
+            parsed.copy(
+                homeRecentForm = homeFormDef.await(),
+                awayRecentForm = awayFormDef.await()
+            )
+        }
+    }
+
+    suspend fun fetchTeamRecentForm(
+        leagueSlug: String,
+        teamId: String,
+        teamName: String,
+        excludeEventId: String = ""
+    ): TeamRecentFormSummary? = withContext(Dispatchers.IO) {
+        if (teamId.isBlank()) return@withContext null
+        val cacheKey = "${leagueSlug}_${teamId}"
+        recentFormCache[cacheKey]?.let { cached ->
+            return@withContext cached
+        }
+        val url = "$BASE_SITE_URL/$leagueSlug/teams/$teamId/schedule"
+        val body = executeGet(url) ?: return@withContext null
+        val parsed = parseTeamScheduleToRecentForm(body, teamId, teamName, excludeEventId)
+        if (parsed != null && parsed.matches.isNotEmpty()) {
+            recentFormCache[cacheKey] = parsed
+        }
+        parsed
+    }
+
+    private fun fetchScoreboardForLeague(leagueSlug: String, dateRangeParam: String?): List<FootballMatch> {
+        val url = if (dateRangeParam.isNullOrBlank()) {
+            "$BASE_SITE_URL/$leagueSlug/scoreboard"
+        } else {
+            "$BASE_SITE_URL/$leagueSlug/scoreboard?dates=$dateRangeParam"
+        }
+        val body = executeGet(url) ?: return emptyList()
+        val root = JSONObject(body)
+
+        // Capture ESPN's server date (e.g. "2025-..." or "2026-...") so relative filters stay accurate
+        if (dateRangeParam == null) {
+            val dayDate = root.optJSONObject("day")?.optString("date").orEmpty()
+            val cleaned = dayDate.take(10).replace("-", "")
+            if (cleaned.length == 8 && cleaned.all { it.isDigit() }) {
+                serverTodayYyyyMmDd = cleaned
+            }
+        }
+
+        val events = root.optJSONArray("events") ?: return emptyList()
+        val leagueName = root.optJSONArray("leagues")
+            ?.optJSONObject(0)
+            ?.optString("name")
+            ?.takeIf { it.isNotBlank() }
+            ?: SupportedLeagues.bySlug(leagueSlug).name
+
+        val list = mutableListOf<FootballMatch>()
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            parseScoreboardEvent(ev, leagueSlug, leagueName)?.let { list.add(it) }
+        }
+        return list
+    }
+
+    private fun parseScoreboardEvent(
+        ev: JSONObject,
+        leagueSlug: String,
+        leagueName: String
+    ): FootballMatch? {
+        val id = ev.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val dateIso = ev.optString("date")
+        val (localTime, localDate) = formatIsoToLocal(dateIso)
+
+        val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: return null
+        val statusObj = comp.optJSONObject("status") ?: ev.optJSONObject("status")
+        val statusType = statusObj?.optJSONObject("type")
+        val stateStr = statusType?.optString("state") ?: "pre"
+        val status = when (stateStr.lowercase()) {
+            "in" -> MatchStatus.LIVE
+            "post" -> MatchStatus.POST
+            else -> MatchStatus.PRE
+        }
+
+        val rawDetail = statusType?.optString("shortDetail").orEmpty().ifBlank {
+            statusType?.optString("detail").orEmpty()
+        }
+        val clockDisplay = statusObj?.optString("displayClock").orEmpty()
+        val currentMinute = extractMinute(clockDisplay.ifBlank { rawDetail }, statusObj?.optDouble("clock", 0.0) ?: 0.0)
+        val statusDetail = translateStatusDetail(status, rawDetail, clockDisplay, localTime)
+
+        val venue = comp.optJSONObject("venue")?.optString("fullName").orEmpty()
+        val competitors = comp.optJSONArray("competitors") ?: return null
+        if (competitors.length() < 2) return null
+
+        var homeComp: JSONObject? = null
+        var awayComp: JSONObject? = null
+        for (i in 0 until competitors.length()) {
+            val c = competitors.optJSONObject(i) ?: continue
+            if (c.optString("homeAway") == "home") homeComp = c else awayComp = c
+        }
+        if (homeComp == null || awayComp == null) {
+            homeComp = competitors.optJSONObject(0)
+            awayComp = competitors.optJSONObject(1)
+        }
+        if (homeComp == null || awayComp == null) return null
+
+        val homeTeam = parseCompetitor(homeComp, status != MatchStatus.PRE)
+        val awayTeam = parseCompetitor(awayComp, status != MatchStatus.PRE)
+
+        val stats = parseCompetitorStats(homeComp, awayComp)
+        val events = parseCompetitionDetails(comp.optJSONArray("details"), homeTeam.id)
+        val oddsDetails = comp.optJSONArray("odds")?.optJSONObject(0)?.optString("details").orEmpty()
+
+        val (stageLabel, isKnockoutStage) = extractKnockoutStage(ev = ev, comp = comp, header = null)
+
+        val pred = PoissonPredictionEngine.calculatePrediction(
+            homeTeam = homeTeam,
+            awayTeam = awayTeam,
+            homeStanding = null,
+            awayStanding = null,
+            status = status,
+            currentMinute = currentMinute,
+            liveStats = stats
+        )
+
+        return FootballMatch(
+            id = id,
+            leagueSlug = leagueSlug,
+            leagueName = leagueName,
+            dateIso = dateIso,
+            localTimeDisplay = localTime,
+            localDateDisplay = localDate,
+            status = status,
+            statusDetail = statusDetail,
+            clockDisplay = if (clockDisplay.isNotBlank()) clockDisplay else "${currentMinute}'",
+            currentMinute = currentMinute,
+            venue = venue,
+            homeTeam = homeTeam,
+            awayTeam = awayTeam,
+            stats = stats,
+            events = events,
+            prediction = pred,
+            oddsDetails = oddsDetails,
+            stageLabel = stageLabel,
+            isKnockoutStage = isKnockoutStage
+        )
+    }
+
+    private fun parseMatchSummary(
+        body: String,
+        leagueSlug: String,
+        eventId: String,
+        standings: List<StandingRow>
+    ): FootballMatch? {
+        val root = JSONObject(body)
+        val header = root.optJSONObject("header") ?: return null
+        val comp = header.optJSONArray("competitions")?.optJSONObject(0) ?: return null
+        val leagueName = header.optJSONObject("league")?.optString("name")
+            ?.takeIf { it.isNotBlank() } ?: SupportedLeagues.bySlug(leagueSlug).name
+
+        val dateIso = comp.optString("date")
+        val (localTime, localDate) = formatIsoToLocal(dateIso)
+
+        val statusObj = comp.optJSONObject("status")
+        val statusType = statusObj?.optJSONObject("type")
+        val stateStr = statusType?.optString("state") ?: "pre"
+        val status = when (stateStr.lowercase()) {
+            "in" -> MatchStatus.LIVE
+            "post" -> MatchStatus.POST
+            else -> MatchStatus.PRE
+        }
+        val rawDetail = statusType?.optString("shortDetail").orEmpty()
+        val clockDisplay = statusObj?.optString("displayClock").orEmpty()
+        val currentMinute = extractMinute(clockDisplay.ifBlank { rawDetail }, statusObj?.optDouble("clock", 0.0) ?: 0.0)
+        val statusDetail = translateStatusDetail(status, rawDetail, clockDisplay, localTime)
+
+        val competitors = comp.optJSONArray("competitors") ?: return null
+        if (competitors.length() < 2) return null
+
+        var homeComp: JSONObject? = null
+        var awayComp: JSONObject? = null
+        for (i in 0 until competitors.length()) {
+            val c = competitors.optJSONObject(i) ?: continue
+            if (c.optString("homeAway") == "home") homeComp = c else awayComp = c
+        }
+        if (homeComp == null || awayComp == null) return null
+
+        val homeTeam = parseCompetitor(homeComp, status != MatchStatus.PRE)
+        val awayTeam = parseCompetitor(awayComp, status != MatchStatus.PRE)
+
+        // Boxscore stats
+        val stats = parseBoxscoreStats(root.optJSONObject("boxscore"), homeTeam.id, awayTeam.id)
+
+        // Merge events from keyEvents + header.competitions[0].details + commentary
+        val parsedEvents = parseAllSummaryEvents(root, comp, homeTeam.id, homeTeam.shortName, awayTeam.shortName)
+
+        // Lineups / Rosters
+        val (homeLineup, awayLineup) = parseRosters(root.optJSONArray("rosters"), homeTeam.id)
+
+        // Game info
+        val gameInfo = root.optJSONObject("gameInfo")
+        val venue = gameInfo?.optJSONObject("venue")?.optString("fullName").orEmpty()
+        val attendance = gameInfo?.optInt("attendance", 0) ?: 0
+        val referee = gameInfo?.optJSONArray("officials")?.optJSONObject(0)?.optString("displayName").orEmpty()
+
+        // ESPN Predictor if present
+        val predictor = root.optJSONObject("predictor")
+        val espnHome = predictor?.optJSONObject("homeTeam")?.optDouble("gameProjection")?.takeIf { !it.isNaN() }
+        val espnAway = predictor?.optJSONObject("awayTeam")?.optDouble("gameProjection")?.takeIf { !it.isNaN() }
+
+        val homeRow = standings.find { it.teamId == homeTeam.id || it.teamName.equals(homeTeam.name, true) }
+        val awayRow = standings.find { it.teamId == awayTeam.id || it.teamName.equals(awayTeam.name, true) }
+
+        val (stageLabel, isKnockoutStage) = extractKnockoutStage(ev = null, comp = comp, header = header)
+
+        val pred = PoissonPredictionEngine.calculatePrediction(
+            homeTeam = homeTeam,
+            awayTeam = awayTeam,
+            homeStanding = homeRow,
+            awayStanding = awayRow,
+            status = status,
+            currentMinute = currentMinute,
+            liveStats = stats
+        )
+
+        return FootballMatch(
+            id = eventId,
+            leagueSlug = leagueSlug,
+            leagueName = leagueName,
+            dateIso = dateIso,
+            localTimeDisplay = localTime,
+            localDateDisplay = localDate,
+            status = status,
+            statusDetail = statusDetail,
+            clockDisplay = if (clockDisplay.isNotBlank()) clockDisplay else "${currentMinute}'",
+            currentMinute = currentMinute,
+            venue = venue,
+            homeTeam = homeTeam,
+            awayTeam = awayTeam,
+            stats = stats,
+            events = parsedEvents,
+            prediction = pred,
+            homeStanding = homeRow,
+            awayStanding = awayRow,
+            homeLineup = homeLineup,
+            awayLineup = awayLineup,
+            referee = referee,
+            attendance = attendance,
+            espnHomeProjection = espnHome,
+            espnAwayProjection = espnAway,
+            stageLabel = stageLabel,
+            isKnockoutStage = isKnockoutStage
+        )
+    }
+
+    private fun extractKnockoutStage(
+        ev: JSONObject?,
+        comp: JSONObject,
+        header: JSONObject?
+    ): Pair<String, Boolean> {
+        val candidates = mutableListOf<String>()
+
+        comp.optJSONArray("notes")?.let { notes ->
+            for (i in 0 until notes.length()) {
+                val n = notes.optJSONObject(i) ?: continue
+                n.optString("headline").takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+                n.optString("text").takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+            }
+        }
+        comp.optJSONObject("series")?.let { s ->
+            s.optString("title").takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+            s.optString("summary").takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        }
+        comp.optJSONObject("type")?.optString("text")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        comp.optJSONObject("leg")?.optString("displayValue")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        ev?.optJSONObject("seasonType")?.optString("name")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        ev?.optString("name")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        header?.optJSONObject("seasonType")?.optString("name")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        header?.optJSONObject("week")?.optString("text")?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+
+        val combined = candidates.joinToString(" | ").lowercase(Locale.US)
+        if (combined.isBlank()) return "" to false
+
+        val baseStage = when {
+            combined.contains("round of 16") ||
+                combined.contains("last 16") ||
+                combined.contains("octavos") ||
+                combined.contains("eighth-final") ||
+                combined.contains("1/8") -> "Octavos de Final"
+
+            combined.contains("quarterfinal") ||
+                combined.contains("quarter-final") ||
+                combined.contains("quarter final") ||
+                combined.contains("cuartos") ||
+                combined.contains("1/4") -> "Cuartos de Final"
+
+            combined.contains("semifinal") ||
+                combined.contains("semi-final") ||
+                combined.contains("semi final") ||
+                combined.contains("1/2") -> "Semifinal"
+
+            combined.contains("third place") ||
+                combined.contains("3rd place") ||
+                combined.contains("tercer lugar") ||
+                combined.contains("tercer puesto") -> "Tercer Puesto"
+
+            Regex("\\b(grand\\s+)?final(es)?\\b").containsMatchIn(combined) &&
+                !combined.contains("finalist") &&
+                !combined.contains("conference") -> "Final"
+
+            combined.contains("round of 32") ||
+                combined.contains("dieciseisavos") ||
+                combined.contains("1/16") -> "Dieciseisavos de Final"
+
+            combined.contains("knockout") ||
+                combined.contains("playoff") ||
+                combined.contains("play-off") ||
+                combined.contains("eliminatoria") ||
+                combined.contains("repechaje") ||
+                combined.contains("play-in") -> "Eliminatoria / Playoff"
+
+            else -> ""
+        }
+
+        if (baseStage.isBlank()) return "" to false
+
+        val legInt = comp.optInt("leg", -1)
+        val legSuffix = when {
+            legInt == 1 || combined.contains("1st leg") || combined.contains("first leg") || Regex("\\bida\\b").containsMatchIn(combined) -> " • Ida"
+            legInt == 2 || combined.contains("2nd leg") || combined.contains("second leg") || Regex("\\bvuelta\\b").containsMatchIn(combined) -> " • Vuelta"
+            else -> ""
+        }
+
+        return "$baseStage$legSuffix" to true
+    }
+
+    private fun parseCompetitor(comp: JSONObject, includeScore: Boolean): TeamSummary {
+        val teamObj = comp.optJSONObject("team") ?: JSONObject()
+        val id = comp.optString("id").ifBlank { teamObj.optString("id") }
+        val name = teamObj.optString("displayName").ifBlank { teamObj.optString("name", "Equipo") }
+        val shortName = teamObj.optString("shortDisplayName").ifBlank { name }
+        val abbr = teamObj.optString("abbreviation").ifBlank { shortName.take(3).uppercase() }
+
+        var logo = teamObj.optString("logo")
+        if (logo.isBlank()) {
+            logo = teamObj.optJSONArray("logos")?.optJSONObject(0)?.optString("href").orEmpty()
+        }
+
+        val color = teamObj.optString("color").ifBlank { "00E676" }
+        val form = comp.optString("form")
+        val recordSummary = comp.optJSONArray("record")?.optJSONObject(0)?.optString("summary")
+            ?: comp.optJSONArray("records")?.optJSONObject(0)?.optString("summary").orEmpty()
+        val scoreVal = if (includeScore) extractCompetitorScore(comp) else null
+
+        return TeamSummary(
+            id = id,
+            name = name,
+            shortName = shortName,
+            abbreviation = abbr,
+            logoUrl = logo,
+            colorHex = color,
+            recordSummary = recordSummary,
+            form = form,
+            score = scoreVal
+        )
+    }
+
+    private fun parseCompetitorStats(home: JSONObject, away: JSONObject): List<MatchStatItem> {
+        val hArr = home.optJSONArray("statistics") ?: return emptyList()
+        val aArr = away.optJSONArray("statistics") ?: return emptyList()
+        val hMap = mutableMapOf<String, String>()
+        val aMap = mutableMapOf<String, String>()
+        for (i in 0 until hArr.length()) {
+            val s = hArr.optJSONObject(i) ?: continue
+            hMap[s.optString("name")] = s.optString("displayValue")
+        }
+        for (i in 0 until aArr.length()) {
+            val s = aArr.optJSONObject(i) ?: continue
+            aMap[s.optString("name")] = s.optString("displayValue")
+        }
+        return buildOrderedStatItems(hMap, aMap)
+    }
+
+    private fun parseBoxscoreStats(boxscore: JSONObject?, homeId: String, awayId: String): List<MatchStatItem> {
+        val teams = boxscore?.optJSONArray("teams") ?: return emptyList()
+        if (teams.length() < 2) return emptyList()
+
+        val hMap = mutableMapOf<String, String>()
+        val aMap = mutableMapOf<String, String>()
+
+        for (i in 0 until teams.length()) {
+            val tObj = teams.optJSONObject(i) ?: continue
+            val tId = tObj.optJSONObject("team")?.optString("id").orEmpty()
+            val statsArr = tObj.optJSONArray("statistics") ?: continue
+            val targetMap = if (tId == homeId || (i == 0 && tId != awayId)) hMap else aMap
+            for (j in 0 until statsArr.length()) {
+                val st = statsArr.optJSONObject(j) ?: continue
+                val name = st.optString("name")
+                val valStr = st.optString("displayValue")
+                if (name.isNotBlank() && valStr.isNotBlank()) {
+                    targetMap[name] = valStr
+                }
+            }
+        }
+        return buildOrderedStatItems(hMap, aMap)
+    }
+
+    private fun buildOrderedStatItems(
+        hMap: Map<String, String>,
+        aMap: Map<String, String>
+    ): List<MatchStatItem> {
+        val orderedKeys = listOf(
+            "possessionPct" to "Posesión (%)",
+            "shotsOnTarget" to "Disparos al Arco",
+            "totalShots" to "Disparos Totales",
+            "wonCorners" to "Tiros de Esquina",
+            "foulsCommitted" to "Faltas Cometidas",
+            "accuratePasses" to "Pases Precisos",
+            "passPct" to "Precisión de Pases (%)",
+            "offsides" to "Fueras de Juego",
+            "saves" to "Atajadas",
+            "totalTackles" to "Entradas / Quites",
+            "interceptions" to "Intercepciones",
+            "yellowCards" to "Tarjetas Amarillas",
+            "redCards" to "Tarjetas Rojas"
+        )
+
+        val result = mutableListOf<MatchStatItem>()
+        for ((key, label) in orderedKeys) {
+            val hv = hMap[key]
+            val av = aMap[key]
+            if (hv != null && av != null) {
+                val hNum = hv.replace("%", "").trim().toFloatOrNull() ?: 0f
+                val aNum = av.replace("%", "").trim().toFloatOrNull() ?: 0f
+                val displayH = if (key.contains("Pct") && !hv.contains("%")) "$hv%" else hv
+                val displayA = if (key.contains("Pct") && !av.contains("%")) "$av%" else av
+                result.add(MatchStatItem(key, label, displayH, displayA, hNum, aNum))
+            }
+        }
+
+        // Derived shooting accuracy if shots exist
+        val hTotalShots = hMap["totalShots"]?.toFloatOrNull() ?: 0f
+        val aTotalShots = aMap["totalShots"]?.toFloatOrNull() ?: 0f
+        val hOnTarget = hMap["shotsOnTarget"]?.toFloatOrNull() ?: 0f
+        val aOnTarget = aMap["shotsOnTarget"]?.toFloatOrNull() ?: 0f
+        if (hTotalShots > 0f || aTotalShots > 0f) {
+            val hEff = if (hTotalShots > 0f) ((hOnTarget / hTotalShots) * 100f).roundToInt() else 0
+            val aEff = if (aTotalShots > 0f) ((aOnTarget / aTotalShots) * 100f).roundToInt() else 0
+            result.add(
+                MatchStatItem(
+                    key = "shotAccuracyDerived",
+                    label = "Efectividad de Remate",
+                    homeDisplay = "$hEff%",
+                    awayDisplay = "$aEff%",
+                    homeValue = hEff.toFloat(),
+                    awayValue = aEff.toFloat()
+                )
+            )
+        }
+
+        return result
+    }
+
+    private fun parseCompetitionDetails(details: JSONArray?, homeId: String): List<MatchEvent> {
+        if (details == null) return emptyList()
+        val list = mutableListOf<MatchEvent>()
+        for (i in 0 until details.length()) {
+            val d = details.optJSONObject(i) ?: continue
+            val clock = d.optJSONObject("clock")
+            val minDisp = clock?.optString("displayValue").orEmpty().ifBlank { "0'" }
+            val minVal = extractMinute(minDisp, clock?.optDouble("value", 0.0) ?: 0.0)
+            val teamId = d.optJSONObject("team")?.optString("id").orEmpty()
+            val isHome = teamId == homeId
+
+            val typeText = d.optJSONObject("type")?.optString("text").orEmpty()
+            val isGoal = d.optBoolean("scoringPlay", false)
+            val isYellow = d.optBoolean("yellowCard", false)
+            val isRed = d.optBoolean("redCard", false)
+            val isPenalty = d.optBoolean("penaltyKick", false)
+            val isOwnGoal = d.optBoolean("ownGoal", false)
+
+            val kind = when {
+                isOwnGoal -> EventKind.OWN_GOAL
+                isGoal && isPenalty -> EventKind.PENALTY_GOAL
+                isGoal -> EventKind.GOAL
+                isRed -> EventKind.RED_CARD
+                isYellow -> EventKind.YELLOW_CARD
+                else -> classifyEventText(typeText)
+            }
+
+            val player = d.optJSONArray("athletesInvolved")
+                ?.optJSONObject(0)
+                ?.optString("displayName")
+                .orEmpty()
+
+            val detail = translateEventType(kind, typeText)
+            list.add(
+                MatchEvent(
+                    id = "det_${i}_${minDisp}",
+                    minuteDisplay = minDisp,
+                    minuteValue = minVal,
+                    kind = kind,
+                    teamId = teamId,
+                    isHome = isHome,
+                    playerName = player,
+                    detailText = detail
+                )
+            )
+        }
+        return list.sortedByDescending { it.minuteValue }
+    }
+
+    private fun parseAllSummaryEvents(
+        root: JSONObject,
+        headerComp: JSONObject,
+        homeId: String,
+        homeName: String,
+        awayName: String
+    ): List<MatchEvent> {
+        val events = mutableListOf<MatchEvent>()
+        val seenKeys = mutableSetOf<String>()
+
+        // 1. KeyEvents (richest structured events)
+        val keyEvents = root.optJSONArray("keyEvents")
+        if (keyEvents != null) {
+            for (i in 0 until keyEvents.length()) {
+                val ke = keyEvents.optJSONObject(i) ?: continue
+                val clock = ke.optJSONObject("clock")
+                val minDisp = clock?.optString("displayValue").orEmpty()
+                val minVal = extractMinute(minDisp, clock?.optDouble("value", 0.0) ?: 0.0)
+                val teamId = ke.optJSONObject("team")?.optString("id").orEmpty()
+                val typeText = ke.optJSONObject("type")?.optString("text").orEmpty()
+                val rawText = ke.optString("text")
+                val isScoring = ke.optBoolean("scoringPlay", false)
+
+                val kind = when {
+                    rawText.contains("own goal", true) -> EventKind.OWN_GOAL
+                    isScoring && rawText.contains("penalty", true) -> EventKind.PENALTY_GOAL
+                    isScoring -> EventKind.GOAL
+                    else -> classifyEventText("$typeText $rawText")
+                }
+
+                val player = ke.optJSONArray("participants")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("athlete")
+                    ?.optString("displayName")
+                    .orEmpty()
+
+                val isHome = if (teamId.isNotBlank()) teamId == homeId else rawText.contains(homeName, true)
+                val dedupKey = "${minVal}_${kind}_${player.ifBlank { typeText }}"
+                if (seenKeys.add(dedupKey)) {
+                    events.add(
+                        MatchEvent(
+                            id = "ke_$i",
+                            minuteDisplay = minDisp.ifBlank { "${minVal}'" },
+                            minuteValue = minVal,
+                            kind = kind,
+                            teamId = teamId,
+                            isHome = isHome,
+                            playerName = player,
+                            detailText = translateEventDescription(kind, typeText, rawText, if (isHome) homeName else awayName)
+                        )
+                    )
+                }
+            }
+        }
+
+        // 2. Fallback/supplement with header.competitions[0].details
+        val headerDetails = parseCompetitionDetails(headerComp.optJSONArray("details"), homeId)
+        for (d in headerDetails) {
+            val dedupKey = "${d.minuteValue}_${d.kind}_${d.playerName.ifBlank { d.detailText }}"
+            if (seenKeys.add(dedupKey)) {
+                events.add(d)
+            }
+        }
+
+        // 3. Commentary (play-by-play shots, corners, fouls, offsides for live graphical pitch!)
+        val commentary = root.optJSONArray("commentary")
+        if (commentary != null) {
+            for (i in 0 until commentary.length()) {
+                val c = commentary.optJSONObject(i) ?: continue
+                val timeObj = c.optJSONObject("time")
+                val minDisp = timeObj?.optString("displayValue").orEmpty()
+                val minVal = extractMinute(minDisp, timeObj?.optDouble("value", 0.0) ?: 0.0)
+                val text = c.optString("text")
+                if (text.isBlank()) continue
+
+                val play = c.optJSONObject("play")
+                val playType = play?.optJSONObject("type")?.optString("text").orEmpty()
+                val teamId = play?.optJSONObject("team")?.optString("id").orEmpty()
+                val kind = classifyEventText("$playType $text")
+
+                // Skip noisy minor commentary if we already have lots, keep tactical actions
+                if (kind == EventKind.OTHER && events.size > 40) continue
+
+                val isHome = when {
+                    teamId.isNotBlank() -> teamId == homeId
+                    text.contains(homeName, true) -> true
+                    text.contains(awayName, true) -> false
+                    else -> true
+                }
+
+                val dedupKey = "${minVal}_${kind}_comm_$i"
+                if (seenKeys.add(dedupKey)) {
+                    events.add(
+                        MatchEvent(
+                            id = "comm_$i",
+                            minuteDisplay = minDisp.ifBlank { "${minVal}'" },
+                            minuteValue = minVal,
+                            kind = kind,
+                            teamId = teamId,
+                            isHome = isHome,
+                            playerName = "",
+                            detailText = translateCommentaryText(kind, text)
+                        )
+                    )
+                }
+            }
+        }
+
+        return events.sortedWith(compareByDescending<MatchEvent> { it.minuteValue }.thenByDescending { it.id })
+    }
+
+    private fun parseRosters(rosters: JSONArray?, homeId: String): Pair<TeamLineup?, TeamLineup?> {
+        if (rosters == null || rosters.length() == 0) return null to null
+        var homeLineup: TeamLineup? = null
+        var awayLineup: TeamLineup? = null
+
+        for (i in 0 until rosters.length()) {
+            val r = rosters.optJSONObject(i) ?: continue
+            val teamObj = r.optJSONObject("team")
+            val tId = teamObj?.optString("id").orEmpty()
+            val tName = teamObj?.optString("shortDisplayName").orEmpty().ifBlank { teamObj?.optString("displayName").orEmpty() }
+            val formation = r.optString("formation")
+            val rosterArr = r.optJSONArray("roster") ?: continue
+
+            val players = mutableListOf<LineupPlayer>()
+            for (j in 0 until rosterArr.length()) {
+                val p = rosterArr.optJSONObject(j) ?: continue
+                val athlete = p.optJSONObject("athlete") ?: continue
+                val pName = athlete.optString("displayName").ifBlank { athlete.optString("shortName") }
+                val jersey = p.optString("jersey")
+                val pos = p.optJSONObject("position")?.optString("abbreviation").orEmpty()
+                val starter = p.optBoolean("starter", false)
+                if (pName.isNotBlank()) {
+                    players.add(LineupPlayer(pName, jersey, pos, starter))
+                }
+            }
+
+            val lineup = TeamLineup(tId, tName, formation, players)
+            if (tId == homeId || (r.optString("homeAway") == "home")) {
+                homeLineup = lineup
+            } else {
+                awayLineup = lineup
+            }
+        }
+        return homeLineup to awayLineup
+    }
+
+    private fun parseStandings(body: String): List<StandingRow> {
+        val root = JSONObject(body)
+        val rows = mutableListOf<StandingRow>()
+        val children = root.optJSONArray("children")
+        if (children != null && children.length() > 0) {
+            for (cIdx in 0 until children.length()) {
+                val child = children.optJSONObject(cIdx) ?: continue
+                val groupName = child.optString("name")
+                val entries = child.optJSONObject("standings")?.optJSONArray("entries") ?: continue
+                parseStandingEntries(entries, groupName, rows)
+            }
+        } else {
+            val entries = root.optJSONObject("standings")?.optJSONArray("entries")
+            if (entries != null) {
+                parseStandingEntries(entries, "", rows)
+            }
+        }
+        return rows.sortedBy { it.rank }
+    }
+
+    private fun parseStandingEntries(
+        entries: JSONArray,
+        groupName: String,
+        out: MutableList<StandingRow>
+    ) {
+        for (i in 0 until entries.length()) {
+            val e = entries.optJSONObject(i) ?: continue
+            val team = e.optJSONObject("team") ?: continue
+            val teamId = team.optString("id")
+            val teamName = team.optString("displayName").ifBlank { team.optString("name") }
+            val shortName = team.optString("shortDisplayName").ifBlank { teamName }
+            val logoUrl = team.optJSONArray("logos")?.optJSONObject(0)?.optString("href").orEmpty()
+
+            val statsMap = mutableMapOf<String, Double>()
+            val statsArr = e.optJSONArray("stats")
+            if (statsArr != null) {
+                for (j in 0 until statsArr.length()) {
+                    val s = statsArr.optJSONObject(j) ?: continue
+                    val name = s.optString("name")
+                    val v = s.optDouble("value", Double.NaN)
+                    if (name.isNotBlank() && !v.isNaN()) {
+                        statsMap[name] = v
+                    }
+                }
+            }
+
+            val rank = (statsMap["rank"] ?: (i + 1).toDouble()).toInt()
+            val played = (statsMap["gamesPlayed"] ?: 0.0).toInt()
+            val wins = (statsMap["wins"] ?: 0.0).toInt()
+            val draws = (statsMap["ties"] ?: 0.0).toInt()
+            val losses = (statsMap["losses"] ?: 0.0).toInt()
+            val gf = (statsMap["pointsFor"] ?: 0.0).toInt()
+            val gc = (statsMap["pointsAgainst"] ?: 0.0).toInt()
+            val dg = (statsMap["pointDifferential"] ?: (gf - gc).toDouble()).toInt()
+            val pts = (statsMap["points"] ?: (wins * 3 + draws).toDouble()).toInt()
+
+            out.add(
+                StandingRow(
+                    rank = rank,
+                    teamId = teamId,
+                    teamName = teamName,
+                    shortName = shortName,
+                    logoUrl = logoUrl,
+                    played = played,
+                    wins = wins,
+                    draws = draws,
+                    losses = losses,
+                    goalsFor = gf,
+                    goalsAgainst = gc,
+                    goalDiff = dg,
+                    points = pts,
+                    groupName = groupName
+                )
+            )
+        }
+    }
+
+    private fun parseTeamScheduleToRecentForm(
+        body: String,
+        teamId: String,
+        teamName: String,
+        excludeEventId: String
+    ): TeamRecentFormSummary? {
+        val root = JSONObject(body)
+        val events = root.optJSONArray("events") ?: return null
+        val completed = mutableListOf<Pair<String, RecentTeamMatch>>()
+
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val evId = ev.optString("id")
+            if (evId.isNotBlank() && evId == excludeEventId) continue
+
+            val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: continue
+            val statusState = comp.optJSONObject("status")?.optJSONObject("type")?.optString("state").orEmpty()
+            if (!statusState.equals("post", ignoreCase = true)) continue
+
+            val competitors = comp.optJSONArray("competitors") ?: continue
+            if (competitors.length() < 2) continue
+
+            var myComp: JSONObject? = null
+            var oppComp: JSONObject? = null
+            for (j in 0 until competitors.length()) {
+                val c = competitors.optJSONObject(j) ?: continue
+                val cTeamId = c.optJSONObject("team")?.optString("id").orEmpty().ifBlank { c.optString("id") }
+                if (cTeamId == teamId) {
+                    myComp = c
+                } else {
+                    oppComp = c
+                }
+            }
+            if (myComp == null || oppComp == null) continue
+
+            val myScore = extractCompetitorScore(myComp) ?: continue
+            val oppScore = extractCompetitorScore(oppComp) ?: continue
+            val isHome = myComp.optString("homeAway") == "home"
+
+            val oppTeamObj = oppComp.optJSONObject("team")
+            val oppName = oppTeamObj?.optString("shortDisplayName").orEmpty()
+                .ifBlank { oppTeamObj?.optString("displayName").orEmpty() }
+                .ifBlank { "Rival" }
+            val oppLogo = oppTeamObj?.optJSONArray("logos")?.optJSONObject(0)?.optString("href").orEmpty()
+                .ifBlank { oppTeamObj?.optString("logo").orEmpty() }
+
+            val dateIso = ev.optString("date")
+            val (_, dateDisp) = formatIsoToLocal(dateIso)
+            val compName = ev.optJSONObject("seasonType")?.optString("name").orEmpty()
+            val resLetter = when {
+                myScore > oppScore -> "G"
+                myScore == oppScore -> "E"
+                else -> "P"
+            }
+
+            completed.add(
+                dateIso to RecentTeamMatch(
+                    eventId = evId,
+                    dateDisplay = dateDisp,
+                    opponentName = oppName,
+                    opponentLogo = oppLogo,
+                    isHome = isHome,
+                    teamGoals = myScore,
+                    opponentGoals = oppScore,
+                    resultLetter = resLetter,
+                    competitionName = compName
+                )
+            )
+        }
+
+        val lastMatches = completed
+            .sortedByDescending { it.first }
+            .take(5)
+            .map { it.second }
+
+        if (lastMatches.isEmpty()) return null
+
+        val gf = lastMatches.sumOf { it.teamGoals }
+        val gc = lastMatches.sumOf { it.opponentGoals }
+        val count = lastMatches.size.toDouble()
+        val over25Count = lastMatches.count { it.teamGoals + it.opponentGoals >= 3 }
+        val bttsCount = lastMatches.count { it.teamGoals > 0 && it.opponentGoals > 0 }
+        val formStr = lastMatches.reversed().joinToString("") { it.resultLetter }
+
+        return TeamRecentFormSummary(
+            teamId = teamId,
+            teamName = teamName,
+            matches = lastMatches,
+            totalGoalsScored = gf,
+            totalGoalsConceded = gc,
+            avgGoalsScored = (gf / count * 100).roundToInt() / 100.0,
+            avgGoalsConceded = (gc / count * 100).roundToInt() / 100.0,
+            over25RatePct = ((over25Count / count) * 100).roundToInt(),
+            bttsRatePct = ((bttsCount / count) * 100).roundToInt(),
+            formString = formStr
+        )
+    }
+
+    private fun extractCompetitorScore(comp: JSONObject): Int? {
+        val scoreObj = comp.optJSONObject("score")
+        if (scoreObj != null) {
+            val v = scoreObj.optDouble("value", Double.NaN)
+            if (!v.isNaN()) return v.toInt()
+            return scoreObj.optString("displayValue").toIntOrNull()
+        }
+        return comp.optString("score").toIntOrNull()
+    }
+
+    private fun executeGet(url: String): String? {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "GolMetricsAndroid/1.0")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.w(TAG, "HTTP ${response.code} for $url")
+                return null
+            }
+            return response.body?.string()
+        }
+    }
+
+    private fun buildDateParams(option: DateFilterOption): List<String> {
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val baseCal = Calendar.getInstance()
+        serverTodayYyyyMmDd?.let { serverDate ->
+            runCatching { fmt.parse(serverDate) }.getOrNull()?.let { parsed ->
+                baseCal.time = parsed
+            }
+        }
+        fun offsetDate(days: Int): String {
+            val c = baseCal.clone() as Calendar
+            c.add(Calendar.DAY_OF_YEAR, days)
+            return fmt.format(c.time)
+        }
+        return when (option) {
+            DateFilterOption.PAST_WEEK -> (0 downTo -6).map { offsetDate(it) }
+            DateFilterOption.YESTERDAY -> listOf(offsetDate(-1))
+            DateFilterOption.TODAY -> listOf(offsetDate(0))
+            DateFilterOption.TOMORROW -> listOf(offsetDate(1))
+            DateFilterOption.NEXT_DAYS -> (0..5).map { offsetDate(it) }
+        }
+    }
+
+    private fun formatIsoToLocal(dateIso: String): Pair<String, String> {
+        if (dateIso.isBlank()) return "--:--" to ""
+        val patterns = listOf("yyyy-MM-dd'T'HH:mm'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'")
+        for (p in patterns) {
+            try {
+                val parser = SimpleDateFormat(p, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("UTC")
+                }
+                val parsed = parser.parse(dateIso) ?: continue
+                val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                val dateFmt = SimpleDateFormat("dd MMM", Locale("es", "ES"))
+                return timeFmt.format(parsed) to dateFmt.format(parsed)
+            } catch (_: Exception) {
+            }
+        }
+        return "--:--" to ""
+    }
+
+    private fun extractMinute(display: String, clockSec: Double): Int {
+        val digits = Regex("\\d+").find(display)?.value?.toIntOrNull()
+        if (digits != null) return digits
+        if (clockSec > 0.0) return (clockSec / 60.0).toInt().coerceAtLeast(1)
+        return 0
+    }
+
+    private fun translateStatusDetail(
+        status: MatchStatus,
+        rawDetail: String,
+        clockDisplay: String,
+        localTime: String
+    ): String {
+        return when (status) {
+            MatchStatus.PRE -> if (localTime.isNotBlank()) localTime else rawDetail
+            MatchStatus.POST -> when {
+                rawDetail.contains("PEN", true) -> "Final (Pen.)"
+                rawDetail.contains("AET", true) -> "Final (T.E.)"
+                else -> "Finalizado"
+            }
+            MatchStatus.LIVE -> when {
+                rawDetail.equals("Halftime", true) || rawDetail.equals("HT", true) -> "Entretiempo"
+                clockDisplay.isNotBlank() -> clockDisplay
+                rawDetail.isNotBlank() -> rawDetail
+                else -> "En Juego"
+            }
+        }
+    }
+
+    private fun classifyEventText(text: String): EventKind {
+        val lower = text.lowercase()
+        return when {
+            "own goal" in lower || "autogol" in lower -> EventKind.OWN_GOAL
+            "penalty" in lower && ("goal" in lower || "scored" in lower) -> EventKind.PENALTY_GOAL
+            "goal" in lower || "gol" in lower -> EventKind.GOAL
+            "red card" in lower || "expulsi" in lower -> EventKind.RED_CARD
+            "yellow card" in lower || "amarilla" in lower -> EventKind.YELLOW_CARD
+            "corner" in lower || "esquina" in lower -> EventKind.CORNER
+            "attempt" in lower || "shot" in lower || "remate" in lower || "saved" in lower || "missed" in lower -> EventKind.SHOT
+            "substitution" in lower || "cambio" in lower -> EventKind.SUBSTITUTION
+            "offside" in lower || "fuera de juego" in lower -> EventKind.OFFSIDE
+            "foul" in lower || "falta" in lower -> EventKind.FOUL
+            "var" in lower -> EventKind.VAR
+            "kickoff" in lower || "halftime" in lower || "full time" in lower || "end" in lower -> EventKind.KICKOFF_OR_STATUS
+            else -> EventKind.OTHER
+        }
+    }
+
+    private fun translateEventType(kind: EventKind, rawType: String): String {
+        return when (kind) {
+            EventKind.GOAL -> "Gol"
+            EventKind.PENALTY_GOAL -> "Gol de Penal"
+            EventKind.OWN_GOAL -> "Autogol"
+            EventKind.YELLOW_CARD -> "Tarjeta Amarilla"
+            EventKind.RED_CARD -> "Tarjeta Roja"
+            EventKind.CORNER -> "Tiro de Esquina"
+            EventKind.SHOT -> "Remate a Portería"
+            EventKind.SUBSTITUTION -> "Sustitución"
+            EventKind.OFFSIDE -> "Fuera de Juego"
+            EventKind.FOUL -> "Falta"
+            EventKind.VAR -> "Revisión VAR"
+            else -> rawType.ifBlank { "Acción del Partido" }
+        }
+    }
+
+    private fun translateEventDescription(
+        kind: EventKind,
+        typeText: String,
+        rawText: String,
+        teamName: String
+    ): String {
+        val base = translateEventType(kind, typeText)
+        return if (rawText.isNotBlank() && rawText.length < 90) {
+            "$base • $teamName"
+        } else {
+            "$base ($teamName)"
+        }
+    }
+
+    private fun translateCommentaryText(kind: EventKind, rawText: String): String {
+        return when (kind) {
+            EventKind.GOAL -> "⚽ ¡GOL! $rawText"
+            EventKind.CORNER -> "🚩 Tiro de esquina: $rawText"
+            EventKind.SHOT -> "🎯 Remate: $rawText"
+            EventKind.YELLOW_CARD -> "🟨 Amonestación: $rawText"
+            EventKind.RED_CARD -> "🟥 Expulsión: $rawText"
+            EventKind.OFFSIDE -> "⚑ Fuera de juego: $rawText"
+            EventKind.SUBSTITUTION -> "🔄 Cambio: $rawText"
+            else -> rawText
+        }
+    }
+}

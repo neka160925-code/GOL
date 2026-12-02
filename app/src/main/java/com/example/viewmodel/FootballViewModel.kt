@@ -1,0 +1,718 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.MatchAiRepository
+import com.example.data.AiMatchAnalysis
+import com.example.data.DateFilterOption
+import com.example.data.FootballMatch
+import com.example.data.FootballRepository
+import com.example.data.MatchStatus
+import com.example.data.PoissonPredictionEngine
+import com.example.data.StandingRow
+import com.example.data.SupportedLeagues
+import com.example.data.TeamSummary
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class MatchStatusFilter(val label: String) {
+    ALL("Todos"),
+    LIVE("En Vivo"),
+    FINISHED("Resultados"),
+    KNOCKOUT("Eliminación"),
+    UPCOMING("Próximos")
+}
+
+sealed interface AiAnalysisUiState {
+    data object Idle : AiAnalysisUiState
+    data object Loading : AiAnalysisUiState
+    data class Success(val analysis: AiMatchAnalysis) : AiAnalysisUiState
+    data class Error(val message: String) : AiAnalysisUiState
+}
+
+data class MatchesUiState(
+    val selectedLeagueSlug: String = "all",
+    val selectedDateOption: DateFilterOption = DateFilterOption.TODAY,
+    val selectedStatusFilter: MatchStatusFilter = MatchStatusFilter.ALL,
+    val searchQuery: String = "",
+    val matches: List<FootballMatch> = emptyList(),
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val errorMessage: String? = null,
+    val lastUpdatedText: String = ""
+) {
+    val filteredMatches: List<FootballMatch>
+        get() = matches.filter { match ->
+            val matchesStatus = when (selectedStatusFilter) {
+                MatchStatusFilter.ALL -> true
+                MatchStatusFilter.LIVE -> match.status == MatchStatus.LIVE
+                MatchStatusFilter.KNOCKOUT -> match.isKnockoutStage
+                MatchStatusFilter.UPCOMING -> match.status == MatchStatus.PRE
+                MatchStatusFilter.FINISHED -> match.status == MatchStatus.POST
+            }
+            val q = searchQuery.trim()
+            val matchesQuery = q.isEmpty() ||
+                match.homeTeam.name.contains(q, ignoreCase = true) ||
+                match.awayTeam.name.contains(q, ignoreCase = true) ||
+                match.leagueName.contains(q, ignoreCase = true) ||
+                match.stageLabel.contains(q, ignoreCase = true)
+            matchesStatus && matchesQuery
+        }
+
+    val liveCount: Int get() = matches.count { it.status == MatchStatus.LIVE }
+    val finishedCount: Int get() = matches.count { it.status == MatchStatus.POST }
+    val knockoutCount: Int get() = matches.count { it.isKnockoutStage }
+}
+
+data class MatchDetailUiState(
+    val match: FootballMatch? = null,
+    val isLoading: Boolean = false,
+    val isLiveRefreshing: Boolean = false,
+    val errorMessage: String? = null,
+    val lastUpdatedText: String = "",
+    val aiState: AiAnalysisUiState = AiAnalysisUiState.Idle
+)
+
+data class LiveMatchesUiState(
+    val matches: List<FootballMatch> = emptyList(),
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val errorMessage: String? = null,
+    val lastUpdatedText: String = ""
+)
+
+data class StandingsUiState(
+    val selectedLeagueSlug: String = "esp.1",
+    val rows: List<StandingRow> = emptyList(),
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class PredictorLabUiState(
+    val selectedLeagueSlug: String = "esp.1",
+    val teams: List<StandingRow> = emptyList(),
+    val homeTeam: StandingRow? = null,
+    val awayTeam: StandingRow? = null,
+    val simulatedMatch: FootballMatch? = null,
+    val isLoadingTeams: Boolean = false,
+    val errorMessage: String? = null,
+    val aiState: AiAnalysisUiState = AiAnalysisUiState.Idle
+)
+
+class FootballViewModel(
+    private val repository: FootballRepository = FootballRepository(),
+    private val aiRepository: MatchAiRepository = MatchAiRepository()
+) : ViewModel() {
+
+    companion object {
+        private const val TAG = "FootballViewModel"
+        private const val LIVE_DETAIL_POLL_MS = 15_000L
+        private const val LIVE_LIST_POLL_MS = 25_000L
+        private const val LIVE_CENTER_POLL_MS = 15_000L
+    }
+
+    private val _matchesState = MutableStateFlow(MatchesUiState())
+    val matchesState: StateFlow<MatchesUiState> = _matchesState.asStateFlow()
+
+    private val _liveMatchesState = MutableStateFlow(LiveMatchesUiState())
+    val liveMatchesState: StateFlow<LiveMatchesUiState> = _liveMatchesState.asStateFlow()
+
+    private val _detailState = MutableStateFlow(MatchDetailUiState())
+    val detailState: StateFlow<MatchDetailUiState> = _detailState.asStateFlow()
+
+    private val _standingsState = MutableStateFlow(StandingsUiState())
+    val standingsState: StateFlow<StandingsUiState> = _standingsState.asStateFlow()
+
+    private val _predictorState = MutableStateFlow(PredictorLabUiState())
+    val predictorState: StateFlow<PredictorLabUiState> = _predictorState.asStateFlow()
+
+    private var listPollingJob: Job? = null
+    private var liveCenterPollingJob: Job? = null
+    private var detailPollingJob: Job? = null
+    private var detailAiJob: Job? = null
+    private var labAiJob: Job? = null
+
+    init {
+        loadMatches(showFullLoader = true)
+        loadLiveMatches(showFullLoader = true)
+        loadStandings("esp.1")
+        loadPredictorLeague("esp.1")
+    }
+
+    fun selectLeague(slug: String) {
+        if (_matchesState.value.selectedLeagueSlug == slug) return
+        _matchesState.update { it.copy(selectedLeagueSlug = slug) }
+        loadMatches(showFullLoader = true)
+    }
+
+    fun selectDateOption(option: DateFilterOption) {
+        if (_matchesState.value.selectedDateOption == option) return
+        _matchesState.update { state ->
+            val adjustedStatus = when {
+                (option == DateFilterOption.PAST_WEEK || option == DateFilterOption.YESTERDAY) &&
+                    (state.selectedStatusFilter == MatchStatusFilter.LIVE || state.selectedStatusFilter == MatchStatusFilter.UPCOMING) ->
+                    MatchStatusFilter.ALL
+                (option == DateFilterOption.TOMORROW || option == DateFilterOption.NEXT_DAYS) &&
+                    (state.selectedStatusFilter == MatchStatusFilter.LIVE || state.selectedStatusFilter == MatchStatusFilter.FINISHED) ->
+                    MatchStatusFilter.ALL
+                else -> state.selectedStatusFilter
+            }
+            state.copy(
+                selectedDateOption = option,
+                selectedStatusFilter = adjustedStatus
+            )
+        }
+        loadMatches(showFullLoader = true)
+    }
+
+    fun selectStatusFilter(filter: MatchStatusFilter) {
+        val current = _matchesState.value
+        val shouldLoadPastWeek = filter == MatchStatusFilter.FINISHED &&
+            (current.selectedDateOption == DateFilterOption.TOMORROW ||
+                current.selectedDateOption == DateFilterOption.NEXT_DAYS ||
+                (current.selectedDateOption == DateFilterOption.TODAY && current.finishedCount == 0))
+        val shouldLoadNextDays = filter == MatchStatusFilter.UPCOMING &&
+            (current.selectedDateOption == DateFilterOption.PAST_WEEK ||
+                current.selectedDateOption == DateFilterOption.YESTERDAY)
+
+        when {
+            shouldLoadPastWeek -> {
+                _matchesState.update {
+                    it.copy(
+                        selectedStatusFilter = filter,
+                        selectedDateOption = DateFilterOption.PAST_WEEK
+                    )
+                }
+                loadMatches(showFullLoader = true)
+            }
+            shouldLoadNextDays -> {
+                _matchesState.update {
+                    it.copy(
+                        selectedStatusFilter = filter,
+                        selectedDateOption = DateFilterOption.NEXT_DAYS
+                    )
+                }
+                loadMatches(showFullLoader = true)
+            }
+            else -> {
+                _matchesState.update { it.copy(selectedStatusFilter = filter) }
+            }
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _matchesState.update { it.copy(searchQuery = query) }
+    }
+
+    fun refreshMatches() {
+        loadMatches(showFullLoader = _matchesState.value.matches.isEmpty())
+    }
+
+    fun refreshLiveMatches() {
+        loadLiveMatches(showFullLoader = _liveMatchesState.value.matches.isEmpty())
+    }
+
+    private fun loadLiveMatches(showFullLoader: Boolean) {
+        liveCenterPollingJob?.cancel()
+        liveCenterPollingJob = viewModelScope.launch {
+            _liveMatchesState.update {
+                it.copy(
+                    isLoading = showFullLoader,
+                    isRefreshing = !showFullLoader,
+                    errorMessage = null
+                )
+            }
+            try {
+                val liveList = repository.fetchLiveMatchesAllLeagues()
+                _liveMatchesState.update {
+                    it.copy(
+                        matches = liveList,
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = null,
+                        lastUpdatedText = nowTimeString()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error loading live matches", e)
+                _liveMatchesState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = "No pudimos actualizar los partidos en vivo."
+                    )
+                }
+            }
+
+            // Keep refreshing live center automatically every 15s
+            while (isActive) {
+                delay(LIVE_CENTER_POLL_MS)
+                try {
+                    _liveMatchesState.update { it.copy(isRefreshing = true) }
+                    val liveList = repository.fetchLiveMatchesAllLeagues()
+                    _liveMatchesState.update {
+                        it.copy(
+                            matches = liveList,
+                            isRefreshing = false,
+                            errorMessage = null,
+                            lastUpdatedText = nowTimeString()
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Live center poll skipped: ${e.message}")
+                    _liveMatchesState.update { it.copy(isRefreshing = false) }
+                }
+            }
+        }
+    }
+
+    private fun loadMatches(showFullLoader: Boolean) {
+        listPollingJob?.cancel()
+        viewModelScope.launch {
+            _matchesState.update {
+                it.copy(
+                    isLoading = showFullLoader,
+                    isRefreshing = !showFullLoader,
+                    errorMessage = null
+                )
+            }
+            try {
+                val league = _matchesState.value.selectedLeagueSlug
+                val dateOpt = _matchesState.value.selectedDateOption
+                val fetched = repository.fetchMatches(league, dateOpt)
+                _matchesState.update {
+                    it.copy(
+                        matches = fetched,
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = null,
+                        lastUpdatedText = nowTimeString()
+                    )
+                }
+                startListPollingIfNeeded()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error loading matches", e)
+                _matchesState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = "No pudimos cargar los partidos. Verifica tu conexión."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startListPollingIfNeeded() {
+        listPollingJob?.cancel()
+        val hasLiveOrToday = _matchesState.value.selectedDateOption == DateFilterOption.TODAY
+        if (!hasLiveOrToday) return
+
+        listPollingJob = viewModelScope.launch {
+            while (isActive) {
+                delay(LIVE_LIST_POLL_MS)
+                try {
+                    val league = _matchesState.value.selectedLeagueSlug
+                    val dateOpt = _matchesState.value.selectedDateOption
+                    val fetched = repository.fetchMatches(league, dateOpt)
+                    if (fetched.isNotEmpty()) {
+                        _matchesState.update {
+                            it.copy(
+                                matches = fetched,
+                                lastUpdatedText = nowTimeString()
+                            )
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Background list poll failed: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun openMatchDetail(match: FootballMatch) {
+        detailPollingJob?.cancel()
+        detailAiJob?.cancel()
+        _detailState.value = MatchDetailUiState(
+            match = match,
+            isLoading = true,
+            lastUpdatedText = nowTimeString(),
+            aiState = AiAnalysisUiState.Idle
+        )
+        fetchAndPollMatchDetail(match.leagueSlug, match.id)
+    }
+
+    fun refreshMatchDetailNow() {
+        val current = _detailState.value.match ?: return
+        viewModelScope.launch {
+            _detailState.update { it.copy(isLiveRefreshing = true) }
+            try {
+                val updated = repository.fetchMatchDetail(current.leagueSlug, current.id)
+                if (updated != null) {
+                    _detailState.update {
+                        it.copy(
+                            match = updated,
+                            isLiveRefreshing = false,
+                            errorMessage = null,
+                            lastUpdatedText = nowTimeString()
+                        )
+                    }
+                } else {
+                    _detailState.update { it.copy(isLiveRefreshing = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Manual detail refresh error", e)
+                _detailState.update { it.copy(isLiveRefreshing = false) }
+            }
+        }
+    }
+
+    fun stopMatchDetailPolling() {
+        detailPollingJob?.cancel()
+        detailPollingJob = null
+    }
+
+    private fun fetchAndPollMatchDetail(leagueSlug: String, matchId: String) {
+        detailPollingJob = viewModelScope.launch {
+            try {
+                val detail = repository.fetchMatchDetail(leagueSlug, matchId)
+                _detailState.update { state ->
+                    state.copy(
+                        match = detail ?: state.match,
+                        isLoading = false,
+                        lastUpdatedText = nowTimeString()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error fetching initial match detail", e)
+                _detailState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = if (it.match == null) "Error al cargar estadísticas del partido." else null
+                    )
+                }
+            }
+
+            // Continuous live polling every 15 seconds while the match is LIVE (or PRE near kickoff)
+            while (isActive) {
+                val status = _detailState.value.match?.status
+                if (status == MatchStatus.POST) break
+                delay(LIVE_DETAIL_POLL_MS)
+                _detailState.update { it.copy(isLiveRefreshing = true) }
+                try {
+                    val refreshed = repository.fetchMatchDetail(leagueSlug, matchId)
+                    if (refreshed != null) {
+                        _detailState.update {
+                            it.copy(
+                                match = refreshed,
+                                isLiveRefreshing = false,
+                                lastUpdatedText = nowTimeString()
+                            )
+                        }
+                    } else {
+                        _detailState.update { it.copy(isLiveRefreshing = false) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Live detail poll skipped: ${e.message}")
+                    _detailState.update { it.copy(isLiveRefreshing = false) }
+                }
+            }
+        }
+    }
+
+    fun analyzeCurrentMatchWithAi() {
+        val match = _detailState.value.match ?: return
+        detailAiJob?.cancel()
+        detailAiJob = viewModelScope.launch {
+            _detailState.update { it.copy(aiState = AiAnalysisUiState.Loading) }
+            try {
+                val result = aiRepository.analyzeMatch(match)
+                _detailState.update { it.copy(aiState = AiAnalysisUiState.Success(result)) }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Gemini AI analysis timed out", e)
+                _detailState.update {
+                    it.copy(
+                        aiState = AiAnalysisUiState.Error(
+                            "El análisis tardó demasiado en responder. Toca 'Reintentar análisis'."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Gemini AI analysis failed", e)
+                _detailState.update {
+                    it.copy(aiState = AiAnalysisUiState.Error(formatAiError(e)))
+                }
+            }
+        }
+    }
+
+    fun loadStandings(leagueSlug: String, forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            _standingsState.update {
+                it.copy(selectedLeagueSlug = leagueSlug, isLoading = true, errorMessage = null)
+            }
+            try {
+                val rows = repository.fetchStandings(leagueSlug, forceRefresh)
+                _standingsState.update {
+                    it.copy(rows = rows, isLoading = false, errorMessage = null)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Standings load failed", e)
+                _standingsState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "No se pudo cargar la tabla de posiciones."
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadPredictorLeague(leagueSlug: String) {
+        viewModelScope.launch {
+            _predictorState.update {
+                it.copy(
+                    selectedLeagueSlug = leagueSlug,
+                    isLoadingTeams = true,
+                    errorMessage = null,
+                    aiState = AiAnalysisUiState.Idle
+                )
+            }
+            try {
+                val rows = repository.fetchStandings(leagueSlug)
+                val home = rows.getOrNull(0)
+                val away = rows.getOrNull(1)
+                val simulated = buildSimulatedMatch(leagueSlug, home, away)
+                _predictorState.update {
+                    it.copy(
+                        teams = rows,
+                        homeTeam = home,
+                        awayTeam = away,
+                        simulatedMatch = simulated,
+                        isLoadingTeams = false
+                    )
+                }
+                enrichPredictorRecentForm(leagueSlug, home, away)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Predictor league load failed", e)
+                _predictorState.update {
+                    it.copy(
+                        isLoadingTeams = false,
+                        errorMessage = "No se pudieron cargar los equipos de esta liga."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectPredictorHomeTeam(team: StandingRow) {
+        val current = _predictorState.value
+        val away = if (current.awayTeam?.teamId == team.teamId) {
+            current.teams.firstOrNull { it.teamId != team.teamId }
+        } else current.awayTeam
+        val simulated = buildSimulatedMatch(current.selectedLeagueSlug, team, away)
+        _predictorState.update {
+            it.copy(
+                homeTeam = team,
+                awayTeam = away,
+                simulatedMatch = simulated,
+                aiState = AiAnalysisUiState.Idle
+            )
+        }
+        enrichPredictorRecentForm(current.selectedLeagueSlug, team, away)
+    }
+
+    fun selectPredictorAwayTeam(team: StandingRow) {
+        val current = _predictorState.value
+        val home = if (current.homeTeam?.teamId == team.teamId) {
+            current.teams.firstOrNull { it.teamId != team.teamId }
+        } else current.homeTeam
+        val simulated = buildSimulatedMatch(current.selectedLeagueSlug, home, team)
+        _predictorState.update {
+            it.copy(
+                homeTeam = home,
+                awayTeam = team,
+                simulatedMatch = simulated,
+                aiState = AiAnalysisUiState.Idle
+            )
+        }
+        enrichPredictorRecentForm(current.selectedLeagueSlug, home, team)
+    }
+
+    fun swapPredictorTeams() {
+        val current = _predictorState.value
+        val newHome = current.awayTeam
+        val newAway = current.homeTeam
+        val simulated = buildSimulatedMatch(current.selectedLeagueSlug, newHome, newAway)
+        _predictorState.update {
+            it.copy(
+                homeTeam = newHome,
+                awayTeam = newAway,
+                simulatedMatch = simulated,
+                aiState = AiAnalysisUiState.Idle
+            )
+        }
+        enrichPredictorRecentForm(current.selectedLeagueSlug, newHome, newAway)
+    }
+
+    private fun enrichPredictorRecentForm(
+        leagueSlug: String,
+        home: StandingRow?,
+        away: StandingRow?
+    ) {
+        if (home == null || away == null) return
+        viewModelScope.launch {
+            val homeForm = runCatching {
+                repository.fetchTeamRecentForm(leagueSlug, home.teamId, home.shortName)
+            }.getOrNull()
+            val awayForm = runCatching {
+                repository.fetchTeamRecentForm(leagueSlug, away.teamId, away.shortName)
+            }.getOrNull()
+
+            _predictorState.update { state ->
+                val sim = state.simulatedMatch
+                if (sim != null && sim.homeTeam.id == home.teamId && sim.awayTeam.id == away.teamId) {
+                    state.copy(
+                        simulatedMatch = sim.copy(
+                            homeRecentForm = homeForm,
+                            awayRecentForm = awayForm
+                        )
+                    )
+                } else state
+            }
+        }
+    }
+
+    fun analyzeSimulatedMatchWithAi() {
+        val match = _predictorState.value.simulatedMatch ?: return
+        labAiJob?.cancel()
+        labAiJob = viewModelScope.launch {
+            _predictorState.update { it.copy(aiState = AiAnalysisUiState.Loading) }
+            try {
+                val analysis = aiRepository.analyzeMatch(match)
+                _predictorState.update { it.copy(aiState = AiAnalysisUiState.Success(analysis)) }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Predictor Lab Gemini AI timed out", e)
+                _predictorState.update {
+                    it.copy(
+                        aiState = AiAnalysisUiState.Error(
+                            "La consulta de IA tardó demasiado. Toca 'Reintentar análisis'."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Predictor Lab Gemini AI failed", e)
+                _predictorState.update {
+                    it.copy(aiState = AiAnalysisUiState.Error(formatAiError(e)))
+                }
+            }
+        }
+    }
+
+    private fun formatAiError(e: Exception): String {
+        val raw = e.localizedMessage.orEmpty()
+        val lower = raw.lowercase()
+        return when {
+            "app check" in lower || "403" in lower ->
+                "Error de verificación App Check (403): $raw. Si instalaste la app en tu teléfono, usa el APK Release generado desde el menú Settings de AI Studio."
+            "network" in lower || "unable to resolve host" in lower || "timeout" in lower ->
+                "Sin conexión estable para consultar la IA ($raw). Verifica tu internet e intenta de nuevo."
+            raw.isNotBlank() -> raw
+            else -> "No se pudo completar el análisis con IA."
+        }
+    }
+
+    private fun buildSimulatedMatch(
+        leagueSlug: String,
+        home: StandingRow?,
+        away: StandingRow?
+    ): FootballMatch? {
+        if (home == null || away == null) return null
+        val homeSummary = TeamSummary(
+            id = home.teamId,
+            name = home.teamName,
+            shortName = home.shortName,
+            abbreviation = home.shortName.take(3).uppercase(),
+            logoUrl = home.logoUrl,
+            colorHex = "00E676",
+            recordSummary = "${home.wins}-${home.draws}-${home.losses}",
+            form = home.form
+        )
+        val awaySummary = TeamSummary(
+            id = away.teamId,
+            name = away.teamName,
+            shortName = away.shortName,
+            abbreviation = away.shortName.take(3).uppercase(),
+            logoUrl = away.logoUrl,
+            colorHex = "00D4FF",
+            recordSummary = "${away.wins}-${away.draws}-${away.losses}",
+            form = away.form
+        )
+        val pred = PoissonPredictionEngine.calculatePrediction(
+            homeTeam = homeSummary,
+            awayTeam = awaySummary,
+            homeStanding = home,
+            awayStanding = away,
+            status = MatchStatus.PRE,
+            currentMinute = 0,
+            liveStats = emptyList()
+        )
+        return FootballMatch(
+            id = "sim_${home.teamId}_${away.teamId}",
+            leagueSlug = leagueSlug,
+            leagueName = SupportedLeagues.bySlug(leagueSlug).name,
+            dateIso = "",
+            localTimeDisplay = "Simulación",
+            localDateDisplay = "Comparativa",
+            status = MatchStatus.PRE,
+            statusDetail = "Simulación Estadística",
+            clockDisplay = "0'",
+            currentMinute = 0,
+            venue = "Estadio de ${home.shortName}",
+            homeTeam = homeSummary,
+            awayTeam = awaySummary,
+            prediction = pred,
+            homeStanding = home,
+            awayStanding = away
+        )
+    }
+
+    private fun nowTimeString(): String {
+        val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        return fmt.format(Date())
+    }
+}

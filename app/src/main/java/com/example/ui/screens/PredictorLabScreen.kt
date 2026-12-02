@@ -1,0 +1,367 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.StandingRow
+import com.example.data.SupportedLeagues
+import com.example.ui.components.AiPredictionSection
+import com.example.ui.components.TeamCrest
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.CarbonElevated
+import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.PitchObsidian
+import com.example.ui.theme.TacticalCyan
+import com.example.ui.theme.TurfEmerald
+import com.example.ui.theme.TurfEmeraldContainer
+import com.example.viewmodel.PredictorLabUiState
+
+@Composable
+fun PredictorLabScreen(
+    uiState: PredictorLabUiState,
+    onSelectLeague: (String) -> Unit,
+    onSelectHomeTeam: (StandingRow) -> Unit,
+    onSelectAwayTeam: (StandingRow) -> Unit,
+    onSwapTeams: () -> Unit,
+    onAnalyzeWithAi: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Hero Banner with generated stadium visual asset
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(204.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_stadium_hero_1796249770597),
+                    contentDescription = "Estadio táctico iluminado de noche",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    PitchObsidian.copy(alpha = 0.35f),
+                                    PitchObsidian.copy(alpha = 0.72f),
+                                    PitchObsidian
+                                )
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = TurfEmeraldContainer,
+                        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "SIMULADOR & PREDICTOR IA",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TurfEmerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Comparador Táctico",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Enfrenta cualquier par de clubes con datos reales de su liga.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // League Selector
+        item {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(SupportedLeagues.LEAGUES, key = { it.slug }) { league ->
+                    val selected = uiState.selectedLeagueSlug == league.slug
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectLeague(league.slug) },
+                        label = { Text(league.shortName, style = MaterialTheme.typography.labelLarge) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TurfEmeraldContainer,
+                            selectedLabelColor = TurfEmerald,
+                            containerColor = CarbonSurface,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        modifier = Modifier.testTag("predictor_league_${league.slug}")
+                    )
+                }
+            }
+        }
+
+        if (uiState.isLoadingTeams) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = TurfEmerald)
+                }
+            }
+        } else if (uiState.teams.isEmpty()) {
+            item {
+                Text(
+                    text = uiState.errorMessage ?: "Selecciona una liga para comparar equipos.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+        } else {
+            // Team Pickers Card
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = MaterialTheme.shapes.large,
+                    color = CarbonSurface,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TeamSelectorBox(
+                            label = "LOCAL",
+                            selected = uiState.homeTeam,
+                            allTeams = uiState.teams,
+                            accent = TurfEmerald,
+                            onSelect = onSelectHomeTeam,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("predictor_home_picker")
+                        )
+
+                        IconButton(
+                            onClick = onSwapTeams,
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("predictor_swap_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = "Intercambiar Local y Visitante",
+                                tint = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+
+                        TeamSelectorBox(
+                            label = "VISITANTE",
+                            selected = uiState.awayTeam,
+                            allTeams = uiState.teams,
+                            accent = TacticalCyan,
+                            onSelect = onSelectAwayTeam,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("predictor_away_picker")
+                        )
+                    }
+                }
+            }
+
+            uiState.simulatedMatch?.let { simMatch ->
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        PoissonPredictionCard(match = simMatch)
+                    }
+                }
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        SeasonComparisonSection(match = simMatch)
+                    }
+                }
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        RecentGoalsHistorySection(match = simMatch)
+                    }
+                }
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        AiPredictionSection(
+                            aiState = uiState.aiState,
+                            onAnalyzeClick = onAnalyzeWithAi
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeamSelectorBox(
+    label: String,
+    selected: StandingRow?,
+    allTeams: List<StandingRow>,
+    accent: Color,
+    onSelect: (StandingRow) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .clickable { expanded = true },
+            shape = RoundedCornerShape(14.dp),
+            color = CarbonElevated,
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent
+                )
+                Spacer(Modifier.height(6.dp))
+                TeamCrest(
+                    logoUrl = selected?.logoUrl.orEmpty(),
+                    abbreviation = selected?.shortName?.take(3).orEmpty(),
+                    size = 38.dp,
+                    accentColor = accent
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = selected?.shortName ?: "Elegir",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                selected?.let {
+                    Text(
+                        text = "#${it.rank} • ${it.points} pts",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.background(CarbonElevated)
+        ) {
+            allTeams.forEach { team ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "#${team.rank}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent,
+                                modifier = Modifier.width(28.dp)
+                            )
+                            Text(
+                                text = team.shortName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(team)
+                    }
+                )
+            }
+        }
+    }
+}

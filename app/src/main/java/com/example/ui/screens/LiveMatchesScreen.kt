@@ -1,0 +1,401 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.FootballMatch
+import com.example.ui.components.KnockoutStageBadge
+import com.example.ui.components.LivePulseBadge
+import com.example.ui.components.MetricPill
+import com.example.ui.components.ProbabilityTriBar
+import com.example.ui.components.TeamCrest
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.CarbonElevated
+import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.TacticalCyan
+import com.example.ui.theme.TurfEmerald
+import com.example.ui.theme.TurfEmeraldContainer
+import com.example.viewmodel.LiveMatchesUiState
+
+@Composable
+fun LiveMatchesScreen(
+    uiState: LiveMatchesUiState,
+    onRefresh: () -> Unit,
+    onMatchClick: (FootballMatch) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "En Vivo Ahora",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    LivePulseBadge(label = "${uiState.matches.size} ACTIVOS")
+                }
+                Text(
+                    text = if (uiState.lastUpdatedText.isNotBlank()) {
+                        "Actualización automática cada 15s • ${uiState.lastUpdatedText}"
+                    } else {
+                        "Monitoreando las principales ligas en directo"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("live_refresh_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Actualizar partidos en vivo",
+                    tint = LiveCrimson
+                )
+            }
+        }
+
+        if (uiState.isRefreshing) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = LiveCrimson,
+                trackColor = CarbonElevated
+            )
+        }
+
+        when {
+            uiState.isLoading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = LiveCrimson)
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Buscando partidos en directo...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            uiState.errorMessage != null && uiState.matches.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.LiveTv,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = uiState.errorMessage,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        OutlinedButton(onClick = onRefresh) {
+                            Text("Reintentar")
+                        }
+                    }
+                }
+            }
+
+            uiState.matches.isEmpty() -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.SportsSoccer,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(52.dp)
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "No hay partidos jugándose en este instante",
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "En cuanto comience cualquier encuentro de LaLiga, Premier, Champions, Serie A, Bundesliga, Ligue 1, Liga MX o Libertadores aparecerá aquí automáticamente.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        OutlinedButton(onClick = onRefresh) {
+                            Text("Comprobar ahora")
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(uiState.matches, key = { "live_${it.leagueSlug}_${it.id}" }) { match ->
+                        LiveMatchCard(
+                            match = match,
+                            onClick = { onMatchClick(match) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveMatchCard(
+    match: FootballMatch,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.large)
+            .clickable(onClick = onClick)
+            .testTag("live_match_card_${match.id}"),
+        shape = MaterialTheme.shapes.large,
+        color = CarbonSurface,
+        border = BorderStroke(1.2.dp, LiveCrimson.copy(alpha = 0.55f)),
+        tonalElevation = 4.dp
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = match.leagueName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                LivePulseBadge(label = match.statusDetail)
+            }
+
+            if (match.isKnockoutStage && match.stageLabel.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                KnockoutStageBadge(stageLabel = match.stageLabel)
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TeamCrest(
+                        logoUrl = match.homeTeam.logoUrl,
+                        abbreviation = match.homeTeam.abbreviation,
+                        size = 40.dp,
+                        accentColor = TurfEmerald
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = match.homeTeam.shortName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CarbonElevated,
+                    border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.45f)),
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                ) {
+                    Text(
+                        text = "${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0}",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = LiveCrimson,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Text(
+                        text = match.awayTeam.shortName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    TeamCrest(
+                        logoUrl = match.awayTeam.logoUrl,
+                        abbreviation = match.awayTeam.abbreviation,
+                        size = 40.dp,
+                        accentColor = TacticalCyan
+                    )
+                }
+            }
+
+            // Live Quick Telemetry Strip if stats are present
+            val poss = match.stats.firstOrNull { it.key == "possessionPct" }
+            val shotsTarget = match.stats.firstOrNull { it.key == "shotsOnTarget" }
+            val corners = match.stats.firstOrNull { it.key == "wonCorners" }
+            val fouls = match.stats.firstOrNull { it.key == "foulsCommitted" }
+
+            if (poss != null || shotsTarget != null || corners != null || fouls != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    poss?.let {
+                        MetricPill(
+                            label = "Posesión",
+                            value = "${it.homeDisplay}-${it.awayDisplay}",
+                            accent = TurfEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    shotsTarget?.let {
+                        MetricPill(
+                            label = "Al Arco",
+                            value = "${it.homeDisplay} - ${it.awayDisplay}",
+                            accent = TacticalCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    corners?.let {
+                        MetricPill(
+                            label = "Córners",
+                            value = "${it.homeDisplay} - ${it.awayDisplay}",
+                            accent = AmberGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    fouls?.let {
+                        MetricPill(
+                            label = "Faltas",
+                            value = "${it.homeDisplay} - ${it.awayDisplay}",
+                            accent = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            ProbabilityTriBar(
+                prediction = match.prediction,
+                homeShortName = match.homeTeam.abbreviation,
+                awayShortName = match.awayTeam.abbreviation,
+                compact = true
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = TurfEmeraldContainer,
+                border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = TurfEmerald,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Ver Pantalla Gráfica en Vivo y Todas las Métricas",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TurfEmerald
+                    )
+                }
+            }
+        }
+    }
+}
