@@ -164,6 +164,8 @@ fun GolMetricsApp(
     val alertPreferences by viewModel.alertPreferences.collectAsStateWithLifecycle()
     val accuracyState by viewModel.accuracyState.collectAsStateWithLifecycle()
     val parlayLegs by viewModel.parlayLegs.collectAsStateWithLifecycle()
+    val parlayCandidatePool by viewModel.parlayCandidatePool.collectAsStateWithLifecycle()
+    val isLoadingParlayCandidates by viewModel.isLoadingParlayCandidates.collectAsStateWithLifecycle()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
@@ -412,9 +414,13 @@ fun GolMetricsApp(
                         composable(ROUTE_PARLAY) {
                             ParlayBuilderScreen(
                                 legs = parlayLegs,
-                                availableMatches = (liveMatchesState.matches + matchesState.matches).distinctBy { it.id },
+                                availableMatches = (liveMatchesState.matches + matchesState.matches + parlayCandidatePool).distinctBy { it.id },
+                                isLoadingCandidates = isLoadingParlayCandidates,
+                                onEnsureCandidates = viewModel::ensureParlayCandidatesLoaded,
                                 onBack = { navController.popBackStack() },
                                 onAddLeg = viewModel::addParlayLeg,
+                                onReplaceLegs = viewModel::replaceParlayLegs,
+                                onAppendLegs = viewModel::appendParlayLegs,
                                 onUpdateLegOdd = viewModel::updateParlayLegOdd,
                                 onRemoveLeg = viewModel::removeParlayLeg,
                                 onClearAll = viewModel::clearParlayLegs

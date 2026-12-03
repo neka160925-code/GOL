@@ -81,6 +81,8 @@ object SupportedLeagues {
         LeagueInfo("concacaf.champions", "Concacaf Champions Cup", "Concachampions", "Norteamérica", LeagueCategory.INTERNATIONAL),
         LeagueInfo("concacaf.leagues.cup", "Leagues Cup", "Leagues Cup", "Norteamérica", LeagueCategory.INTERNATIONAL),
         LeagueInfo("fifa.cwc", "Mundial de Clubes FIFA", "Mundial Clubes", "Global", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("fifa.intercontinental", "Copa Intercontinental FIFA", "Intercontinental", "Global", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("fifa.derby_americas", "Derbi de las Américas", "Derbi Américas", "América / FIFA", LeagueCategory.INTERNATIONAL),
         LeagueInfo("afc.champions", "AFC Champions League", "AFC Champions", "Asia", LeagueCategory.INTERNATIONAL),
 
         // Selecciones Nacionales
@@ -116,6 +118,8 @@ object SupportedLeagues {
         "usa.1",
         "conmebol.libertadores",
         "conmebol.sudamericana",
+        "fifa.intercontinental",
+        "fifa.cwc",
         "fifa.world",
         "fifa.friendly",
         "fifa.worldq.conmebol",
@@ -127,6 +131,7 @@ object SupportedLeagues {
 
     fun categoryOf(slug: String): LeagueCategory =
         LEAGUES.firstOrNull { it.slug == slug }?.category ?: when {
+            "intercontinental" in slug || "cwc" in slug || "derby_americas" in slug -> LeagueCategory.INTERNATIONAL
             slug.startsWith("fifa.") || slug.startsWith("conmebol.america") ||
                 slug.startsWith("uefa.euro") || slug.startsWith("uefa.nations") ||
                 slug.startsWith("concacaf.gold") || slug.startsWith("concacaf.nations") ||

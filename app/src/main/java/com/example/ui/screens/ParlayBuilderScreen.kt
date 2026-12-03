@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.WarningAmber
@@ -36,18 +37,26 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,8 +70,10 @@ import com.example.data.BettingMarketOption
 import com.example.data.FootballMatch
 import com.example.data.MatchStatus
 import com.example.data.ParlayLeg
+import com.example.data.SuggestedParlayGenerator
 import com.example.data.probabilityFor
 import com.example.ui.components.MetricPill
+import com.example.ui.components.SuggestedParlaysContent
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -80,13 +91,18 @@ import kotlin.math.roundToInt
 fun ParlayBuilderScreen(
     legs: List<ParlayLeg>,
     availableMatches: List<FootballMatch>,
+    isLoadingCandidates: Boolean = false,
+    onEnsureCandidates: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onAddLeg: (FootballMatch, BettingMarketOption, Double) -> Unit,
+    onReplaceLegs: (List<ParlayLeg>) -> Unit = {},
+    onAppendLegs: (List<ParlayLeg>) -> Unit = {},
     onUpdateLegOdd: (String, Double) -> Unit,
     onRemoveLeg: (String) -> Unit,
     onClearAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(if (legs.isEmpty()) 0 else 1) }
     var stakeAmountText by remember { mutableStateOf("100") }
     var selectedMatchIdForQuickAdd by remember(availableMatches) {
         mutableStateOf(
@@ -95,8 +111,18 @@ fun ParlayBuilderScreen(
     }
     var selectedQuickMarket by remember { mutableStateOf(BettingMarketOption.HOME_WIN) }
 
+    LaunchedEffect(Unit) {
+        onEnsureCandidates(false)
+    }
+
     val candidateMatches = remember(availableMatches) {
-        availableMatches.filter { it.status != MatchStatus.POST }.take(18)
+        availableMatches.filter {
+            it.status == MatchStatus.PRE || (it.status == MatchStatus.LIVE && it.currentMinute < 72)
+        }.take(24)
+    }
+
+    val suggestedTickets = remember(availableMatches) {
+        SuggestedParlayGenerator.generate(availableMatches)
     }
 
     val totalOdd = if (legs.isEmpty()) 0.0 else legs.fold(1.0) { acc, leg -> acc * leg.bookmakerOdd }
@@ -127,11 +153,11 @@ fun ParlayBuilderScreen(
             title = {
                 Column {
                     Text(
-                        text = "Evaluador de Combinadas",
+                        text = "Parleys y Combinadas",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "${legs.size} selecciones activas • Parlay EV",
+                        text = "${suggestedTickets.size} sugeridos • ${legs.size} en tu ticket",
                         style = MaterialTheme.typography.labelSmall,
                         color = TurfEmerald
                     )
@@ -151,7 +177,7 @@ fun ParlayBuilderScreen(
                 }
             },
             actions = {
-                if (legs.isNotEmpty()) {
+                if (legs.isNotEmpty() && selectedTab == 1) {
                     TextButton(onClick = onClearAll) {
                         Text("Limpiar", color = LiveCrimson)
                     }
@@ -163,11 +189,85 @@ fun ParlayBuilderScreen(
             )
         )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = CarbonSurface,
+            contentColor = TurfEmerald,
+            indicator = { tabPositions ->
+                TabRowDefaults.SecondaryIndicator(
+                    modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                    color = if (selectedTab == 0) TurfEmerald else TacticalCyan
+                )
+            }
         ) {
+            Tab(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Sugeridos (${suggestedTickets.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                selectedContentColor = TurfEmerald,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("parlay_tab_suggested")
+            )
+            Tab(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Layers,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Mi Combinada (${legs.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                selectedContentColor = TacticalCyan,
+                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("parlay_tab_custom")
+            )
+        }
+
+        if (selectedTab == 0) {
+            SuggestedParlaysContent(
+                tickets = suggestedTickets,
+                isLoadingCandidates = isLoadingCandidates,
+                candidateCount = candidateMatches.size,
+                onRefreshSuggestions = { onEnsureCandidates(true) },
+                onLoadIntoEvaluator = { newLegs ->
+                    onReplaceLegs(newLegs)
+                    selectedTab = 1
+                },
+                onAppendToEvaluator = { newLegs ->
+                    onAppendLegs(newLegs)
+                    selectedTab = 1
+                },
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Summary / Diagnostic Card
             item {
                 Surface(
@@ -213,10 +313,25 @@ fun ParlayBuilderScreen(
 
                         if (legs.isEmpty()) {
                             Text(
-                                text = "Agrega 2 o más selecciones desde la lista rápida de abajo o desde el botón 'Agregar a Combinada' dentro de cualquier partido para evaluar su probabilidad real.",
+                                text = "Agrega 2 o más selecciones desde la lista rápida de abajo, desde cualquier partido o carga un parley listo en la pestaña 'Sugeridos'.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { selectedTab = 0 },
+                                border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = TurfEmerald,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text("Explorar Parleys Sugeridos (${suggestedTickets.size})", color = TurfEmerald)
+                            }
                         } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -466,6 +581,7 @@ fun ParlayBuilderScreen(
             }
 
             item { Spacer(Modifier.height(16.dp)) }
+        }
         }
     }
 }

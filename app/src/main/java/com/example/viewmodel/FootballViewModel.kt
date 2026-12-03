@@ -290,6 +290,12 @@ class FootballViewModel(
     private val _parlayLegs = MutableStateFlow<List<ParlayLeg>>(emptyList())
     val parlayLegs: StateFlow<List<ParlayLeg>> = _parlayLegs.asStateFlow()
 
+    private val _parlayCandidatePool = MutableStateFlow<List<FootballMatch>>(emptyList())
+    val parlayCandidatePool: StateFlow<List<FootballMatch>> = _parlayCandidatePool.asStateFlow()
+
+    private val _isLoadingParlayCandidates = MutableStateFlow(false)
+    val isLoadingParlayCandidates: StateFlow<Boolean> = _isLoadingParlayCandidates.asStateFlow()
+
     private var listPollingJob: Job? = null
     private var liveCenterPollingJob: Job? = null
     private var detailPollingJob: Job? = null
@@ -812,6 +818,40 @@ class FootballViewModel(
 
     fun clearParlayLegs() {
         _parlayLegs.value = emptyList()
+    }
+
+    fun replaceParlayLegs(newLegs: List<ParlayLeg>) {
+        _parlayLegs.value = newLegs.distinctBy { it.id }
+    }
+
+    fun appendParlayLegs(newLegs: List<ParlayLeg>) {
+        _parlayLegs.update { current ->
+            val existingIds = current.map { it.id }.toSet()
+            current + newLegs.filter { it.id !in existingIds }
+        }
+    }
+
+    fun ensureParlayCandidatesLoaded(forceRefresh: Boolean = false) {
+        val currentEligible = (_liveMatchesState.value.matches +
+            _matchesState.value.matches +
+            _parlayCandidatePool.value)
+            .distinctBy { it.id }
+            .count { it.status == MatchStatus.PRE || (it.status == MatchStatus.LIVE && it.currentMinute < 72) }
+        if (!forceRefresh && (currentEligible >= 6 || _isLoadingParlayCandidates.value)) return
+
+        viewModelScope.launch {
+            _isLoadingParlayCandidates.value = true
+            try {
+                val upcoming = repository.fetchMatches("all", DateFilterOption.NEXT_DAYS)
+                _parlayCandidatePool.value = upcoming
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Error loading parlay candidate matches: ${e.message}")
+            } finally {
+                _isLoadingParlayCandidates.value = false
+            }
+        }
     }
 
     fun syncBackgroundAlertService(prefs: AlertPreferences = latestAlertPrefs) {

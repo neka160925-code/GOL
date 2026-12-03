@@ -138,15 +138,15 @@ class FootballRepository {
         leagueSlug: String,
         dateOption: DateFilterOption
     ): List<FootballMatch> = withContext(Dispatchers.IO) {
-        val targetSlugs = if (leagueSlug == "all") {
-            if (dateOption == DateFilterOption.TODAY) {
+        val targetSlugs = when (leagueSlug) {
+            "all" -> if (dateOption == DateFilterOption.TODAY) {
                 SupportedLeagues.TOP_GLOBAL_SLUGS
             } else {
                 // Multi-day views query global "all" plus core top leagues so national, international, and national-team matches all appear quickly
-                listOf("esp.1", "eng.1", "uefa.champions", "ita.1", "ger.1", "mex.1", "conmebol.libertadores", "fifa.world")
+                listOf("esp.1", "eng.1", "uefa.champions", "ita.1", "ger.1", "mex.1", "conmebol.libertadores", "fifa.intercontinental", "fifa.world")
             }
-        } else {
-            listOf(leagueSlug)
+            "fifa.intercontinental", "fifa.derby_americas" -> listOf("fifa.intercontinental", "fifa.cwc")
+            else -> listOf(leagueSlug)
         }
 
         // Sync true server clock offset from HTTP Date header once before computing relative dates
@@ -167,8 +167,8 @@ class FootballRepository {
                 }
             }
 
-            // Always include ESPN's global "all" scoreboard when "all" is selected so EVERY national, international, and national-team game appears
-            val globalDeferred = if (leagueSlug == "all") {
+            // Always include ESPN's global "all" scoreboard when "all" or Intercontinental / Derby of the Americas is selected so no tournament alias is missed
+            val globalDeferred = if (leagueSlug == "all" || leagueSlug == "fifa.intercontinental" || leagueSlug == "fifa.derby_americas") {
                 dateParams.map { dateParam ->
                     async(Dispatchers.IO) {
                         runCatching { fetchScoreboardForLeague("all", dateParam) }
@@ -186,9 +186,34 @@ class FootballRepository {
             }
 
             // Specific league scoreboards first (richer league metadata), then global "all" matches
-            val rawMatches = (results.flatMap { it.getOrDefault(emptyList()) } +
+            val mergedRaw = (results.flatMap { it.getOrDefault(emptyList()) } +
                 globalResults.flatMap { it.getOrDefault(emptyList()) })
                 .distinctBy { it.id }
+
+            val rawMatches = when (leagueSlug) {
+                "fifa.intercontinental" -> mergedRaw.filter { match ->
+                    match.leagueSlug == "fifa.intercontinental" ||
+                        match.leagueName.contains("intercontinental", ignoreCase = true) ||
+                        match.stageLabel.contains("intercontinental", ignoreCase = true) ||
+                        match.stageLabel.contains("derbi de las am", ignoreCase = true) ||
+                        match.stageLabel.contains("challenger", ignoreCase = true)
+                }
+                "fifa.derby_americas" -> {
+                    val exact = mergedRaw.filter { match ->
+                        match.leagueSlug == "fifa.derby_americas" ||
+                            match.leagueName.contains("derby of the americas", ignoreCase = true) ||
+                            match.leagueName.contains("derbi de las am", ignoreCase = true) ||
+                            match.stageLabel.contains("derbi de las am", ignoreCase = true)
+                    }
+                    exact.ifEmpty {
+                        mergedRaw.filter { match ->
+                            match.leagueSlug == "fifa.intercontinental" ||
+                                match.leagueName.contains("intercontinental", ignoreCase = true)
+                        }
+                    }
+                }
+                else -> mergedRaw
+            }
 
             // Strictly filter by local calendar day & status so off-season/default scoreboards never leak stale dates
             val allMatches = filterMatchesForDateOption(rawMatches, dateOption)
@@ -851,6 +876,14 @@ class FootballRepository {
         if (combined.isBlank()) return "" to false
 
         val baseStage = when {
+            combined.contains("derby of the americas") ||
+                combined.contains("derbi de las am") -> "Derbi de las Américas"
+
+            combined.contains("challenger cup") ||
+                combined.contains("copa challenger") -> "Copa Challenger FIFA"
+
+            combined.contains("african-asian-pacific") -> "Copa África-Asia-Pacífico"
+
             combined.contains("round of 16") ||
                 combined.contains("last 16") ||
                 combined.contains("octavos") ||
