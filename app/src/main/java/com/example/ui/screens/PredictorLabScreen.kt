@@ -53,10 +53,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.LeagueCategory
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
 import com.example.ui.components.AiPredictionSection
+import com.example.ui.components.ExpandedMarketsCard
+import com.example.ui.components.HomeAwayMarketTrendsSection
 import com.example.ui.components.TeamCrest
+import com.example.ui.components.ValueBetCalculatorCard
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
@@ -69,6 +73,7 @@ import com.example.viewmodel.PredictorLabUiState
 @Composable
 fun PredictorLabScreen(
     uiState: PredictorLabUiState,
+    onSelectLeagueCategory: (LeagueCategory) -> Unit = {},
     onSelectLeague: (String) -> Unit,
     onSelectHomeTeam: (StandingRow) -> Unit,
     onSelectAwayTeam: (StandingRow) -> Unit,
@@ -188,13 +193,42 @@ fun PredictorLabScreen(
             }
         }
 
-        // League Selector
+        // League Category Selector
         item {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(SupportedLeagues.LEAGUES, key = { it.slug }) { league ->
+                items(LeagueCategory.entries, key = { it.name }) { category ->
+                    val selected = uiState.selectedLeagueCategory == category
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectLeagueCategory(category) },
+                        label = {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = TacticalCyan,
+                            containerColor = CarbonElevated,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
+            }
+        }
+
+        // League Selector
+        item {
+            val visibleLeagues = SupportedLeagues.byCategory(uiState.selectedLeagueCategory)
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(visibleLeagues, key = { it.slug }) { league ->
                     val selected = uiState.selectedLeagueSlug == league.slug
                     FilterChip(
                         selected = selected,
@@ -292,6 +326,21 @@ fun PredictorLabScreen(
                 item {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         PoissonPredictionCard(match = simMatch)
+                    }
+                }
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        ExpandedMarketsCard(match = simMatch)
+                    }
+                }
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        ValueBetCalculatorCard(match = simMatch)
+                    }
+                }
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        HomeAwayMarketTrendsSection(match = simMatch)
                     }
                 }
                 item {

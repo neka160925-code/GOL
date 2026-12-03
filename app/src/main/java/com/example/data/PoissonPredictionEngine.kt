@@ -41,6 +41,10 @@ object PoissonPredictionEngine {
             val dr = if (curHome == curAway) 100 else 0
             val aw = if (curAway > curHome) 100 else 0
             val totalGoals = curHome + curAway
+            val diff = curHome - curAway
+            val liveCornersH = liveStats.find { it.key == "wonCorners" }?.homeValue?.toDouble() ?: 5.0
+            val liveCornersA = liveStats.find { it.key == "wonCorners" }?.awayValue?.toDouble() ?: 4.0
+            val totalCorners = liveCornersH + liveCornersA
             return MatchPrediction(
                 homeWinProb = hw,
                 drawProb = dr,
@@ -55,7 +59,31 @@ object PoissonPredictionEngine {
                 doubleChanceX2 = dr + aw,
                 recommendedMarket = "Finalizado ($curHome-$curAway)",
                 confidenceLabel = "Oficial",
-                isLiveAdjusted = false
+                isLiveAdjusted = false,
+                expandedMarkets = ExpandedMarkets(
+                    over05Prob = if (totalGoals >= 1) 100 else 0,
+                    over15Prob = if (totalGoals >= 2) 100 else 0,
+                    over35Prob = if (totalGoals >= 4) 100 else 0,
+                    under25Prob = if (totalGoals <= 2) 100 else 0,
+                    htOver05Prob = if (totalGoals >= 1) 100 else 0,
+                    htOver15Prob = if (totalGoals >= 2) 100 else 0,
+                    htHomeWinProb = hw,
+                    htDrawProb = dr,
+                    htAwayWinProb = aw,
+                    ahHomeMinus05Prob = hw,
+                    ahHomeMinus15Prob = if (diff >= 2) 100 else 0,
+                    ahHomePlus05Prob = hw + dr,
+                    ahHomeDnbProb = if (diff > 0) 100 else if (diff < 0) 0 else 50,
+                    ahAwayDnbProb = if (diff < 0) 100 else if (diff > 0) 0 else 50,
+                    ahAwayMinus05Prob = aw,
+                    ahAwayPlus05Prob = dr + aw,
+                    ahAwayMinus15Prob = if (diff <= -2) 100 else 0,
+                    expectedHomeCorners = liveCornersH,
+                    expectedAwayCorners = liveCornersA,
+                    cornersOver85Prob = if (totalCorners > 8.5) 100 else 0,
+                    cornersOver95Prob = if (totalCorners > 9.5) 100 else 0,
+                    cornersOver105Prob = if (totalCorners > 10.5) 100 else 0
+                )
             )
         }
 
@@ -84,8 +112,13 @@ object PoissonPredictionEngine {
         var homeWin = 0.0
         var draw = 0.0
         var awayWin = 0.0
+        var over05 = 0.0
+        var over15 = 0.0
         var over25 = 0.0
+        var over35 = 0.0
         var btts = 0.0
+        var ahHomeMinus15 = 0.0
+        var ahAwayMinus15 = 0.0
         var bestScore = "1 - 1"
         var bestScoreProb = 0.0
 
@@ -97,13 +130,20 @@ object PoissonPredictionEngine {
                 val p = pH * pA
                 val finalH = (if (status == MatchStatus.LIVE) curHome else 0) + addH
                 val finalA = (if (status == MatchStatus.LIVE) curAway else 0) + addA
+                val totalG = finalH + finalA
+                val diff = finalH - finalA
 
                 when {
-                    finalH > finalA -> homeWin += p
-                    finalH == finalA -> draw += p
+                    diff > 0 -> homeWin += p
+                    diff == 0 -> draw += p
                     else -> awayWin += p
                 }
-                if (finalH + finalA >= 3) over25 += p
+                if (diff >= 2) ahHomeMinus15 += p
+                if (diff <= -2) ahAwayMinus15 += p
+                if (totalG >= 1) over05 += p
+                if (totalG >= 2) over15 += p
+                if (totalG >= 3) over25 += p
+                if (totalG >= 4) over35 += p
                 if (finalH > 0 && finalA > 0) btts += p
 
                 if (p > bestScoreProb) {
@@ -118,8 +158,90 @@ object PoissonPredictionEngine {
         val drPct = ((draw / totalProb) * 100.0).roundToInt().coerceIn(0, 100 - hwPct)
         val awPct = (100 - hwPct - drPct).coerceIn(0, 100)
 
+        val over05Pct = (over05 * 100.0).roundToInt().coerceIn(5, 99)
+        val over15Pct = (over15 * 100.0).roundToInt().coerceIn(5, 98)
         val over25Pct = (over25 * 100.0).roundToInt().coerceIn(5, 96)
+        val over35Pct = (over35 * 100.0).roundToInt().coerceIn(2, 92)
+        val under25Pct = (100 - over25Pct).coerceIn(4, 95)
         val bttsPct = (btts * 100.0).roundToInt().coerceIn(5, 95)
+
+        val dnbDenom = (homeWin + awayWin).coerceAtLeast(0.0001)
+        val ahHomeDnbPct = ((homeWin / dnbDenom) * 100.0).roundToInt().coerceIn(1, 99)
+        val ahAwayDnbPct = (100 - ahHomeDnbPct).coerceIn(1, 99)
+        val ahHomeMinus15Pct = ((ahHomeMinus15 / totalProb) * 100.0).roundToInt().coerceIn(1, 95)
+        val ahAwayMinus15Pct = ((ahAwayMinus15 / totalProb) * 100.0).roundToInt().coerceIn(1, 95)
+
+        // First Half (1H) Poisson calculation (~44% of full-match xG rate pre-match)
+        val htRemFrac = if (status == MatchStatus.LIVE && currentMinute < 45) {
+            max(0.04, (45.0 - currentMinute) / 45.0)
+        } else if (status == MatchStatus.LIVE) {
+            0.0
+        } else {
+            1.0
+        }
+        val htLambdaH = if (status == MatchStatus.LIVE && currentMinute >= 45) 0.0 else baseLambdaHome * 0.44 * htRemFrac
+        val htLambdaA = if (status == MatchStatus.LIVE && currentMinute >= 45) 0.0 else baseLambdaAway * 0.44 * htRemFrac
+        var htHomeWin = 0.0
+        var htDraw = 0.0
+        var htAwayWin = 0.0
+        var htOver05 = 0.0
+        var htOver15 = 0.0
+        val htBaseH = if (status == MatchStatus.LIVE && currentMinute < 45) curHome else 0
+        val htBaseA = if (status == MatchStatus.LIVE && currentMinute < 45) curAway else 0
+        for (h1 in 0..4) {
+            val ph1 = poissonPmf(h1, htLambdaH)
+            for (a1 in 0..4) {
+                val p1 = ph1 * poissonPmf(a1, htLambdaA)
+                val fh = htBaseH + h1
+                val fa = htBaseA + a1
+                when {
+                    fh > fa -> htHomeWin += p1
+                    fh == fa -> htDraw += p1
+                    else -> htAwayWin += p1
+                }
+                if (fh + fa >= 1) htOver05 += p1
+                if (fh + fa >= 2) htOver15 += p1
+            }
+        }
+        val htTotal = (htHomeWin + htDraw + htAwayWin).coerceAtLeast(0.0001)
+        val htHwPct = ((htHomeWin / htTotal) * 100.0).roundToInt().coerceIn(1, 98)
+        val htDrPct = ((htDraw / htTotal) * 100.0).roundToInt().coerceIn(1, 99 - htHwPct)
+        val htAwPct = (100 - htHwPct - htDrPct).coerceIn(1, 98)
+        val htOver05Pct = if (status == MatchStatus.LIVE && currentMinute >= 45) {
+            if (curHome + curAway >= 1) 95 else 50
+        } else {
+            (htOver05 * 100.0).roundToInt().coerceIn(5, 97)
+        }
+        val htOver15Pct = if (status == MatchStatus.LIVE && currentMinute >= 45) {
+            if (curHome + curAway >= 2) 95 else 25
+        } else {
+            (htOver15 * 100.0).roundToInt().coerceIn(3, 92)
+        }
+
+        // Corners Poisson model based on attacking tempo + live corners
+        val curCornersH = if (status == MatchStatus.LIVE) {
+            liveStats.find { it.key == "wonCorners" }?.homeValue?.toInt() ?: 0
+        } else 0
+        val curCornersA = if (status == MatchStatus.LIVE) {
+            liveStats.find { it.key == "wonCorners" }?.awayValue?.toInt() ?: 0
+        } else 0
+        val fullCornersH = (3.4 + baseLambdaHome * 1.15).coerceIn(2.6, 8.2)
+        val fullCornersA = (2.9 + baseLambdaAway * 1.10).coerceIn(2.2, 7.6)
+        val remCornersLambda = (fullCornersH + fullCornersA) * remainingFraction
+        val curCornersTotal = curCornersH + curCornersA
+        val expCornersH = ((curCornersH + fullCornersH * remainingFraction) * 10.0).roundToInt() / 10.0
+        val expCornersA = ((curCornersA + fullCornersA * remainingFraction) * 10.0).roundToInt() / 10.0
+
+        var cOver85 = 0.0
+        var cOver95 = 0.0
+        var cOver105 = 0.0
+        for (addC in 0..22) {
+            val pc = poissonPmf(addC, remCornersLambda)
+            val totalC = curCornersTotal + addC
+            if (totalC >= 9) cOver85 += pc
+            if (totalC >= 10) cOver95 += pc
+            if (totalC >= 11) cOver105 += pc
+        }
 
         val totalExpHome = (if (status == MatchStatus.LIVE) curHome.toDouble() else 0.0) + remLambdaHome
         val totalExpAway = (if (status == MatchStatus.LIVE) curAway.toDouble() else 0.0) + remLambdaAway
@@ -148,7 +270,31 @@ object PoissonPredictionEngine {
             doubleChanceX2 = (drPct + awPct).coerceIn(1, 99),
             recommendedMarket = recMarket,
             confidenceLabel = confidence,
-            isLiveAdjusted = status == MatchStatus.LIVE
+            isLiveAdjusted = status == MatchStatus.LIVE,
+            expandedMarkets = ExpandedMarkets(
+                over05Prob = over05Pct,
+                over15Prob = over15Pct,
+                over35Prob = over35Pct,
+                under25Prob = under25Pct,
+                htOver05Prob = htOver05Pct,
+                htOver15Prob = htOver15Pct,
+                htHomeWinProb = htHwPct,
+                htDrawProb = htDrPct,
+                htAwayWinProb = htAwPct,
+                ahHomeMinus05Prob = hwPct,
+                ahHomeMinus15Prob = ahHomeMinus15Pct,
+                ahHomePlus05Prob = (hwPct + drPct).coerceIn(1, 99),
+                ahHomeDnbProb = ahHomeDnbPct,
+                ahAwayDnbProb = ahAwayDnbPct,
+                ahAwayMinus05Prob = awPct,
+                ahAwayPlus05Prob = (drPct + awPct).coerceIn(1, 99),
+                ahAwayMinus15Prob = ahAwayMinus15Pct,
+                expectedHomeCorners = expCornersH,
+                expectedAwayCorners = expCornersA,
+                cornersOver85Prob = (cOver85 * 100.0).roundToInt().coerceIn(4, 98),
+                cornersOver95Prob = (cOver95 * 100.0).roundToInt().coerceIn(3, 97),
+                cornersOver105Prob = (cOver105 * 100.0).roundToInt().coerceIn(2, 95)
+            )
         )
     }
 

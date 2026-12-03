@@ -22,37 +22,123 @@ enum class EventKind {
     OTHER
 }
 
+enum class LeagueCategory(val label: String) {
+    ALL("Todas"),
+    NATIONAL("Nacionales"),
+    INTERNATIONAL("Copas Int."),
+    NATIONAL_TEAMS("Selecciones")
+}
+
 data class LeagueInfo(
     val slug: String,
     val name: String,
     val shortName: String,
-    val region: String
+    val region: String,
+    val category: LeagueCategory = LeagueCategory.NATIONAL
 )
 
 object SupportedLeagues {
-    val ALL = LeagueInfo("all", "Todas las Ligas", "Todas", "Global")
+    val ALL = LeagueInfo("all", "Todas las Ligas", "Todas", "Global", LeagueCategory.ALL)
 
     val LEAGUES = listOf(
-        LeagueInfo("esp.1", "LaLiga", "LaLiga", "España"),
-        LeagueInfo("eng.1", "Premier League", "Premier", "Inglaterra"),
-        LeagueInfo("uefa.champions", "Champions League", "UCL", "Europa"),
-        LeagueInfo("ita.1", "Serie A", "Serie A", "Italia"),
-        LeagueInfo("ger.1", "Bundesliga", "Bundesliga", "Alemania"),
-        LeagueInfo("fra.1", "Ligue 1", "Ligue 1", "Francia"),
-        LeagueInfo("mex.1", "Liga MX", "Liga MX", "México"),
-        LeagueInfo("arg.1", "Liga Profesional", "Argentina", "Argentina"),
-        LeagueInfo("bra.1", "Brasileirão", "Brasil", "Brasil"),
-        LeagueInfo("usa.1", "MLS", "MLS", "EE. UU."),
-        LeagueInfo("conmebol.libertadores", "Copa Libertadores", "Libertadores", "Sudamérica")
+        // Ligas Nacionales y Copas Locales (Europa, América y Mundo)
+        LeagueInfo("esp.1", "LaLiga", "LaLiga", "España", LeagueCategory.NATIONAL),
+        LeagueInfo("esp.2", "LaLiga Hypermotion", "LaLiga 2", "España", LeagueCategory.NATIONAL),
+        LeagueInfo("esp.copa_del_rey", "Copa del Rey", "Copa Rey", "España", LeagueCategory.NATIONAL),
+        LeagueInfo("eng.1", "Premier League", "Premier", "Inglaterra", LeagueCategory.NATIONAL),
+        LeagueInfo("eng.2", "EFL Championship", "Championship", "Inglaterra", LeagueCategory.NATIONAL),
+        LeagueInfo("eng.fa", "FA Cup", "FA Cup", "Inglaterra", LeagueCategory.NATIONAL),
+        LeagueInfo("ita.1", "Serie A", "Serie A", "Italia", LeagueCategory.NATIONAL),
+        LeagueInfo("ita.coppa_italia", "Coppa Italia", "Coppa Italia", "Italia", LeagueCategory.NATIONAL),
+        LeagueInfo("ger.1", "Bundesliga", "Bundesliga", "Alemania", LeagueCategory.NATIONAL),
+        LeagueInfo("ger.2", "2. Bundesliga", "2. Bundesliga", "Alemania", LeagueCategory.NATIONAL),
+        LeagueInfo("ger.dfb_pokal", "DFB-Pokal", "DFB-Pokal", "Alemania", LeagueCategory.NATIONAL),
+        LeagueInfo("fra.1", "Ligue 1", "Ligue 1", "Francia", LeagueCategory.NATIONAL),
+        LeagueInfo("ned.1", "Eredivisie", "Eredivisie", "Países Bajos", LeagueCategory.NATIONAL),
+        LeagueInfo("por.1", "Primeira Liga", "Portugal", "Portugal", LeagueCategory.NATIONAL),
+        LeagueInfo("tur.1", "Süper Lig", "Turquía", "Turquía", LeagueCategory.NATIONAL),
+        LeagueInfo("bel.1", "Pro League", "Bélgica", "Bélgica", LeagueCategory.NATIONAL),
+        LeagueInfo("sco.1", "Premiership Escocia", "Escocia", "Escocia", LeagueCategory.NATIONAL),
+        LeagueInfo("mex.1", "Liga MX", "Liga MX", "México", LeagueCategory.NATIONAL),
+        LeagueInfo("mex.2", "Liga de Expansión MX", "Expansión MX", "México", LeagueCategory.NATIONAL),
+        LeagueInfo("usa.1", "MLS", "MLS", "EE. UU.", LeagueCategory.NATIONAL),
+        LeagueInfo("arg.1", "Liga Profesional", "Argentina", "Argentina", LeagueCategory.NATIONAL),
+        LeagueInfo("bra.1", "Brasileirão Serie A", "Brasil", "Brasil", LeagueCategory.NATIONAL),
+        LeagueInfo("col.1", "Liga BetPlay", "Colombia", "Colombia", LeagueCategory.NATIONAL),
+        LeagueInfo("chi.1", "Primera División Chile", "Chile", "Chile", LeagueCategory.NATIONAL),
+        LeagueInfo("ecu.1", "LigaPro Ecuador", "Ecuador", "Ecuador", LeagueCategory.NATIONAL),
+        LeagueInfo("per.1", "Liga 1 Perú", "Perú", "Perú", LeagueCategory.NATIONAL),
+        LeagueInfo("uru.1", "Primera División Uruguay", "Uruguay", "Uruguay", LeagueCategory.NATIONAL),
+        LeagueInfo("ksa.1", "Saudi Pro League", "Arabia", "Arabia Saudita", LeagueCategory.NATIONAL),
+        LeagueInfo("jpn.1", "J1 League", "Japón", "Japón", LeagueCategory.NATIONAL),
+
+        // Torneos Internacionales de Clubes
+        LeagueInfo("uefa.champions", "Champions League", "UCL", "Europa", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("uefa.europa", "UEFA Europa League", "Europa L.", "Europa", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("uefa.europa.conf", "Conference League", "Conference", "Europa", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("conmebol.libertadores", "Copa Libertadores", "Libertadores", "Sudamérica", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("conmebol.sudamericana", "Copa Sudamericana", "Sudamericana", "Sudamérica", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("concacaf.champions", "Concacaf Champions Cup", "Concachampions", "Norteamérica", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("concacaf.leagues.cup", "Leagues Cup", "Leagues Cup", "Norteamérica", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("fifa.cwc", "Mundial de Clubes FIFA", "Mundial Clubes", "Global", LeagueCategory.INTERNATIONAL),
+        LeagueInfo("afc.champions", "AFC Champions League", "AFC Champions", "Asia", LeagueCategory.INTERNATIONAL),
+
+        // Selecciones Nacionales
+        LeagueInfo("fifa.world", "Copa del Mundo FIFA", "Mundial FIFA", "Selecciones", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("fifa.friendly", "Amistosos Internacionales", "Amistosos Sel.", "Selecciones", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("fifa.worldq.conmebol", "Eliminatorias CONMEBOL", "Elim. CONMEBOL", "Sudamérica", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("fifa.worldq.uefa", "Eliminatorias UEFA", "Elim. UEFA", "Europa", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("fifa.worldq.concacaf", "Eliminatorias CONCACAF", "Elim. CONCACAF", "Norteamérica", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("fifa.worldq.afc", "Eliminatorias AFC", "Elim. AFC", "Asia", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("fifa.worldq.caf", "Eliminatorias CAF", "Elim. CAF", "África", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("conmebol.america", "Copa América", "Copa América", "Sudamérica", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("uefa.euro", "Eurocopa UEFA", "Eurocopa", "Europa", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("uefa.nations", "UEFA Nations League", "Nations League", "Europa", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("concacaf.gold", "Copa Oro CONCACAF", "Copa Oro", "Norteamérica", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("concacaf.nations.league", "Concacaf Nations League", "Concacaf NL", "Norteamérica", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("caf.nations", "Copa Africana (AFCON)", "Copa África", "África", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("afc.cup", "Copa Asiática AFC", "Copa Asia", "Asia", LeagueCategory.NATIONAL_TEAMS),
+        LeagueInfo("fifa.wwc", "Mundial Femenino FIFA", "Mundial Fem.", "Selecciones", LeagueCategory.NATIONAL_TEAMS)
     )
 
     val TOP_GLOBAL_SLUGS = listOf(
-        "esp.1", "eng.1", "uefa.champions", "ita.1", "ger.1", "fra.1", "mex.1", "arg.1"
+        "esp.1",
+        "eng.1",
+        "uefa.champions",
+        "uefa.europa",
+        "ita.1",
+        "ger.1",
+        "fra.1",
+        "mex.1",
+        "arg.1",
+        "bra.1",
+        "col.1",
+        "usa.1",
+        "conmebol.libertadores",
+        "conmebol.sudamericana",
+        "fifa.world",
+        "fifa.friendly",
+        "fifa.worldq.conmebol",
+        "uefa.nations"
     )
+
+    fun byCategory(category: LeagueCategory): List<LeagueInfo> =
+        if (category == LeagueCategory.ALL) LEAGUES else LEAGUES.filter { it.category == category }
+
+    fun categoryOf(slug: String): LeagueCategory =
+        LEAGUES.firstOrNull { it.slug == slug }?.category ?: when {
+            slug.startsWith("fifa.") || slug.startsWith("conmebol.america") ||
+                slug.startsWith("uefa.euro") || slug.startsWith("uefa.nations") ||
+                slug.startsWith("concacaf.gold") || slug.startsWith("concacaf.nations") ||
+                slug.startsWith("caf.") || slug.startsWith("afc.cup") -> LeagueCategory.NATIONAL_TEAMS
+            slug.startsWith("uefa.") || slug.startsWith("conmebol.") ||
+                slug.startsWith("concacaf.") || slug == "afc.champions" -> LeagueCategory.INTERNATIONAL
+            else -> LeagueCategory.NATIONAL
+        }
 
     fun bySlug(slug: String): LeagueInfo =
         if (slug == "all") ALL else LEAGUES.firstOrNull { it.slug == slug }
-            ?: LeagueInfo(slug, slug.uppercase(), slug.uppercase(), "")
+            ?: LeagueInfo(slug, slug.uppercase(), slug.uppercase(), "", categoryOf(slug))
 }
 
 data class TeamSummary(
@@ -101,6 +187,31 @@ data class TeamLineup(
     val players: List<LineupPlayer>
 )
 
+data class ExpandedMarkets(
+    val over05Prob: Int = 92,
+    val over15Prob: Int = 72,
+    val over35Prob: Int = 26,
+    val under25Prob: Int = 52,
+    val htOver05Prob: Int = 68,
+    val htOver15Prob: Int = 28,
+    val htHomeWinProb: Int = 34,
+    val htDrawProb: Int = 41,
+    val htAwayWinProb: Int = 25,
+    val ahHomeMinus05Prob: Int = 45,
+    val ahHomeMinus15Prob: Int = 22,
+    val ahHomePlus05Prob: Int = 75,
+    val ahHomeDnbProb: Int = 60,
+    val ahAwayDnbProb: Int = 40,
+    val ahAwayMinus05Prob: Int = 25,
+    val ahAwayPlus05Prob: Int = 55,
+    val ahAwayMinus15Prob: Int = 11,
+    val expectedHomeCorners: Double = 5.1,
+    val expectedAwayCorners: Double = 4.3,
+    val cornersOver85Prob: Int = 58,
+    val cornersOver95Prob: Int = 46,
+    val cornersOver105Prob: Int = 34
+)
+
 data class MatchPrediction(
     val homeWinProb: Int,
     val drawProb: Int,
@@ -115,7 +226,8 @@ data class MatchPrediction(
     val doubleChanceX2: Int,
     val recommendedMarket: String,
     val confidenceLabel: String,
-    val isLiveAdjusted: Boolean = false
+    val isLiveAdjusted: Boolean = false,
+    val expandedMarkets: ExpandedMarkets = ExpandedMarkets()
 )
 
 data class StandingRow(
@@ -152,6 +264,20 @@ data class RecentTeamMatch(
     val competitionName: String
 )
 
+data class VenueSplitStats(
+    val matchCount: Int,
+    val wins: Int,
+    val draws: Int,
+    val losses: Int,
+    val avgGoalsFor: Double,
+    val avgGoalsAgainst: Double,
+    val over15RatePct: Int,
+    val over25RatePct: Int,
+    val bttsRatePct: Int,
+    val cleanSheetRatePct: Int,
+    val scoredOver05RatePct: Int
+)
+
 data class TeamRecentFormSummary(
     val teamId: String,
     val teamName: String,
@@ -162,7 +288,10 @@ data class TeamRecentFormSummary(
     val avgGoalsConceded: Double,
     val over25RatePct: Int,
     val bttsRatePct: Int,
-    val formString: String
+    val formString: String,
+    val cleanSheetRatePct: Int = 0,
+    val homeSplit: VenueSplitStats? = null,
+    val awaySplit: VenueSplitStats? = null
 )
 
 data class PlayerMatchStatLine(
@@ -290,6 +419,9 @@ data class AlertPreferences(
     val notifyKickoff: Boolean = true,
     val notifyGoals: Boolean = true,
     val notifyRedCards: Boolean = true,
+    val notifyLivePressure: Boolean = true,
+    val pressureScopeAllLive: Boolean = false,
+    val backgroundInstantAlerts: Boolean = true,
     val favoriteTeamIds: Set<String> = emptySet(),
     val favoriteLeagueSlugs: Set<String> = emptySet(),
     val favoriteTeamsMeta: List<LeagueTeamOption> = emptyList()
@@ -331,6 +463,7 @@ data class FootballMatch(
     val leagueSlug: String,
     val leagueName: String,
     val dateIso: String,
+    val dateEpochMs: Long = 0L,
     val localTimeDisplay: String,
     val localDateDisplay: String,
     val status: MatchStatus,
@@ -376,4 +509,57 @@ data class AiMatchAnalysis(
     val marketSuggestions: List<String>,
     val riskWarning: String,
     val liveMomentumNote: String
+)
+
+enum class BettingMarketOption(val label: String, val shortLabel: String) {
+    HOME_WIN("Gana Local (1)", "1 (Local)"),
+    DRAW("Empate (X)", "X (Empate)"),
+    AWAY_WIN("Gana Visita (2)", "2 (Visita)"),
+    DOUBLE_1X("Doble Oportunidad 1X", "1X"),
+    DOUBLE_X2("Doble Oportunidad X2", "X2"),
+    DNB_HOME("Local Sin Empate (DNB)", "DNB Local"),
+    DNB_AWAY("Visita Sin Empate (DNB)", "DNB Visita"),
+    OVER_15("Más de 1.5 Goles", "+1.5 Goles"),
+    OVER_25("Más de 2.5 Goles", "+2.5 Goles"),
+    UNDER_25("Menos de 2.5 Goles", "-2.5 Goles"),
+    OVER_35("Más de 3.5 Goles", "+3.5 Goles"),
+    BTTS_YES("Ambos Equipos Marcan (Sí)", "BTTS Sí"),
+    HT_OVER_05("1.ª Mitad +0.5 Goles", "1T +0.5"),
+    AH_HOME_MINUS_15("Hándicap Local -1.5", "AH Loc -1.5"),
+    AH_AWAY_MINUS_15("Hándicap Visita -1.5", "AH Vis -1.5"),
+    CORNERS_OVER_85("Más de 8.5 Córners", "+8.5 Córners"),
+    CORNERS_OVER_95("Más de 9.5 Córners", "+9.5 Córners")
+}
+
+fun MatchPrediction.probabilityFor(market: BettingMarketOption): Int = when (market) {
+    BettingMarketOption.HOME_WIN -> homeWinProb
+    BettingMarketOption.DRAW -> drawProb
+    BettingMarketOption.AWAY_WIN -> awayWinProb
+    BettingMarketOption.DOUBLE_1X -> doubleChance1X
+    BettingMarketOption.DOUBLE_X2 -> doubleChanceX2
+    BettingMarketOption.DNB_HOME -> expandedMarkets.ahHomeDnbProb
+    BettingMarketOption.DNB_AWAY -> expandedMarkets.ahAwayDnbProb
+    BettingMarketOption.OVER_15 -> expandedMarkets.over15Prob
+    BettingMarketOption.OVER_25 -> over25Prob
+    BettingMarketOption.UNDER_25 -> expandedMarkets.under25Prob
+    BettingMarketOption.OVER_35 -> expandedMarkets.over35Prob
+    BettingMarketOption.BTTS_YES -> bttsProb
+    BettingMarketOption.HT_OVER_05 -> expandedMarkets.htOver05Prob
+    BettingMarketOption.AH_HOME_MINUS_15 -> expandedMarkets.ahHomeMinus15Prob
+    BettingMarketOption.AH_AWAY_MINUS_15 -> expandedMarkets.ahAwayMinus15Prob
+    BettingMarketOption.CORNERS_OVER_85 -> expandedMarkets.cornersOver85Prob
+    BettingMarketOption.CORNERS_OVER_95 -> expandedMarkets.cornersOver95Prob
+}
+
+data class ParlayLeg(
+    val id: String,
+    val matchId: String,
+    val leagueSlug: String,
+    val leagueName: String,
+    val homeName: String,
+    val awayName: String,
+    val matchTimeDisplay: String,
+    val market: BettingMarketOption,
+    val modelProbPct: Int,
+    val bookmakerOdd: Double
 )

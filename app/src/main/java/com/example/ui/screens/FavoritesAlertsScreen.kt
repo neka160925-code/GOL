@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.AlertPreferences
+import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
 import com.example.data.SupportedLeagues
 import com.example.ui.components.TeamCrest
@@ -81,10 +82,15 @@ fun FavoritesAlertsScreen(
     onSetNotifyKickoff: (Boolean) -> Unit,
     onSetNotifyGoals: (Boolean) -> Unit,
     onSetNotifyRedCards: (Boolean) -> Unit,
+    onSetNotifyLivePressure: (Boolean) -> Unit = {},
+    onSetPressureScopeAllLive: (Boolean) -> Unit = {},
+    onSetBackgroundInstantAlerts: (Boolean) -> Unit = {},
+    onNotificationPermissionGranted: () -> Unit = {},
     onSendTestAlert: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var selectedCategory by remember { mutableStateOf(LeagueCategory.ALL) }
     var permissionGranted by remember {
         mutableStateOf(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -104,6 +110,7 @@ fun FavoritesAlertsScreen(
         permissionGranted = granted
         if (granted) {
             onSetNotificationsEnabled(true)
+            onNotificationPermissionGranted()
         }
     }
 
@@ -265,6 +272,39 @@ fun FavoritesAlertsScreen(
                             onCheckedChange = onSetNotifyRedCards,
                             testTag = "switch_alerts_redcards"
                         )
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+                        AlertToggleRow(
+                            title = "Presión y Ritmo en Vivo",
+                            subtitle = "Avisa si un equipo domina (>62% pos. y ≥4 tiros al arco) sin ir ganando o hay 0-0/1-0 con ritmo alto de córners y remates",
+                            checked = prefs.notifyLivePressure,
+                            enabled = prefs.notificationsEnabled,
+                            onCheckedChange = onSetNotifyLivePressure,
+                            testTag = "switch_alerts_pressure"
+                        )
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+                        AlertToggleRow(
+                            title = "Escáner de presión en todos los partidos",
+                            subtitle = "Actívalo para detectar oportunidades en vivo incluso fuera de tus favoritos",
+                            checked = prefs.pressureScopeAllLive,
+                            enabled = prefs.notificationsEnabled && prefs.notifyLivePressure,
+                            onCheckedChange = onSetPressureScopeAllLive,
+                            testTag = "switch_alerts_pressure_all"
+                        )
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+                        AlertToggleRow(
+                            title = "Monitor instantáneo en 2° plano",
+                            subtitle = "Mantiene sincronización cada 8s para avisar goles e inicios al instante con la app minimizada",
+                            checked = prefs.backgroundInstantAlerts,
+                            enabled = prefs.notificationsEnabled,
+                            onCheckedChange = { want ->
+                                if (want && !permissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onSetBackgroundInstantAlerts(want)
+                                }
+                            },
+                            testTag = "switch_alerts_background"
+                        )
 
                         if (permissionGranted && prefs.notificationsEnabled) {
                             Spacer(Modifier.height(10.dp))
@@ -304,7 +344,27 @@ fun FavoritesAlertsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            SupportedLeagues.LEAGUES.forEach { league ->
+                            LeagueCategory.entries.forEach { category ->
+                                val catSelected = selectedCategory == category
+                                FilterChip(
+                                    selected = catSelected,
+                                    onClick = { selectedCategory = category },
+                                    label = { Text(category.label) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                                        selectedLabelColor = TacticalCyan,
+                                        containerColor = CarbonElevated,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SupportedLeagues.byCategory(selectedCategory).forEach { league ->
                                 val selected = league.slug in prefs.favoriteLeagueSlugs
                                 FilterChip(
                                     selected = selected,

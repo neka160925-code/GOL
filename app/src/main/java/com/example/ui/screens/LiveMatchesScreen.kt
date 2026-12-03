@@ -5,6 +5,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +59,7 @@ import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.viewmodel.LiveMatchesUiState
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveMatchesScreen(
     uiState: LiveMatchesUiState,
@@ -74,24 +77,34 @@ fun LiveMatchesScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
                         text = "En Vivo Ahora",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.align(Alignment.CenterVertically)
                     )
-                    Spacer(Modifier.width(10.dp))
-                    LivePulseBadge(label = "${uiState.matches.size} ACTIVOS")
+                    Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                        LivePulseBadge(label = "${uiState.matches.size} ACTIVOS")
+                    }
                 }
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = if (uiState.lastUpdatedText.isNotBlank()) {
-                        "Actualización automática cada 15s • ${uiState.lastUpdatedText}"
+                        "Actualización automática • ${uiState.lastUpdatedText}"
                     } else {
-                        "Monitoreando las principales ligas en directo"
+                        "Monitoreando ligas y selecciones en directo"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

@@ -8,21 +8,26 @@ import com.example.ai.MatchAiRepository
 import com.example.data.AccuracySummaryStats
 import com.example.data.AiMatchAnalysis
 import com.example.data.AlertPreferences
+import com.example.data.BettingMarketOption
 import com.example.data.DateFilterOption
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
 import com.example.data.FootballRepository
+import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
+import com.example.data.ParlayLeg
 import com.example.data.PoissonPredictionEngine
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
 import com.example.data.TeamPlayersOverview
 import com.example.data.TeamSummary
+import com.example.data.probabilityFor
 import com.example.data.local.FavoritesPreferencesRepository
 import com.example.data.local.GolMetricsDatabase
 import com.example.data.local.PredictionHistoryRepository
 import com.example.data.local.PredictionRecordEntity
+import com.example.notifications.LiveAlertMonitorService
 import com.example.notifications.MatchAlertNotifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -57,6 +62,7 @@ sealed interface AiAnalysisUiState {
 }
 
 data class MatchesUiState(
+    val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
     val selectedLeagueSlug: String = "all",
     val selectedDateOption: DateFilterOption = DateFilterOption.TODAY,
     val selectedStatusFilter: MatchStatusFilter = MatchStatusFilter.ALL,
@@ -76,6 +82,11 @@ data class MatchesUiState(
 
     val filteredMatches: List<FootballMatch>
         get() = matches.filter { match ->
+            val matchesCategory = if (selectedLeagueSlug == "all" && selectedLeagueCategory != LeagueCategory.ALL) {
+                SupportedLeagues.categoryOf(match.leagueSlug) == selectedLeagueCategory
+            } else {
+                true
+            }
             val matchesStatus = when (selectedStatusFilter) {
                 MatchStatusFilter.ALL -> true
                 MatchStatusFilter.FAVORITES -> isFavoriteMatch(match)
@@ -90,16 +101,47 @@ data class MatchesUiState(
                 match.awayTeam.name.contains(q, ignoreCase = true) ||
                 match.leagueName.contains(q, ignoreCase = true) ||
                 match.stageLabel.contains(q, ignoreCase = true)
-            matchesStatus && matchesQuery
-        }.sortedWith(
-            compareBy<FootballMatch> {
-                when (it.status) {
-                    MatchStatus.LIVE -> 0
-                    MatchStatus.PRE -> 1
-                    MatchStatus.POST -> 2
+            matchesCategory && matchesStatus && matchesQuery
+        }.sortedWith { a, b ->
+            val timeA = a.dateEpochMs
+            val timeB = b.dateEpochMs
+            val favCmp = isFavoriteMatch(b).compareTo(isFavoriteMatch(a))
+            when (selectedDateOption) {
+                DateFilterOption.PAST_WEEK -> {
+                    val tCmp = if (timeA != timeB) timeB.compareTo(timeA) else b.dateIso.compareTo(a.dateIso)
+                    if (tCmp != 0) tCmp else if (favCmp != 0) favCmp else a.leagueName.compareTo(b.leagueName)
                 }
-            }.thenByDescending { isFavoriteMatch(it) }
-        )
+                DateFilterOption.YESTERDAY, DateFilterOption.TOMORROW, DateFilterOption.NEXT_DAYS -> {
+                    val liveRankA = if (a.status == MatchStatus.LIVE) 0 else 1
+                    val liveRankB = if (b.status == MatchStatus.LIVE) 0 else 1
+                    when {
+                        liveRankA != liveRankB -> liveRankA.compareTo(liveRankB)
+                        timeA != timeB -> timeA.compareTo(timeB)
+                        a.dateIso != b.dateIso -> a.dateIso.compareTo(b.dateIso)
+                        favCmp != 0 -> favCmp
+                        else -> a.leagueName.compareTo(b.leagueName)
+                    }
+                }
+                DateFilterOption.TODAY -> {
+                    val rankA = when (a.status) {
+                        MatchStatus.LIVE -> 0
+                        MatchStatus.PRE -> 1
+                        MatchStatus.POST -> 2
+                    }
+                    val rankB = when (b.status) {
+                        MatchStatus.LIVE -> 0
+                        MatchStatus.PRE -> 1
+                        MatchStatus.POST -> 2
+                    }
+                    when {
+                        rankA != rankB -> rankA.compareTo(rankB)
+                        a.status == MatchStatus.LIVE -> if (favCmp != 0) favCmp else timeA.compareTo(timeB)
+                        a.status == MatchStatus.POST -> if (timeA != timeB) timeB.compareTo(timeA) else favCmp
+                        else -> if (timeA != timeB) timeA.compareTo(timeB) else favCmp
+                    }
+                }
+            }
+        }
 
     val liveCount: Int get() = matches.count { it.status == MatchStatus.LIVE }
     val finishedCount: Int get() = matches.count { it.status == MatchStatus.POST }
@@ -131,6 +173,7 @@ data class LiveMatchesUiState(
 )
 
 data class StandingsUiState(
+    val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
     val selectedLeagueSlug: String = "esp.1",
     val rows: List<StandingRow> = emptyList(),
     val isLoading: Boolean = false,
@@ -138,6 +181,7 @@ data class StandingsUiState(
 )
 
 data class PredictorLabUiState(
+    val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
     val selectedLeagueSlug: String = "esp.1",
     val teams: List<StandingRow> = emptyList(),
     val homeTeam: StandingRow? = null,
@@ -158,6 +202,7 @@ enum class PlayerPositionFilter(val label: String) {
 }
 
 data class PlayersUiState(
+    val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
     val selectedLeagueSlug: String = "esp.1",
     val teams: List<LeagueTeamOption> = emptyList(),
     val selectedTeam: LeagueTeamOption? = null,
@@ -204,13 +249,14 @@ class FootballViewModel(
         dao = GolMetricsDatabase.getInstance(application).predictionRecordDao(),
         footballRepository = repository
     )
-    private val alertNotifier = MatchAlertNotifier(application)
+    private val alertNotifier = MatchAlertNotifier.getInstance(application)
 
     companion object {
         private const val TAG = "FootballViewModel"
-        private const val LIVE_DETAIL_POLL_MS = 15_000L
-        private const val LIVE_LIST_POLL_MS = 25_000L
-        private const val LIVE_CENTER_POLL_MS = 15_000L
+        private const val LIVE_DETAIL_POLL_MS = 10_000L
+        private const val LIVE_LIST_POLL_MS = 10_000L
+        private const val LIVE_CENTER_POLL_MS = 10_000L
+        private const val INSTANT_ALERTS_POLL_MS = 6_000L
     }
 
     val alertPreferences: StateFlow<AlertPreferences> = favoritesRepository.preferencesFlow
@@ -241,22 +287,30 @@ class FootballViewModel(
     private val _playersState = MutableStateFlow(PlayersUiState())
     val playersState: StateFlow<PlayersUiState> = _playersState.asStateFlow()
 
+    private val _parlayLegs = MutableStateFlow<List<ParlayLeg>>(emptyList())
+    val parlayLegs: StateFlow<List<ParlayLeg>> = _parlayLegs.asStateFlow()
+
     private var listPollingJob: Job? = null
     private var liveCenterPollingJob: Job? = null
     private var detailPollingJob: Job? = null
     private var detailAiJob: Job? = null
     private var labAiJob: Job? = null
     private var playersJob: Job? = null
+    private var instantAlertsJob: Job? = null
+    @Volatile
+    private var latestAlertPrefs: AlertPreferences = AlertPreferences()
 
     init {
         viewModelScope.launch {
             favoritesRepository.preferencesFlow.collect { prefs ->
+                latestAlertPrefs = prefs
                 _matchesState.update {
                     it.copy(
                         favoriteTeamIds = prefs.favoriteTeamIds,
                         favoriteLeagueSlugs = prefs.favoriteLeagueSlugs
                     )
                 }
+                syncBackgroundAlertService(prefs)
             }
         }
         viewModelScope.launch {
@@ -267,11 +321,60 @@ class FootballViewModel(
                 }
             }
         }
+        startInstantAlertsWatcher()
         loadMatches(showFullLoader = true)
         loadLiveMatches(showFullLoader = true)
         loadStandings("esp.1")
         loadPredictorLeague("esp.1")
         loadPlayersLeague("esp.1")
+    }
+
+    fun selectMatchesLeagueCategory(category: LeagueCategory) {
+        val current = _matchesState.value
+        if (current.selectedLeagueCategory == category) return
+        val slugStillMatches = current.selectedLeagueSlug == "all" ||
+            category == LeagueCategory.ALL ||
+            SupportedLeagues.categoryOf(current.selectedLeagueSlug) == category
+        val nextSlug = if (slugStillMatches) current.selectedLeagueSlug else "all"
+        _matchesState.update {
+            it.copy(
+                selectedLeagueCategory = category,
+                selectedLeagueSlug = nextSlug
+            )
+        }
+        if (!slugStillMatches) {
+            loadMatches(showFullLoader = true)
+        }
+    }
+
+    fun selectStandingsLeagueCategory(category: LeagueCategory) {
+        _standingsState.update { it.copy(selectedLeagueCategory = category) }
+        val currentSlug = _standingsState.value.selectedLeagueSlug
+        if (category != LeagueCategory.ALL && SupportedLeagues.categoryOf(currentSlug) != category) {
+            SupportedLeagues.byCategory(category).firstOrNull()?.let { first ->
+                loadStandings(first.slug)
+            }
+        }
+    }
+
+    fun selectPlayersLeagueCategory(category: LeagueCategory) {
+        _playersState.update { it.copy(selectedLeagueCategory = category) }
+        val currentSlug = _playersState.value.selectedLeagueSlug
+        if (category != LeagueCategory.ALL && SupportedLeagues.categoryOf(currentSlug) != category) {
+            SupportedLeagues.byCategory(category).firstOrNull()?.let { first ->
+                loadPlayersLeague(first.slug)
+            }
+        }
+    }
+
+    fun selectPredictorLeagueCategory(category: LeagueCategory) {
+        _predictorState.update { it.copy(selectedLeagueCategory = category) }
+        val currentSlug = _predictorState.value.selectedLeagueSlug
+        if (category != LeagueCategory.ALL && SupportedLeagues.categoryOf(currentSlug) != category) {
+            SupportedLeagues.byCategory(category).firstOrNull()?.let { first ->
+                loadPredictorLeague(first.slug)
+            }
+        }
     }
 
     fun selectLeague(slug: String) {
@@ -656,6 +759,103 @@ class FootballViewModel(
     fun setNotifyRedCards(enabled: Boolean) {
         viewModelScope.launch {
             favoritesRepository.setNotifyRedCards(enabled)
+        }
+    }
+
+    fun setNotifyLivePressure(enabled: Boolean) {
+        viewModelScope.launch {
+            favoritesRepository.setNotifyLivePressure(enabled)
+        }
+    }
+
+    fun setPressureScopeAllLive(enabled: Boolean) {
+        viewModelScope.launch {
+            favoritesRepository.setPressureScopeAllLive(enabled)
+        }
+    }
+
+    fun setBackgroundInstantAlerts(enabled: Boolean) {
+        viewModelScope.launch {
+            favoritesRepository.setBackgroundInstantAlerts(enabled)
+        }
+    }
+
+    fun addParlayLeg(match: FootballMatch, market: BettingMarketOption, odd: Double) {
+        val probPct = match.prediction.probabilityFor(market).coerceIn(1, 99)
+        val leg = ParlayLeg(
+            id = "${match.id}_${market.name}",
+            matchId = match.id,
+            leagueSlug = match.leagueSlug,
+            leagueName = match.leagueName,
+            homeName = match.homeTeam.shortName,
+            awayName = match.awayTeam.shortName,
+            matchTimeDisplay = match.localTimeDisplay,
+            market = market,
+            modelProbPct = probPct,
+            bookmakerOdd = odd.coerceIn(1.01, 100.0)
+        )
+        _parlayLegs.update { current ->
+            val withoutSame = current.filterNot { it.id == leg.id }
+            withoutSame + leg
+        }
+    }
+
+    fun updateParlayLegOdd(legId: String, newOdd: Double) {
+        _parlayLegs.update { current ->
+            current.map { if (it.id == legId) it.copy(bookmakerOdd = newOdd.coerceIn(1.01, 100.0)) else it }
+        }
+    }
+
+    fun removeParlayLeg(legId: String) {
+        _parlayLegs.update { current -> current.filterNot { it.id == legId } }
+    }
+
+    fun clearParlayLegs() {
+        _parlayLegs.value = emptyList()
+    }
+
+    fun syncBackgroundAlertService(prefs: AlertPreferences = latestAlertPrefs) {
+        val ctx = getApplication<Application>()
+        val hasTargets = prefs.favoriteTeamIds.isNotEmpty() ||
+            prefs.favoriteLeagueSlugs.isNotEmpty() ||
+            (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
+        if (prefs.notificationsEnabled &&
+            prefs.backgroundInstantAlerts &&
+            hasTargets &&
+            alertNotifier.hasNotificationPermission()
+        ) {
+            LiveAlertMonitorService.startIfEligible(ctx)
+        } else {
+            LiveAlertMonitorService.stop(ctx)
+        }
+    }
+
+    private fun startInstantAlertsWatcher() {
+        instantAlertsJob?.cancel()
+        instantAlertsJob = viewModelScope.launch {
+            while (isActive) {
+                val prefs = latestAlertPrefs
+                val hasTargets = prefs.favoriteTeamIds.isNotEmpty() ||
+                    prefs.favoriteLeagueSlugs.isNotEmpty() ||
+                    (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
+                if (prefs.notificationsEnabled && hasTargets) {
+                    try {
+                        val watched = if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
+                            val favs = repository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val live = repository.fetchLiveMatchesAllLeagues()
+                            (favs + live).distinctBy { it.id }
+                        } else {
+                            repository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                        }
+                        alertNotifier.evaluateLiveAlerts(watched, prefs)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Instant alert poll skipped: ${e.message}")
+                    }
+                }
+                delay(INSTANT_ALERTS_POLL_MS)
+            }
         }
     }
 

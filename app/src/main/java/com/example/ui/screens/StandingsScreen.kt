@@ -43,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
@@ -60,6 +61,7 @@ import com.example.viewmodel.StandingsUiState
 @Composable
 fun StandingsScreen(
     uiState: StandingsUiState,
+    onSelectLeagueCategory: (LeagueCategory) -> Unit = {},
     onSelectLeague: (String) -> Unit,
     onRefresh: () -> Unit,
     favoriteTeamIds: Set<String> = emptySet(),
@@ -105,7 +107,35 @@ fun StandingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(SupportedLeagues.LEAGUES, key = { it.slug }) { league ->
+            items(LeagueCategory.entries, key = { it.name }) { category ->
+                val selected = uiState.selectedLeagueCategory == category
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectLeagueCategory(category) },
+                    label = {
+                        Text(
+                            text = category.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                        selectedLabelColor = TacticalCyan,
+                        containerColor = CarbonElevated,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        val visibleLeagues = SupportedLeagues.byCategory(uiState.selectedLeagueCategory)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(visibleLeagues, key = { it.slug }) { league ->
                 val selected = uiState.selectedLeagueSlug == league.slug
                 FilterChip(
                     selected = selected,

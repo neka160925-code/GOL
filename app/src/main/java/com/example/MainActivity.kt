@@ -55,6 +55,7 @@ import com.example.ui.screens.FavoritesAlertsScreen
 import com.example.ui.screens.LiveMatchesScreen
 import com.example.ui.screens.MatchDetailScreen
 import com.example.ui.screens.MatchesScreen
+import com.example.ui.screens.ParlayBuilderScreen
 import com.example.ui.screens.PlayersScreen
 import com.example.ui.screens.PredictorLabScreen
 import com.example.ui.screens.StandingsScreen
@@ -75,6 +76,7 @@ private const val ROUTE_STANDINGS = "standings"
 private const val ROUTE_MATCH_DETAIL = "match_detail"
 private const val ROUTE_FAVORITES_ALERTS = "favorites_alerts"
 private const val ROUTE_ACCURACY = "accuracy"
+private const val ROUTE_PARLAY = "parlay"
 
 private data class NavDestinationItem(
     val route: String,
@@ -150,7 +152,8 @@ fun GolMetricsApp(
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_MATCHES
     val showTopLevelNav = currentRoute != ROUTE_MATCH_DETAIL &&
         currentRoute != ROUTE_FAVORITES_ALERTS &&
-        currentRoute != ROUTE_ACCURACY
+        currentRoute != ROUTE_ACCURACY &&
+        currentRoute != ROUTE_PARLAY
 
     val matchesState by viewModel.matchesState.collectAsStateWithLifecycle()
     val liveMatchesState by viewModel.liveMatchesState.collectAsStateWithLifecycle()
@@ -160,6 +163,7 @@ fun GolMetricsApp(
     val playersState by viewModel.playersState.collectAsStateWithLifecycle()
     val alertPreferences by viewModel.alertPreferences.collectAsStateWithLifecycle()
     val accuracyState by viewModel.accuracyState.collectAsStateWithLifecycle()
+    val parlayLegs by viewModel.parlayLegs.collectAsStateWithLifecycle()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
@@ -281,6 +285,7 @@ fun GolMetricsApp(
                         composable(ROUTE_MATCHES) {
                             MatchesScreen(
                                 uiState = matchesState,
+                                onSelectLeagueCategory = viewModel::selectMatchesLeagueCategory,
                                 onSelectLeague = viewModel::selectLeague,
                                 onSelectDate = viewModel::selectDateOption,
                                 onSelectStatusFilter = viewModel::selectStatusFilter,
@@ -295,6 +300,10 @@ fun GolMetricsApp(
                                 },
                                 onOpenAccuracyHistory = {
                                     navController.navigate(ROUTE_ACCURACY)
+                                },
+                                parlayCount = parlayLegs.size,
+                                onOpenParlayBuilder = {
+                                    navController.navigate(ROUTE_PARLAY)
                                 }
                             )
                         }
@@ -313,6 +322,7 @@ fun GolMetricsApp(
                         composable(ROUTE_PREDICTOR) {
                             PredictorLabScreen(
                                 uiState = predictorState,
+                                onSelectLeagueCategory = viewModel::selectPredictorLeagueCategory,
                                 onSelectLeague = viewModel::loadPredictorLeague,
                                 onSelectHomeTeam = viewModel::selectPredictorHomeTeam,
                                 onSelectAwayTeam = viewModel::selectPredictorAwayTeam,
@@ -327,6 +337,7 @@ fun GolMetricsApp(
                         composable(ROUTE_PLAYERS) {
                             PlayersScreen(
                                 uiState = playersState,
+                                onSelectLeagueCategory = viewModel::selectPlayersLeagueCategory,
                                 onSelectLeague = viewModel::loadPlayersLeague,
                                 onSelectTeam = viewModel::selectPlayersTeam,
                                 onSelectPositionFilter = viewModel::selectPlayerPositionFilter,
@@ -338,6 +349,7 @@ fun GolMetricsApp(
                         composable(ROUTE_STANDINGS) {
                             StandingsScreen(
                                 uiState = standingsState,
+                                onSelectLeagueCategory = viewModel::selectStandingsLeagueCategory,
                                 onSelectLeague = { slug -> viewModel.loadStandings(slug) },
                                 onRefresh = { viewModel.loadStandings(standingsState.selectedLeagueSlug, forceRefresh = true) },
                                 favoriteTeamIds = alertPreferences.favoriteTeamIds,
@@ -364,7 +376,8 @@ fun GolMetricsApp(
                                 onSavePoissonPrediction = viewModel::saveCurrentPoissonPrediction,
                                 onOpenAccuracyHistory = {
                                     navController.navigate(ROUTE_ACCURACY)
-                                }
+                                },
+                                onAddToParlay = viewModel::addParlayLeg
                             )
                         }
 
@@ -378,6 +391,10 @@ fun GolMetricsApp(
                                 onSetNotifyKickoff = viewModel::setNotifyKickoff,
                                 onSetNotifyGoals = viewModel::setNotifyGoals,
                                 onSetNotifyRedCards = viewModel::setNotifyRedCards,
+                                onSetNotifyLivePressure = viewModel::setNotifyLivePressure,
+                                onSetPressureScopeAllLive = viewModel::setPressureScopeAllLive,
+                                onSetBackgroundInstantAlerts = viewModel::setBackgroundInstantAlerts,
+                                onNotificationPermissionGranted = { viewModel.syncBackgroundAlertService() },
                                 onSendTestAlert = viewModel::sendTestNotification
                             )
                         }
@@ -389,6 +406,18 @@ fun GolMetricsApp(
                                 onVerifyNow = viewModel::verifyPendingPredictionsNow,
                                 onDeleteRecord = viewModel::deletePredictionRecord,
                                 onClearAll = viewModel::clearPredictionHistory
+                            )
+                        }
+
+                        composable(ROUTE_PARLAY) {
+                            ParlayBuilderScreen(
+                                legs = parlayLegs,
+                                availableMatches = (liveMatchesState.matches + matchesState.matches).distinctBy { it.id },
+                                onBack = { navController.popBackStack() },
+                                onAddLeg = viewModel::addParlayLeg,
+                                onUpdateLegOdd = viewModel::updateParlayLegOdd,
+                                onRemoveLeg = viewModel::removeParlayLeg,
+                                onClearAll = viewModel::clearParlayLegs
                             )
                         }
                     }

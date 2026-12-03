@@ -24,6 +24,9 @@ class FavoritesPreferencesRepository(private val context: Context) {
         val NOTIFY_KICKOFF = booleanPreferencesKey("notify_kickoff")
         val NOTIFY_GOALS = booleanPreferencesKey("notify_goals")
         val NOTIFY_RED_CARDS = booleanPreferencesKey("notify_red_cards")
+        val NOTIFY_LIVE_PRESSURE = booleanPreferencesKey("notify_live_pressure")
+        val PRESSURE_SCOPE_ALL_LIVE = booleanPreferencesKey("pressure_scope_all_live")
+        val BACKGROUND_INSTANT_ALERTS = booleanPreferencesKey("background_instant_alerts")
         val FAVORITE_TEAM_IDS = stringSetPreferencesKey("favorite_team_ids")
         val FAVORITE_LEAGUE_SLUGS = stringSetPreferencesKey("favorite_league_slugs")
         val FAVORITE_TEAMS_META_JSON = stringPreferencesKey("favorite_teams_meta_json")
@@ -40,6 +43,9 @@ class FavoritesPreferencesRepository(private val context: Context) {
             notifyKickoff = prefs[Keys.NOTIFY_KICKOFF] ?: true,
             notifyGoals = prefs[Keys.NOTIFY_GOALS] ?: true,
             notifyRedCards = prefs[Keys.NOTIFY_RED_CARDS] ?: true,
+            notifyLivePressure = prefs[Keys.NOTIFY_LIVE_PRESSURE] ?: true,
+            pressureScopeAllLive = prefs[Keys.PRESSURE_SCOPE_ALL_LIVE] ?: false,
+            backgroundInstantAlerts = prefs[Keys.BACKGROUND_INSTANT_ALERTS] ?: true,
             favoriteTeamIds = teamIds,
             favoriteLeagueSlugs = leagueSlugs,
             favoriteTeamsMeta = metaList
@@ -89,6 +95,18 @@ class FavoritesPreferencesRepository(private val context: Context) {
 
     suspend fun setNotifyRedCards(enabled: Boolean) {
         context.favoritesDataStore.edit { it[Keys.NOTIFY_RED_CARDS] = enabled }
+    }
+
+    suspend fun setNotifyLivePressure(enabled: Boolean) {
+        context.favoritesDataStore.edit { it[Keys.NOTIFY_LIVE_PRESSURE] = enabled }
+    }
+
+    suspend fun setPressureScopeAllLive(enabled: Boolean) {
+        context.favoritesDataStore.edit { it[Keys.PRESSURE_SCOPE_ALL_LIVE] = enabled }
+    }
+
+    suspend fun setBackgroundInstantAlerts(enabled: Boolean) {
+        context.favoritesDataStore.edit { it[Keys.BACKGROUND_INSTANT_ALERTS] = enabled }
     }
 
     private fun parseTeamsMetaJson(raw: String): List<LeagueTeamOption> {

@@ -23,8 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
@@ -47,14 +49,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.DateFilterOption
 import com.example.data.EventKind
 import com.example.data.FootballMatch
+import com.example.data.LeagueCategory
 import com.example.data.MatchStatus
 import com.example.data.SupportedLeagues
 import com.example.ui.components.KnockoutStageBadge
@@ -75,6 +80,7 @@ import com.example.viewmodel.MatchesUiState
 @Composable
 fun MatchesScreen(
     uiState: MatchesUiState,
+    onSelectLeagueCategory: (LeagueCategory) -> Unit = {},
     onSelectLeague: (String) -> Unit,
     onSelectDate: (DateFilterOption) -> Unit,
     onSelectStatusFilter: (MatchStatusFilter) -> Unit,
@@ -83,30 +89,134 @@ fun MatchesScreen(
     onMatchClick: (FootballMatch) -> Unit,
     onOpenFavoritesAlerts: () -> Unit = {},
     onOpenAccuracyHistory: () -> Unit = {},
+    parlayCount: Int = 0,
+    onOpenParlayBuilder: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val leagues = listOf(SupportedLeagues.ALL) + SupportedLeagues.LEAGUES
+    val leagues = listOf(SupportedLeagues.ALL) + SupportedLeagues.byCategory(uiState.selectedLeagueCategory)
     val totalFavCount = uiState.favoriteTeamIds.size + uiState.favoriteLeagueSlugs.size
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Top Header
-        Row(
+        // Top Header: Title + action buttons on row 1; Live pulse badge + status on row 2 so nothing is ever squished
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "GolMetrics",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "GolMetrics",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (uiState.liveCount > 0) {
-                        Spacer(Modifier.width(10.dp))
+                    IconButton(
+                        onClick = onOpenParlayBuilder,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("matches_parlay_btn")
+                    ) {
+                        if (parlayCount > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(containerColor = TurfEmerald) {
+                                        Text("$parlayCount", color = MaterialTheme.colorScheme.onPrimary)
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Layers,
+                                    contentDescription = "Evaluador de combinadas",
+                                    tint = TurfEmerald
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Layers,
+                                contentDescription = "Evaluador de combinadas",
+                                tint = TurfEmerald
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenAccuracyHistory,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("matches_accuracy_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FactCheck,
+                            contentDescription = "Historial de aciertos",
+                            tint = TacticalCyan
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenFavoritesAlerts,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("matches_favorites_btn")
+                    ) {
+                        if (totalFavCount > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(containerColor = AmberGold) {
+                                        Text("$totalFavCount", color = MaterialTheme.colorScheme.onTertiary)
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsActive,
+                                    contentDescription = "Favoritos y alertas",
+                                    tint = AmberGold
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = "Favoritos y alertas",
+                                tint = AmberGold
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("matches_refresh_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Actualizar partidos",
+                            tint = TurfEmerald
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (uiState.liveCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { onSelectStatusFilter(MatchStatusFilter.LIVE) }
+                            .testTag("header_live_badge")
+                    ) {
                         LivePulseBadge(label = "${uiState.liveCount} EN VIVO")
                     }
                 }
@@ -119,63 +229,9 @@ fun MatchesScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onOpenAccuracyHistory,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("matches_accuracy_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FactCheck,
-                        contentDescription = "Historial de aciertos",
-                        tint = TacticalCyan
-                    )
-                }
-                IconButton(
-                    onClick = onOpenFavoritesAlerts,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("matches_favorites_btn")
-                ) {
-                    if (totalFavCount > 0) {
-                        BadgedBox(
-                            badge = {
-                                Badge(containerColor = AmberGold) {
-                                    Text("$totalFavCount", color = MaterialTheme.colorScheme.onTertiary)
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.NotificationsActive,
-                                contentDescription = "Favoritos y alertas",
-                                tint = AmberGold
-                            )
-                        }
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.NotificationsActive,
-                            contentDescription = "Favoritos y alertas",
-                            tint = AmberGold
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onRefresh,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("matches_refresh_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Actualizar partidos",
-                        tint = TurfEmerald
-                    )
-                }
             }
         }
 
@@ -224,6 +280,41 @@ fun MatchesScreen(
         )
 
         Spacer(Modifier.height(10.dp))
+
+        // League Category Selector (Todas, Nacionales, Copas Int., Selecciones)
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(LeagueCategory.entries, key = { it.name }) { category ->
+                val selected = uiState.selectedLeagueCategory == category
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectLeagueCategory(category) },
+                    label = {
+                        Text(
+                            text = category.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                        selectedLabelColor = TacticalCyan,
+                        containerColor = CarbonElevated,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = BorderSubtle,
+                        selectedBorderColor = TacticalCyan.copy(alpha = 0.6f)
+                    ),
+                    modifier = Modifier.testTag("league_category_${category.name}")
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
 
         // League Chips
         LazyRow(
@@ -396,18 +487,135 @@ fun MatchesScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(uiState.filteredMatches, key = { "${it.leagueSlug}_${it.id}" }) { match ->
-                        val isFav = match.homeTeam.id in uiState.favoriteTeamIds ||
-                            match.awayTeam.id in uiState.favoriteTeamIds ||
-                            match.leagueSlug in uiState.favoriteLeagueSlugs
-                        MatchCard(
-                            match = match,
-                            isFavorite = isFav,
-                            onClick = { onMatchClick(match) }
-                        )
+                    val isMultiDay = uiState.selectedDateOption == DateFilterOption.NEXT_DAYS ||
+                        uiState.selectedDateOption == DateFilterOption.PAST_WEEK
+                    if (isMultiDay) {
+                        val groupedByDay = uiState.filteredMatches.groupBy {
+                            it.localDateDisplay.ifBlank { "Fecha por confirmar" }
+                        }
+                        groupedByDay.forEach { (dayLabel, dayMatches) ->
+                            item(key = "day_hdr_$dayLabel") {
+                                MatchListSectionHeader(
+                                    title = dayLabel.uppercase(),
+                                    count = dayMatches.size,
+                                    accent = if (uiState.selectedDateOption == DateFilterOption.NEXT_DAYS) TacticalCyan else TurfEmerald
+                                )
+                            }
+                            items(dayMatches, key = { "${it.leagueSlug}_${it.id}" }) { match ->
+                                val isFav = match.homeTeam.id in uiState.favoriteTeamIds ||
+                                    match.awayTeam.id in uiState.favoriteTeamIds ||
+                                    match.leagueSlug in uiState.favoriteLeagueSlugs
+                                MatchCard(
+                                    match = match,
+                                    isFavorite = isFav,
+                                    onClick = { onMatchClick(match) }
+                                )
+                            }
+                        }
+                    } else if (uiState.selectedDateOption == DateFilterOption.TODAY) {
+                        val groupedByStatus = uiState.filteredMatches.groupBy { it.status }
+                        val showStatusHeaders = groupedByStatus.size > 1
+                        groupedByStatus.forEach { (status, statusMatches) ->
+                            if (showStatusHeaders) {
+                                val (title, accent) = when (status) {
+                                    MatchStatus.LIVE -> "EN VIVO AHORA" to LiveCrimson
+                                    MatchStatus.PRE -> "PRÓXIMOS HOY" to TacticalCyan
+                                    MatchStatus.POST -> "FINALIZADOS HOY" to TurfEmerald
+                                }
+                                item(key = "status_hdr_${status.name}") {
+                                    MatchListSectionHeader(
+                                        title = title,
+                                        count = statusMatches.size,
+                                        accent = accent
+                                    )
+                                }
+                            }
+                            items(statusMatches, key = { "${it.leagueSlug}_${it.id}" }) { match ->
+                                val isFav = match.homeTeam.id in uiState.favoriteTeamIds ||
+                                    match.awayTeam.id in uiState.favoriteTeamIds ||
+                                    match.leagueSlug in uiState.favoriteLeagueSlugs
+                                MatchCard(
+                                    match = match,
+                                    isFavorite = isFav,
+                                    onClick = { onMatchClick(match) }
+                                )
+                            }
+                        }
+                    } else {
+                        val firstDate = uiState.filteredMatches.firstOrNull()?.localDateDisplay.orEmpty()
+                        val headerTitle = when (uiState.selectedDateOption) {
+                            DateFilterOption.YESTERDAY -> if (firstDate.isNotBlank()) "AYER • ${firstDate.uppercase()}" else "AYER"
+                            DateFilterOption.TOMORROW -> if (firstDate.isNotBlank()) "MAÑANA • ${firstDate.uppercase()}" else "MAÑANA"
+                            else -> firstDate.uppercase()
+                        }
+                        if (headerTitle.isNotBlank()) {
+                            item(key = "single_day_hdr") {
+                                MatchListSectionHeader(
+                                    title = headerTitle,
+                                    count = uiState.filteredMatches.size,
+                                    accent = if (uiState.selectedDateOption == DateFilterOption.TOMORROW) TacticalCyan else TurfEmerald
+                                )
+                            }
+                        }
+                        items(uiState.filteredMatches, key = { "${it.leagueSlug}_${it.id}" }) { match ->
+                            val isFav = match.homeTeam.id in uiState.favoriteTeamIds ||
+                                match.awayTeam.id in uiState.favoriteTeamIds ||
+                                match.leagueSlug in uiState.favoriteLeagueSlugs
+                            MatchCard(
+                                match = match,
+                                isFavorite = isFav,
+                                onClick = { onMatchClick(match) }
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MatchListSectionHeader(
+    title: String,
+    count: Int,
+    accent: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = CarbonElevated.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.7.sp,
+                    color = accent
+                )
+            }
+            Text(
+                text = if (count == 1) "1 partido" else "$count partidos",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
