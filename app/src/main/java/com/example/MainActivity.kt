@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.SportsSoccer
@@ -51,6 +53,7 @@ import com.example.ai.configureAppCheck
 import com.example.ui.screens.LiveMatchesScreen
 import com.example.ui.screens.MatchDetailScreen
 import com.example.ui.screens.MatchesScreen
+import com.example.ui.screens.PlayersScreen
 import com.example.ui.screens.PredictorLabScreen
 import com.example.ui.screens.StandingsScreen
 import com.example.ui.theme.CarbonSurface
@@ -64,6 +67,7 @@ import com.example.viewmodel.FootballViewModel
 private const val ROUTE_MATCHES = "matches"
 private const val ROUTE_LIVE = "live"
 private const val ROUTE_PREDICTOR = "predictor"
+private const val ROUTE_PLAYERS = "players"
 private const val ROUTE_STANDINGS = "standings"
 private const val ROUTE_MATCH_DETAIL = "match_detail"
 
@@ -92,10 +96,17 @@ private val TopDestinations = listOf(
     ),
     NavDestinationItem(
         route = ROUTE_PREDICTOR,
-        label = "Predictor IA",
+        label = "Predictor",
         selectedIcon = Icons.Filled.AutoAwesome,
         unselectedIcon = Icons.Outlined.AutoAwesome,
         testTag = "nav_predictor"
+    ),
+    NavDestinationItem(
+        route = ROUTE_PLAYERS,
+        label = "Jugadores",
+        selectedIcon = Icons.Filled.Group,
+        unselectedIcon = Icons.Outlined.Group,
+        testTag = "nav_players"
     ),
     NavDestinationItem(
         route = ROUTE_STANDINGS,
@@ -136,6 +147,7 @@ fun GolMetricsApp(
     val detailState by viewModel.detailState.collectAsStateWithLifecycle()
     val standingsState by viewModel.standingsState.collectAsStateWithLifecycle()
     val predictorState by viewModel.predictorState.collectAsStateWithLifecycle()
+    val playersState by viewModel.playersState.collectAsStateWithLifecycle()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
@@ -288,6 +300,17 @@ fun GolMetricsApp(
                                 onSelectAwayTeam = viewModel::selectPredictorAwayTeam,
                                 onSwapTeams = viewModel::swapPredictorTeams,
                                 onAnalyzeWithAi = viewModel::analyzeSimulatedMatchWithAi
+                            )
+                        }
+
+                        composable(ROUTE_PLAYERS) {
+                            PlayersScreen(
+                                uiState = playersState,
+                                onSelectLeague = viewModel::loadPlayersLeague,
+                                onSelectTeam = viewModel::selectPlayersTeam,
+                                onSelectPositionFilter = viewModel::selectPlayerPositionFilter,
+                                onSearchChange = viewModel::updatePlayerSearchQuery,
+                                onRefresh = viewModel::refreshPlayers
                             )
                         }
 

@@ -1,0 +1,400 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.PersonSearch
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.LeagueTeamOption
+import com.example.data.SupportedLeagues
+import com.example.ui.components.FeaturedPlayersCarousel
+import com.example.ui.components.PlayerDetailStatCard
+import com.example.ui.components.TeamCrest
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.BorderSubtle
+import com.example.ui.theme.CarbonElevated
+import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.TacticalCyan
+import com.example.ui.theme.TurfEmerald
+import com.example.ui.theme.TurfEmeraldContainer
+import com.example.viewmodel.PlayerPositionFilter
+import com.example.viewmodel.PlayersUiState
+
+@Composable
+fun PlayersScreen(
+    uiState: PlayersUiState,
+    onSelectLeague: (String) -> Unit,
+    onSelectTeam: (LeagueTeamOption) -> Unit,
+    onSelectPositionFilter: (PlayerPositionFilter) -> Unit,
+    onSearchChange: (String) -> Unit,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expandedPlayerId by remember(uiState.selectedTeam?.teamId) {
+        mutableStateOf<String?>(null)
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // Header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Jugadores & Figuras",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = buildString {
+                        append(SupportedLeagues.bySlug(uiState.selectedLeagueSlug).name)
+                        uiState.selectedTeam?.let { append(" • ${it.shortName}") }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TurfEmerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onRefresh,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("players_refresh_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Actualizar jugadores",
+                    tint = TurfEmerald
+                )
+            }
+        }
+
+        // League Selector
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(SupportedLeagues.LEAGUES, key = { it.slug }) { league ->
+                val selected = uiState.selectedLeagueSlug == league.slug
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSelectLeague(league.slug) },
+                    label = { Text(league.shortName, style = MaterialTheme.typography.labelLarge) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = TurfEmeraldContainer,
+                        selectedLabelColor = TurfEmerald,
+                        containerColor = CarbonSurface,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier.testTag("players_league_${league.slug}")
+                )
+            }
+        }
+
+        // Club Selector
+        if (uiState.teams.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(uiState.teams, key = { it.teamId }) { team ->
+                    val selected = uiState.selectedTeam?.teamId == team.teamId
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectTeam(team) }
+                            .testTag("players_team_${team.teamId}"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) TurfEmeraldContainer else CarbonSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) TurfEmerald else BorderSubtle
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TeamCrest(
+                                logoUrl = team.logoUrl,
+                                abbreviation = team.shortName.take(3),
+                                size = 20.dp,
+                                accentColor = if (selected) TurfEmerald else TacticalCyan
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = team.shortName,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) TurfEmerald else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        if (uiState.isLoadingTeams || uiState.isLoadingPlayers) {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = TurfEmerald,
+                trackColor = CarbonElevated
+            )
+        }
+
+        when {
+            uiState.isLoadingPlayers && uiState.overview == null -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = TurfEmerald)
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Cargando estadísticas e historial de jugadores...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            uiState.errorMessage != null && uiState.overview == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = uiState.errorMessage,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedButton(onClick = onRefresh) {
+                            Text("Reintentar")
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val overview = uiState.overview
+                val featured = overview?.featuredPlayers.orEmpty()
+                val players = uiState.filteredPlayers
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (featured.isNotEmpty()) {
+                        item {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.EmojiEvents,
+                                        contentDescription = null,
+                                        tint = AmberGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Jugadores Destacados",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = "Figuras del club por goles, asistencias, remates e impacto reciente",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                FeaturedPlayersCarousel(
+                                    players = featured,
+                                    selectedPlayerId = expandedPlayerId,
+                                    onSelectPlayer = { player ->
+                                        expandedPlayerId = if (expandedPlayerId == player.id) null else player.id
+                                    },
+                                    accentProvider = { TurfEmerald }
+                                )
+                            }
+                        }
+                    }
+
+                    // Search + position filters
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = uiState.searchQuery,
+                                onValueChange = onSearchChange,
+                                placeholder = {
+                                    Text(
+                                        text = "Buscar jugador o dorsal...",
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Search, contentDescription = null, tint = TurfEmerald)
+                                },
+                                trailingIcon = {
+                                    if (uiState.searchQuery.isNotBlank()) {
+                                        IconButton(onClick = { onSearchChange("") }) {
+                                            Icon(Icons.Default.Clear, contentDescription = "Limpiar búsqueda")
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = TurfEmerald,
+                                    unfocusedBorderColor = BorderSubtle,
+                                    focusedContainerColor = CarbonSurface,
+                                    unfocusedContainerColor = CarbonSurface
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("players_search_input")
+                            )
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(PlayerPositionFilter.entries) { filter ->
+                                    val selected = uiState.positionFilter == filter
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onSelectPositionFilter(filter) },
+                                        label = { Text(filter.label, style = MaterialTheme.typography.labelMedium) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                                            selectedLabelColor = TacticalCyan,
+                                            containerColor = CarbonSurface,
+                                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag("players_filter_${filter.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Text(
+                            text = "Estadísticas del Plantel (${players.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (players.isEmpty()) {
+                        item {
+                            Surface(
+                                shape = MaterialTheme.shapes.large,
+                                color = CarbonSurface,
+                                border = BorderStroke(1.dp, BorderSubtle),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PersonSearch,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "Sin jugadores que coincidan con el filtro actual.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        items(players, key = { "${it.teamId}_${it.id}" }) { player ->
+                            PlayerDetailStatCard(
+                                player = player,
+                                accentColor = TurfEmerald,
+                                showCurrentMatchStats = false,
+                                isExpanded = expandedPlayerId == player.id,
+                                onToggleExpand = {
+                                    expandedPlayerId = if (expandedPlayerId == player.id) null else player.id
+                                }
+                            )
+                        }
+                    }
+
+                    item { Spacer(Modifier.height(16.dp)) }
+                }
+            }
+        }
+    }
+}

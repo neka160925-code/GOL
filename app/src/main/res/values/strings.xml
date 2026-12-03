@@ -1,7 +1,8 @@
 <resources>
     <string name="app_name">GolMetrics</string>
     <string name="nav_matches">Partidos</string>
-    <string name="nav_predictor">Predictor IA</string>
+    <string name="nav_predictor">Predictor</string>
+    <string name="nav_players">Jugadores</string>
     <string name="nav_standings">Tablas</string>
     <string name="status_live">EN VIVO</string>
     <string name="status_upcoming">Próximos</string>

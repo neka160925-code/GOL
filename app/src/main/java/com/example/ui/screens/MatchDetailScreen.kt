@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,6 +49,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -57,16 +62,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.EventKind
+import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
 import com.example.data.MatchEvent
 import com.example.data.MatchStatus
 import com.example.data.TeamLineup
 import com.example.ui.components.AiPredictionSection
+import com.example.ui.components.FeaturedPlayersCarousel
 import com.example.ui.components.FormBadgesRow
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LiveGraphicalPitchScreen
 import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.MetricPill
+import com.example.ui.components.PlayerDetailStatCard
 import com.example.ui.components.ProbabilityTriBar
 import com.example.ui.components.StatComparisonRow
 import com.example.ui.components.TeamCrest
@@ -78,6 +86,7 @@ import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
+import com.example.ui.theme.TurfEmeraldContainer
 import com.example.viewmodel.MatchDetailUiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,8 +101,10 @@ fun MatchDetailScreen(
     val match = uiState.match
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedPitchEventIdx by remember(match?.id, match?.events?.size) { mutableIntStateOf(0) }
+    var playerTeamFilter by rememberSaveable(match?.id) { mutableIntStateOf(0) }
+    var expandedPlayerId by remember(match?.id) { mutableStateOf<String?>(null) }
 
-    val tabs = listOf("En Vivo", "Estadísticas", "Predicción IA", "Alineaciones")
+    val tabs = listOf("En Vivo", "Estadísticas", "Jugadores", "Predicción IA", "Alineaciones")
 
     Column(
         modifier = modifier
@@ -275,6 +286,110 @@ fun MatchDetailScreen(
                 }
 
                 2 -> {
+                    // Jugadores Destacados + Estadísticas + Partidos Anteriores
+                    val showCurrentMatch = match.status != MatchStatus.PRE
+                    if (match.featuredPlayers.isNotEmpty()) {
+                        item {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.EmojiEvents,
+                                        contentDescription = null,
+                                        tint = AmberGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Jugadores Destacados",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Figuras del partido y rendimiento reciente (toca un jugador para ver su historial)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                FeaturedPlayersCarousel(
+                                    players = match.featuredPlayers,
+                                    selectedPlayerId = expandedPlayerId,
+                                    onSelectPlayer = { p ->
+                                        expandedPlayerId = if (expandedPlayerId == p.id) null else p.id
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val filterOptions = listOf(
+                                0 to "Todos",
+                                1 to match.homeTeam.shortName,
+                                2 to match.awayTeam.shortName
+                            )
+                            items(filterOptions) { (idx, label) ->
+                                val selected = playerTeamFilter == idx
+                                val accent = when (idx) {
+                                    1 -> TurfEmerald
+                                    2 -> TacticalCyan
+                                    else -> AmberGold
+                                }
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { playerTeamFilter = idx },
+                                    label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = if (idx == 1) TurfEmeraldContainer else accent.copy(alpha = 0.2f),
+                                        selectedLabelColor = accent,
+                                        containerColor = CarbonSurface,
+                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    modifier = Modifier.testTag("match_players_filter_$idx")
+                                )
+                            }
+                        }
+                    }
+
+                    val displayedPlayers: List<FeaturedPlayerSummary> = when (playerTeamFilter) {
+                        1 -> match.homePlayers
+                        2 -> match.awayPlayers
+                        else -> (match.homePlayers + match.awayPlayers).sortedByDescending { it.impactRankScore }
+                    }
+
+                    if (displayedPlayers.isEmpty()) {
+                        item {
+                            EmptySectionCard(
+                                title = if (uiState.isLoading) {
+                                    "Cargando estadísticas de jugadores..."
+                                } else {
+                                    "Sin estadísticas individuales disponibles"
+                                },
+                                subtitle = if (uiState.isLoading) {
+                                    "Consultando planteles y partidos anteriores de ambos equipos."
+                                } else {
+                                    "Esta competición o encuentro aún no reporta estadísticas individuales detalladas."
+                                }
+                            )
+                        }
+                    } else {
+                        items(displayedPlayers, key = { "mp_${it.teamId}_${it.id}" }) { player ->
+                            PlayerDetailStatCard(
+                                player = player,
+                                accentColor = if (player.isHome) TurfEmerald else TacticalCyan,
+                                showCurrentMatchStats = showCurrentMatch,
+                                isExpanded = expandedPlayerId == player.id,
+                                onToggleExpand = {
+                                    expandedPlayerId = if (expandedPlayerId == player.id) null else player.id
+                                }
+                            )
+                        }
+                    }
+                }
+
+                3 -> {
                     // Predicción Poisson + Gemini AI
                     item {
                         PoissonPredictionCard(match = match)
@@ -287,7 +402,7 @@ fun MatchDetailScreen(
                     }
                 }
 
-                3 -> {
+                4 -> {
                     // Alineaciones y Datos del Estadio
                     item {
                         MatchInfoCard(match = match)

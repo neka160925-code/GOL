@@ -6,12 +6,15 @@ import androidx.lifecycle.viewModelScope
 import com.example.ai.MatchAiRepository
 import com.example.data.AiMatchAnalysis
 import com.example.data.DateFilterOption
+import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
 import com.example.data.FootballRepository
+import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.PoissonPredictionEngine
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
+import com.example.data.TeamPlayersOverview
 import com.example.data.TeamSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -111,6 +114,51 @@ data class PredictorLabUiState(
     val aiState: AiAnalysisUiState = AiAnalysisUiState.Idle
 )
 
+enum class PlayerPositionFilter(val label: String) {
+    ALL("Todos"),
+    FEATURED("Destacados"),
+    DEL("Delanteros"),
+    MED("Medios"),
+    DEF("Defensas"),
+    POR("Porteros")
+}
+
+data class PlayersUiState(
+    val selectedLeagueSlug: String = "esp.1",
+    val teams: List<LeagueTeamOption> = emptyList(),
+    val selectedTeam: LeagueTeamOption? = null,
+    val overview: TeamPlayersOverview? = null,
+    val positionFilter: PlayerPositionFilter = PlayerPositionFilter.ALL,
+    val searchQuery: String = "",
+    val isLoadingTeams: Boolean = false,
+    val isLoadingPlayers: Boolean = false,
+    val errorMessage: String? = null
+) {
+    val filteredPlayers: List<FeaturedPlayerSummary>
+        get() {
+            val base = when (positionFilter) {
+                PlayerPositionFilter.FEATURED -> overview?.featuredPlayers.orEmpty()
+                else -> overview?.allPlayers.orEmpty()
+            }
+            val q = searchQuery.trim()
+            return base.filter { player ->
+                val matchesPos = when (positionFilter) {
+                    PlayerPositionFilter.ALL, PlayerPositionFilter.FEATURED -> true
+                    PlayerPositionFilter.DEL -> player.position == "DEL"
+                    PlayerPositionFilter.MED -> player.position == "MED"
+                    PlayerPositionFilter.DEF -> player.position == "DEF"
+                    PlayerPositionFilter.POR -> player.position == "POR"
+                }
+                val matchesQuery = q.isEmpty() ||
+                    player.name.contains(q, ignoreCase = true) ||
+                    player.shortName.contains(q, ignoreCase = true) ||
+                    player.position.contains(q, ignoreCase = true) ||
+                    player.jersey.contains(q, ignoreCase = true)
+                matchesPos && matchesQuery
+            }
+        }
+}
+
 class FootballViewModel(
     private val repository: FootballRepository = FootballRepository(),
     private val aiRepository: MatchAiRepository = MatchAiRepository()
@@ -138,17 +186,22 @@ class FootballViewModel(
     private val _predictorState = MutableStateFlow(PredictorLabUiState())
     val predictorState: StateFlow<PredictorLabUiState> = _predictorState.asStateFlow()
 
+    private val _playersState = MutableStateFlow(PlayersUiState())
+    val playersState: StateFlow<PlayersUiState> = _playersState.asStateFlow()
+
     private var listPollingJob: Job? = null
     private var liveCenterPollingJob: Job? = null
     private var detailPollingJob: Job? = null
     private var detailAiJob: Job? = null
     private var labAiJob: Job? = null
+    private var playersJob: Job? = null
 
     init {
         loadMatches(showFullLoader = true)
         loadLiveMatches(showFullLoader = true)
         loadStandings("esp.1")
         loadPredictorLeague("esp.1")
+        loadPlayersLeague("esp.1")
     }
 
     fun selectLeague(slug: String) {
@@ -495,6 +548,106 @@ class FootballViewModel(
                     )
                 }
             }
+        }
+    }
+
+    fun loadPlayersLeague(leagueSlug: String, forceRefresh: Boolean = false) {
+        playersJob?.cancel()
+        playersJob = viewModelScope.launch {
+            _playersState.update {
+                it.copy(
+                    selectedLeagueSlug = leagueSlug,
+                    isLoadingTeams = true,
+                    isLoadingPlayers = true,
+                    errorMessage = null
+                )
+            }
+            try {
+                val teams = repository.fetchLeagueTeams(leagueSlug)
+                val firstTeam = teams.firstOrNull()
+                _playersState.update {
+                    it.copy(
+                        teams = teams,
+                        selectedTeam = firstTeam,
+                        overview = null,
+                        isLoadingTeams = false,
+                        isLoadingPlayers = firstTeam != null
+                    )
+                }
+                if (firstTeam != null) {
+                    val overview = repository.fetchTeamPlayersOverview(leagueSlug, firstTeam, forceRefresh)
+                    _playersState.update {
+                        it.copy(
+                            overview = overview,
+                            isLoadingPlayers = false,
+                            errorMessage = null
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Players league load failed", e)
+                _playersState.update {
+                    it.copy(
+                        isLoadingTeams = false,
+                        isLoadingPlayers = false,
+                        errorMessage = "No se pudieron cargar las estadísticas de jugadores."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectPlayersTeam(team: LeagueTeamOption, forceRefresh: Boolean = false) {
+        playersJob?.cancel()
+        val leagueSlug = _playersState.value.selectedLeagueSlug
+        playersJob = viewModelScope.launch {
+            _playersState.update {
+                it.copy(
+                    selectedTeam = team,
+                    isLoadingPlayers = true,
+                    errorMessage = null
+                )
+            }
+            try {
+                val overview = repository.fetchTeamPlayersOverview(leagueSlug, team, forceRefresh)
+                _playersState.update {
+                    it.copy(
+                        overview = overview,
+                        isLoadingPlayers = false,
+                        errorMessage = null
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Players team load failed", e)
+                _playersState.update {
+                    it.copy(
+                        isLoadingPlayers = false,
+                        errorMessage = "No se pudieron cargar los jugadores de ${team.shortName}."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectPlayerPositionFilter(filter: PlayerPositionFilter) {
+        _playersState.update { it.copy(positionFilter = filter) }
+    }
+
+    fun updatePlayerSearchQuery(query: String) {
+        _playersState.update { it.copy(searchQuery = query) }
+    }
+
+    fun refreshPlayers() {
+        val current = _playersState.value
+        val team = current.selectedTeam
+        if (team != null) {
+            selectPlayersTeam(team, forceRefresh = true)
+        } else {
+            loadPlayersLeague(current.selectedLeagueSlug, forceRefresh = true)
         }
     }
 

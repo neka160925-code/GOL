@@ -165,6 +165,81 @@ data class TeamRecentFormSummary(
     val formString: String
 )
 
+data class PlayerMatchStatLine(
+    val eventId: String,
+    val dateDisplay: String,
+    val opponentName: String,
+    val matchScoreDisplay: String,
+    val isHomeMatch: Boolean,
+    val starter: Boolean,
+    val subbedIn: Boolean,
+    val goals: Int = 0,
+    val assists: Int = 0,
+    val shots: Int = 0,
+    val shotsOnTarget: Int = 0,
+    val accuratePasses: Int = 0,
+    val totalPasses: Int = 0,
+    val tackles: Int = 0,
+    val foulsCommitted: Int = 0,
+    val yellowCards: Int = 0,
+    val redCards: Int = 0,
+    val saves: Int = 0,
+    val goalsConceded: Int = 0
+) {
+    val impactScore: Double
+        get() = goals * 6.0 +
+            assists * 4.0 +
+            shotsOnTarget * 1.5 +
+            shots * 0.5 +
+            saves * 1.2 +
+            accuratePasses * 0.04 +
+            tackles * 0.6 -
+            yellowCards * 1.0 -
+            redCards * 4.0 +
+            if (starter) 1.5 else if (subbedIn) 0.5 else 0.0
+}
+
+data class FeaturedPlayerSummary(
+    val id: String,
+    val name: String,
+    val shortName: String,
+    val jersey: String,
+    val position: String,
+    val headshotUrl: String,
+    val teamId: String,
+    val teamName: String,
+    val teamAbbr: String,
+    val isHome: Boolean,
+    val age: Int = 0,
+    val seasonAppearances: Int = 0,
+    val seasonGoals: Int = 0,
+    val seasonAssists: Int = 0,
+    val seasonShots: Int = 0,
+    val seasonShotsOnTarget: Int = 0,
+    val seasonFouls: Int = 0,
+    val seasonYellowCards: Int = 0,
+    val seasonRedCards: Int = 0,
+    val seasonSaves: Int = 0,
+    val currentMatchStats: PlayerMatchStatLine? = null,
+    val recentMatches: List<PlayerMatchStatLine> = emptyList(),
+    val highlightTag: String = "",
+    val impactRankScore: Double = 0.0
+)
+
+data class LeagueTeamOption(
+    val teamId: String,
+    val name: String,
+    val shortName: String,
+    val logoUrl: String,
+    val rank: Int = 0
+)
+
+data class TeamPlayersOverview(
+    val team: LeagueTeamOption,
+    val featuredPlayers: List<FeaturedPlayerSummary>,
+    val allPlayers: List<FeaturedPlayerSummary>
+)
+
 data class FootballMatch(
     val id: String,
     val leagueSlug: String,
@@ -188,6 +263,9 @@ data class FootballMatch(
     val awayRecentForm: TeamRecentFormSummary? = null,
     val homeLineup: TeamLineup? = null,
     val awayLineup: TeamLineup? = null,
+    val homePlayers: List<FeaturedPlayerSummary> = emptyList(),
+    val awayPlayers: List<FeaturedPlayerSummary> = emptyList(),
+    val featuredPlayers: List<FeaturedPlayerSummary> = emptyList(),
     val referee: String = "",
     val attendance: Int = 0,
     val espnHomeProjection: Double? = null,

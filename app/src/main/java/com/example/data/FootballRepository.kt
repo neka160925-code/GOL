@@ -43,9 +43,12 @@ class FootballRepository {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    // In-memory cache of standings and team recent form
+    // In-memory cache of standings, team recent form, rosters, and completed summaries
     private val standingsCache = ConcurrentHashMap<String, List<StandingRow>>()
     private val recentFormCache = ConcurrentHashMap<String, TeamRecentFormSummary>()
+    private val teamRosterCache = ConcurrentHashMap<String, List<RosterPlayerSeed>>()
+    private val completedSummaryCache = ConcurrentHashMap<String, String>()
+    private val teamPlayersOverviewCache = ConcurrentHashMap<String, TeamPlayersOverview>()
 
     @Volatile
     private var serverTodayYyyyMmDd: String? = null
@@ -239,10 +242,15 @@ class FootballRepository {
         val standings = runCatching { fetchStandings(leagueSlug) }.getOrDefault(emptyList())
         val url = "$BASE_SITE_URL/$leagueSlug/summary?event=$eventId"
         val body = executeGet(url) ?: return@withContext null
+        val root = JSONObject(body)
         val parsed = parseMatchSummary(body, leagueSlug, eventId, standings) ?: return@withContext null
 
         val effectiveSlug = parsed.leagueSlug.takeIf { it != "all" } ?: leagueSlug
-        // Fetch previous match goals/history for both teams concurrently
+        if (parsed.status == MatchStatus.POST) {
+            completedSummaryCache[eventId] = body
+        }
+
+        // Fetch previous match goals/history and player stats + previous-match player logs concurrently
         coroutineScope {
             val homeFormDef = async(Dispatchers.IO) {
                 runCatching {
@@ -254,11 +262,149 @@ class FootballRepository {
                     fetchTeamRecentForm(effectiveSlug, parsed.awayTeam.id, parsed.awayTeam.shortName, parsed.id)
                 }.getOrNull()
             }
+            val homeForm = homeFormDef.await()
+            val awayForm = awayFormDef.await()
+
+            val currentRostersArr = root.optJSONArray("rosters")
+            val homePlayersDef = async(Dispatchers.IO) {
+                runCatching {
+                    buildTeamPlayersForMatch(
+                        leagueSlug = effectiveSlug,
+                        team = parsed.homeTeam,
+                        isHome = true,
+                        currentMatchRosters = currentRostersArr,
+                        currentMatchId = parsed.id,
+                        currentMatchDate = parsed.localDateDisplay,
+                        opponentShortName = parsed.awayTeam.shortName,
+                        matchScoreDisplay = if (parsed.status != MatchStatus.PRE) {
+                            "${parsed.homeTeam.score ?: 0} - ${parsed.awayTeam.score ?: 0}"
+                        } else "",
+                        recentMatches = homeForm?.matches.orEmpty()
+                    )
+                }.getOrDefault(emptyList())
+            }
+            val awayPlayersDef = async(Dispatchers.IO) {
+                runCatching {
+                    buildTeamPlayersForMatch(
+                        leagueSlug = effectiveSlug,
+                        team = parsed.awayTeam,
+                        isHome = false,
+                        currentMatchRosters = currentRostersArr,
+                        currentMatchId = parsed.id,
+                        currentMatchDate = parsed.localDateDisplay,
+                        opponentShortName = parsed.homeTeam.shortName,
+                        matchScoreDisplay = if (parsed.status != MatchStatus.PRE) {
+                            "${parsed.awayTeam.score ?: 0} - ${parsed.homeTeam.score ?: 0}"
+                        } else "",
+                        recentMatches = awayForm?.matches.orEmpty()
+                    )
+                }.getOrDefault(emptyList())
+            }
+
+            val homePlayers = homePlayersDef.await()
+            val awayPlayers = awayPlayersDef.await()
+            val featured = selectFeaturedPlayers(homePlayers + awayPlayers, maxCount = 6)
+
             parsed.copy(
-                homeRecentForm = homeFormDef.await(),
-                awayRecentForm = awayFormDef.await()
+                homeRecentForm = homeForm,
+                awayRecentForm = awayForm,
+                homePlayers = homePlayers,
+                awayPlayers = awayPlayers,
+                featuredPlayers = featured
             )
         }
+    }
+
+    suspend fun fetchLeagueTeams(leagueSlug: String): List<LeagueTeamOption> = withContext(Dispatchers.IO) {
+        val standings = runCatching { fetchStandings(leagueSlug) }.getOrDefault(emptyList())
+        if (standings.isNotEmpty()) {
+            return@withContext standings.map { row ->
+                LeagueTeamOption(
+                    teamId = row.teamId,
+                    name = row.teamName,
+                    shortName = row.shortName,
+                    logoUrl = row.logoUrl,
+                    rank = row.rank
+                )
+            }
+        }
+        val matches = runCatching { fetchScoreboardForLeague(leagueSlug, null) }.getOrDefault(emptyList())
+        val map = linkedMapOf<String, LeagueTeamOption>()
+        matches.forEach { m ->
+            if (m.homeTeam.id.isNotBlank()) {
+                map.putIfAbsent(
+                    m.homeTeam.id,
+                    LeagueTeamOption(
+                        teamId = m.homeTeam.id,
+                        name = m.homeTeam.name,
+                        shortName = m.homeTeam.shortName,
+                        logoUrl = m.homeTeam.logoUrl,
+                        rank = 0
+                    )
+                )
+            }
+            if (m.awayTeam.id.isNotBlank()) {
+                map.putIfAbsent(
+                    m.awayTeam.id,
+                    LeagueTeamOption(
+                        teamId = m.awayTeam.id,
+                        name = m.awayTeam.name,
+                        shortName = m.awayTeam.shortName,
+                        logoUrl = m.awayTeam.logoUrl,
+                        rank = 0
+                    )
+                )
+            }
+        }
+        map.values.sortedBy { it.shortName }
+    }
+
+    suspend fun fetchTeamPlayersOverview(
+        leagueSlug: String,
+        team: LeagueTeamOption,
+        forceRefresh: Boolean = false
+    ): TeamPlayersOverview = withContext(Dispatchers.IO) {
+        val cacheKey = "${leagueSlug}_${team.teamId}"
+        if (!forceRefresh) {
+            teamPlayersOverviewCache[cacheKey]?.let { cached ->
+                if (cached.allPlayers.isNotEmpty()) return@withContext cached
+            }
+        }
+
+        val formSummary = runCatching {
+            fetchTeamRecentForm(leagueSlug, team.teamId, team.shortName)
+        }.getOrNull()
+
+        val teamSummary = TeamSummary(
+            id = team.teamId,
+            name = team.name,
+            shortName = team.shortName,
+            abbreviation = team.shortName.take(3).uppercase(),
+            logoUrl = team.logoUrl,
+            colorHex = "00E676"
+        )
+
+        val players = buildTeamPlayersForMatch(
+            leagueSlug = leagueSlug,
+            team = teamSummary,
+            isHome = true,
+            currentMatchRosters = null,
+            currentMatchId = "",
+            currentMatchDate = "",
+            opponentShortName = "",
+            matchScoreDisplay = "",
+            recentMatches = formSummary?.matches.orEmpty()
+        )
+        val featured = selectFeaturedPlayers(players, maxCount = 6)
+        val overview = TeamPlayersOverview(
+            team = team,
+            featuredPlayers = featured,
+            allPlayers = players
+        )
+        if (players.isNotEmpty()) {
+            teamPlayersOverviewCache[cacheKey] = overview
+        }
+        overview
     }
 
     suspend fun fetchTeamRecentForm(
@@ -268,7 +414,7 @@ class FootballRepository {
         excludeEventId: String = ""
     ): TeamRecentFormSummary? = withContext(Dispatchers.IO) {
         if (teamId.isBlank()) return@withContext null
-        val cacheKey = "${leagueSlug}_${teamId}"
+        val cacheKey = "${leagueSlug}_${teamId}_${excludeEventId}"
         recentFormCache[cacheKey]?.let { cached ->
             return@withContext cached
         }
@@ -1292,6 +1438,483 @@ class FootballRepository {
             EventKind.OFFSIDE -> "⚑ Fuera de juego: $rawText"
             EventKind.SUBSTITUTION -> "🔄 Cambio: $rawText"
             else -> rawText
+        }
+    }
+
+    private data class RosterPlayerSeed(
+        val id: String,
+        val name: String,
+        val shortName: String,
+        val jersey: String,
+        val position: String,
+        val headshotUrl: String,
+        val age: Int = 0,
+        val seasonAppearances: Int = 0,
+        val seasonGoals: Int = 0,
+        val seasonAssists: Int = 0,
+        val seasonShots: Int = 0,
+        val seasonShotsOnTarget: Int = 0,
+        val seasonFouls: Int = 0,
+        val seasonYellowCards: Int = 0,
+        val seasonRedCards: Int = 0,
+        val seasonSaves: Int = 0
+    )
+
+    private data class MatchRosterPlayerEntry(
+        val seed: RosterPlayerSeed,
+        val statLine: PlayerMatchStatLine,
+        val participated: Boolean
+    )
+
+    private suspend fun buildTeamPlayersForMatch(
+        leagueSlug: String,
+        team: TeamSummary,
+        isHome: Boolean,
+        currentMatchRosters: JSONArray?,
+        currentMatchId: String,
+        currentMatchDate: String,
+        opponentShortName: String,
+        matchScoreDisplay: String,
+        recentMatches: List<RecentTeamMatch>
+    ): List<FeaturedPlayerSummary> = coroutineScope {
+        val rosterDef = async(Dispatchers.IO) {
+            runCatching { fetchTeamSeasonRoster(leagueSlug, team.id) }.getOrDefault(emptyList())
+        }
+
+        val recentLogsDef = recentMatches
+            .filter { it.eventId.isNotBlank() && it.eventId != currentMatchId }
+            .take(4)
+            .map { recent ->
+                async(Dispatchers.IO) {
+                    val summaryJson = fetchSummaryBodyCached(leagueSlug, recent.eventId)
+                    recent to summaryJson
+                }
+            }
+
+        val seasonRoster = rosterDef.await()
+        val recentSummaries = recentLogsDef.awaitAll()
+
+        val currentEntries = parseMatchRosterEntries(
+            rosters = currentMatchRosters,
+            teamId = team.id,
+            eventId = currentMatchId,
+            dateDisplay = currentMatchDate,
+            opponentName = opponentShortName,
+            matchScoreDisplay = matchScoreDisplay,
+            isHomeMatch = isHome
+        )
+
+        val playerLogsMap = mutableMapOf<String, MutableList<PlayerMatchStatLine>>()
+        val recentSeedsById = linkedMapOf<String, RosterPlayerSeed>()
+
+        for ((recentMatch, body) in recentSummaries) {
+            if (body.isNullOrBlank()) continue
+            val prevRoot = runCatching { JSONObject(body) }.getOrNull() ?: continue
+            val prevEntries = parseMatchRosterEntries(
+                rosters = prevRoot.optJSONArray("rosters"),
+                teamId = team.id,
+                eventId = recentMatch.eventId,
+                dateDisplay = recentMatch.dateDisplay,
+                opponentName = recentMatch.opponentName,
+                matchScoreDisplay = "${recentMatch.teamGoals} - ${recentMatch.opponentGoals}",
+                isHomeMatch = recentMatch.isHome
+            )
+            for (entry in prevEntries) {
+                recentSeedsById.putIfAbsent(entry.seed.id, entry.seed)
+                if (entry.participated) {
+                    playerLogsMap.getOrPut(entry.seed.id) { mutableListOf() }.add(entry.statLine)
+                }
+            }
+        }
+
+        val seasonById = seasonRoster.associateBy { it.id }
+        val currentById = currentEntries.associateBy { it.seed.id }
+        val allIds = linkedSetOf<String>().apply {
+            currentEntries.forEach { add(it.seed.id) }
+            seasonRoster.forEach { add(it.id) }
+            recentSeedsById.keys.forEach { add(it) }
+        }
+
+        val built = allIds.mapNotNull { playerId ->
+            val sSeed = seasonById[playerId]
+            val cEntry = currentById[playerId]
+            val rSeed = recentSeedsById[playerId]
+            val baseSeed = sSeed ?: cEntry?.seed ?: rSeed ?: return@mapNotNull null
+
+            val name = baseSeed.name.ifBlank { cEntry?.seed?.name ?: rSeed?.name ?: "" }
+            if (name.isBlank()) return@mapNotNull null
+
+            val shortName = baseSeed.shortName.ifBlank { name }
+            val jersey = baseSeed.jersey.ifBlank { cEntry?.seed?.jersey ?: rSeed?.jersey ?: "" }
+            val position = translatePositionAbbr(
+                baseSeed.position.ifBlank { cEntry?.seed?.position ?: rSeed?.position ?: "" }
+            )
+            val headshotUrl = (cEntry?.seed?.headshotUrl?.takeIf { it.isNotBlank() }
+                ?: sSeed?.headshotUrl?.takeIf { it.isNotBlank() }
+                ?: rSeed?.headshotUrl.orEmpty())
+
+            val logs = playerLogsMap[playerId].orEmpty()
+            val curStats = cEntry?.takeIf { it.participated && matchScoreDisplay.isNotBlank() }?.statLine
+
+            val recentGoals = logs.sumOf { it.goals }
+            val recentAssists = logs.sumOf { it.assists }
+            val recentShotsOnTarget = logs.sumOf { it.shotsOnTarget }
+            val recentSaves = logs.sumOf { it.saves }
+            val recentImpact = logs.sumOf { it.impactScore }
+
+            val seasonGoals = sSeed?.seasonGoals ?: 0
+            val seasonAssists = sSeed?.seasonAssists ?: 0
+            val seasonShots = sSeed?.seasonShots ?: 0
+            val seasonShotsOnTarget = sSeed?.seasonShotsOnTarget ?: 0
+            val seasonSaves = sSeed?.seasonSaves ?: 0
+            val seasonAppearances = sSeed?.seasonAppearances ?: logs.size
+
+            val curImpact = curStats?.impactScore ?: 0.0
+            val rankScore = if (curStats != null) {
+                curImpact * 2.5 +
+                    recentImpact * 0.65 +
+                    seasonGoals * 1.4 +
+                    seasonAssists * 1.0 +
+                    seasonShotsOnTarget * 0.25 +
+                    seasonSaves * 0.35
+            } else {
+                recentImpact * 1.15 +
+                    seasonGoals * 3.0 +
+                    seasonAssists * 2.2 +
+                    seasonShotsOnTarget * 0.6 +
+                    seasonSaves * 0.8 +
+                    seasonAppearances * 0.2 +
+                    if (cEntry?.statLine?.starter == true) 2.5 else 0.0
+            }
+
+            val badge = computePlayerHighlightTag(
+                position = position,
+                currentStats = curStats,
+                recentGoals = recentGoals,
+                recentAssists = recentAssists,
+                recentShotsOnTarget = recentShotsOnTarget,
+                recentSaves = recentSaves,
+                seasonGoals = seasonGoals,
+                seasonAssists = seasonAssists,
+                seasonShotsOnTarget = seasonShotsOnTarget,
+                seasonSaves = seasonSaves
+            )
+
+            FeaturedPlayerSummary(
+                id = playerId,
+                name = name,
+                shortName = shortName,
+                jersey = jersey,
+                position = position,
+                headshotUrl = headshotUrl,
+                teamId = team.id,
+                teamName = team.shortName,
+                teamAbbr = team.abbreviation,
+                isHome = isHome,
+                age = sSeed?.age ?: 0,
+                seasonAppearances = seasonAppearances,
+                seasonGoals = seasonGoals,
+                seasonAssists = seasonAssists,
+                seasonShots = seasonShots,
+                seasonShotsOnTarget = seasonShotsOnTarget,
+                seasonFouls = sSeed?.seasonFouls ?: 0,
+                seasonYellowCards = sSeed?.seasonYellowCards ?: 0,
+                seasonRedCards = sSeed?.seasonRedCards ?: 0,
+                seasonSaves = seasonSaves,
+                currentMatchStats = curStats,
+                recentMatches = logs,
+                highlightTag = badge,
+                impactRankScore = rankScore
+            )
+        }
+
+        built.sortedWith(
+            compareByDescending<FeaturedPlayerSummary> { it.impactRankScore }
+                .thenByDescending { it.seasonGoals }
+                .thenByDescending { it.seasonAssists }
+                .thenByDescending { it.recentMatches.size }
+                .thenBy { it.name }
+        )
+    }
+
+    private fun selectFeaturedPlayers(
+        players: List<FeaturedPlayerSummary>,
+        maxCount: Int
+    ): List<FeaturedPlayerSummary> {
+        return players
+            .filter {
+                it.impactRankScore > 0.5 ||
+                    (it.currentMatchStats != null && (it.currentMatchStats.goals > 0 || it.currentMatchStats.assists > 0 || it.currentMatchStats.shotsOnTarget > 0 || it.currentMatchStats.saves > 0)) ||
+                    it.seasonGoals > 0 ||
+                    it.seasonAssists > 0 ||
+                    it.recentMatches.isNotEmpty()
+            }
+            .sortedByDescending { it.impactRankScore }
+            .take(maxCount)
+            .map { player ->
+                if (player.highlightTag.isBlank()) {
+                    player.copy(highlightTag = "Destacado")
+                } else {
+                    player
+                }
+            }
+    }
+
+    private fun computePlayerHighlightTag(
+        position: String,
+        currentStats: PlayerMatchStatLine?,
+        recentGoals: Int,
+        recentAssists: Int,
+        recentShotsOnTarget: Int,
+        recentSaves: Int,
+        seasonGoals: Int,
+        seasonAssists: Int,
+        seasonShotsOnTarget: Int,
+        seasonSaves: Int
+    ): String {
+        if (currentStats != null) {
+            return when {
+                currentStats.goals >= 2 -> "${currentStats.goals} Goles hoy"
+                currentStats.goals == 1 -> "Gol hoy"
+                currentStats.assists >= 2 -> "${currentStats.assists} Asist. hoy"
+                currentStats.assists == 1 -> "Asistidor hoy"
+                currentStats.saves >= 3 -> "Muro (${currentStats.saves} Ataj.)"
+                currentStats.shotsOnTarget >= 2 -> "${currentStats.shotsOnTarget} Al Arco"
+                currentStats.shots >= 3 -> "Activo en Ataque"
+                else -> ""
+            }
+        }
+        return when {
+            recentGoals >= 2 -> "En Racha ($recentGoals Goles)"
+            seasonGoals >= 5 -> "Goleador ($seasonGoals G)"
+            recentGoals == 1 -> "Gol Reciente"
+            recentAssists >= 2 || seasonAssists >= 4 -> "Asistidor"
+            (position == "POR" || position == "GK") && (recentSaves >= 6 || seasonSaves >= 15) -> "Muro en Arco"
+            recentShotsOnTarget >= 3 || seasonShotsOnTarget >= 8 -> "Peligro en Área"
+            seasonGoals >= 1 -> "$seasonGoals G • $seasonAssists A"
+            else -> ""
+        }
+    }
+
+    private fun fetchSummaryBodyCached(leagueSlug: String, eventId: String): String? {
+        completedSummaryCache[eventId]?.let { return it }
+        val primaryUrl = "$BASE_SITE_URL/$leagueSlug/summary?event=$eventId"
+        val body = executeGet(primaryUrl)
+            ?: if (leagueSlug != "all") executeGet("$BASE_SITE_URL/all/summary?event=$eventId") else null
+        if (!body.isNullOrBlank()) {
+            completedSummaryCache[eventId] = body
+        }
+        return body
+    }
+
+    private fun fetchTeamSeasonRoster(leagueSlug: String, teamId: String): List<RosterPlayerSeed> {
+        if (teamId.isBlank()) return emptyList()
+        val cacheKey = "${leagueSlug}_${teamId}"
+        teamRosterCache[cacheKey]?.let { if (it.isNotEmpty()) return it }
+
+        val slugsToTry = if (leagueSlug != "all") listOf(leagueSlug) else listOf("all", "uefa.champions", "esp.1", "eng.1")
+        for (slug in slugsToTry) {
+            val url = "$BASE_SITE_URL/$slug/teams/$teamId/roster"
+            val body = executeGet(url) ?: continue
+            val parsed = parseTeamRosterJson(body)
+            if (parsed.isNotEmpty()) {
+                teamRosterCache[cacheKey] = parsed
+                return parsed
+            }
+        }
+        return emptyList()
+    }
+
+    private fun parseTeamRosterJson(body: String): List<RosterPlayerSeed> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val athletesArr = root.optJSONArray("athletes") ?: return emptyList()
+        val out = mutableListOf<RosterPlayerSeed>()
+
+        fun extractAthlete(a: JSONObject) {
+            val id = a.optString("id").takeIf { it.isNotBlank() } ?: return
+            val name = a.optString("displayName").ifBlank { a.optString("fullName") }
+                .ifBlank { a.optString("shortName") }
+            if (name.isBlank()) return
+            val shortName = a.optString("shortName").ifBlank { name }
+            val jersey = a.optString("jersey")
+            val pos = a.optJSONObject("position")?.optString("abbreviation").orEmpty()
+                .ifBlank { a.optJSONObject("position")?.optString("displayName").orEmpty() }
+            val headshot = a.optJSONObject("headshot")?.optString("href").orEmpty()
+            val age = a.optInt("age", 0)
+
+            val statMap = mutableMapOf<String, Double>()
+            val categories = a.optJSONObject("statistics")
+                ?.optJSONObject("splits")
+                ?.optJSONArray("categories")
+            if (categories != null) {
+                for (cIdx in 0 until categories.length()) {
+                    val cat = categories.optJSONObject(cIdx) ?: continue
+                    val stats = cat.optJSONArray("stats") ?: continue
+                    for (sIdx in 0 until stats.length()) {
+                        val st = stats.optJSONObject(sIdx) ?: continue
+                        val sName = st.optString("name")
+                        if (sName.isBlank()) continue
+                        val v = st.optDouble("value", Double.NaN)
+                        val num = if (!v.isNaN()) v else st.optString("displayValue").toDoubleOrNull()
+                        if (num != null) {
+                            statMap[sName] = num
+                        }
+                    }
+                }
+            }
+
+            out.add(
+                RosterPlayerSeed(
+                    id = id,
+                    name = name,
+                    shortName = shortName,
+                    jersey = jersey,
+                    position = pos,
+                    headshotUrl = headshot,
+                    age = age,
+                    seasonAppearances = (statMap["appearances"] ?: 0.0).toInt(),
+                    seasonGoals = (statMap["totalGoals"] ?: 0.0).toInt(),
+                    seasonAssists = (statMap["goalAssists"] ?: 0.0).toInt(),
+                    seasonShots = (statMap["totalShots"] ?: 0.0).toInt(),
+                    seasonShotsOnTarget = (statMap["shotsOnTarget"] ?: 0.0).toInt(),
+                    seasonFouls = (statMap["foulsCommitted"] ?: 0.0).toInt(),
+                    seasonYellowCards = (statMap["yellowCards"] ?: 0.0).toInt(),
+                    seasonRedCards = (statMap["redCards"] ?: 0.0).toInt(),
+                    seasonSaves = (statMap["saves"] ?: 0.0).toInt()
+                )
+            )
+        }
+
+        for (i in 0 until athletesArr.length()) {
+            val item = athletesArr.optJSONObject(i) ?: continue
+            val nestedItems = item.optJSONArray("items")
+            if (nestedItems != null) {
+                for (j in 0 until nestedItems.length()) {
+                    nestedItems.optJSONObject(j)?.let { extractAthlete(it) }
+                }
+            } else {
+                extractAthlete(item)
+            }
+        }
+        return out
+    }
+
+    private fun parseMatchRosterEntries(
+        rosters: JSONArray?,
+        teamId: String,
+        eventId: String,
+        dateDisplay: String,
+        opponentName: String,
+        matchScoreDisplay: String,
+        isHomeMatch: Boolean
+    ): List<MatchRosterPlayerEntry> {
+        if (rosters == null || rosters.length() == 0) return emptyList()
+        var targetRoster: JSONObject? = null
+        for (i in 0 until rosters.length()) {
+            val r = rosters.optJSONObject(i) ?: continue
+            val tId = r.optJSONObject("team")?.optString("id").orEmpty()
+            if (tId == teamId) {
+                targetRoster = r
+                break
+            }
+        }
+        val rosterArr = targetRoster?.optJSONArray("roster") ?: return emptyList()
+        val entries = mutableListOf<MatchRosterPlayerEntry>()
+
+        for (j in 0 until rosterArr.length()) {
+            val p = rosterArr.optJSONObject(j) ?: continue
+            val athlete = p.optJSONObject("athlete") ?: continue
+            val pId = athlete.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val pName = athlete.optString("displayName").ifBlank { athlete.optString("shortName") }
+            if (pName.isBlank()) continue
+            val shortName = athlete.optString("shortName").ifBlank { pName }
+            val jersey = p.optString("jersey")
+            val pos = p.optJSONObject("position")?.optString("abbreviation").orEmpty()
+                .ifBlank { p.optJSONObject("position")?.optString("displayName").orEmpty() }
+            val headshot = athlete.optJSONObject("headshot")?.optString("href").orEmpty()
+
+            val starter = p.optBoolean("starter", false)
+            val subbedIn = p.optBoolean("subbedIn", false)
+            val active = p.optBoolean("active", false)
+
+            val statMap = mutableMapOf<String, Double>()
+            val statsArr = p.optJSONArray("stats")
+            if (statsArr != null) {
+                for (k in 0 until statsArr.length()) {
+                    val st = statsArr.optJSONObject(k) ?: continue
+                    val name = st.optString("name")
+                    if (name.isBlank()) continue
+                    val v = st.optDouble("value", Double.NaN)
+                    val num = if (!v.isNaN()) v else st.optString("displayValue").toDoubleOrNull()
+                    if (num != null) {
+                        statMap[name] = num
+                    }
+                }
+            }
+
+            val goals = (statMap["totalGoals"] ?: 0.0).toInt()
+            val assists = (statMap["goalAssists"] ?: 0.0).toInt()
+            val shots = (statMap["totalShots"] ?: 0.0).toInt()
+            val shotsOnTarget = (statMap["shotsOnTarget"] ?: 0.0).toInt()
+            val accuratePasses = (statMap["accuratePasses"] ?: 0.0).toInt()
+            val totalPasses = (statMap["totalPasses"] ?: 0.0).toInt()
+            val tackles = (statMap["effectiveTackles"] ?: statMap["totalTackles"] ?: 0.0).toInt()
+            val fouls = (statMap["foulsCommitted"] ?: 0.0).toInt()
+            val yellows = (statMap["yellowCards"] ?: 0.0).toInt()
+            val reds = (statMap["redCards"] ?: 0.0).toInt()
+            val saves = (statMap["saves"] ?: 0.0).toInt()
+            val conceded = (statMap["goalsConceded"] ?: 0.0).toInt()
+            val appearances = (statMap["appearances"] ?: 0.0).toInt()
+
+            val participated = starter || subbedIn || active || appearances > 0 ||
+                goals > 0 || assists > 0 || shots > 0 || accuratePasses > 0 ||
+                saves > 0 || fouls > 0 || yellows > 0 || reds > 0
+
+            entries.add(
+                MatchRosterPlayerEntry(
+                    seed = RosterPlayerSeed(
+                        id = pId,
+                        name = pName,
+                        shortName = shortName,
+                        jersey = jersey,
+                        position = pos,
+                        headshotUrl = headshot
+                    ),
+                    statLine = PlayerMatchStatLine(
+                        eventId = eventId,
+                        dateDisplay = dateDisplay,
+                        opponentName = opponentName,
+                        matchScoreDisplay = matchScoreDisplay,
+                        isHomeMatch = isHomeMatch,
+                        starter = starter,
+                        subbedIn = subbedIn,
+                        goals = goals,
+                        assists = assists,
+                        shots = shots,
+                        shotsOnTarget = shotsOnTarget,
+                        accuratePasses = accuratePasses,
+                        totalPasses = totalPasses,
+                        tackles = tackles,
+                        foulsCommitted = fouls,
+                        yellowCards = yellows,
+                        redCards = reds,
+                        saves = saves,
+                        goalsConceded = conceded
+                    ),
+                    participated = participated
+                )
+            )
+        }
+        return entries
+    }
+
+    private fun translatePositionAbbr(raw: String): String {
+        return when (raw.trim().uppercase()) {
+            "G", "GK" -> "POR"
+            "D", "DF", "DEF", "CB", "LB", "RB", "LWB", "RWB" -> "DEF"
+            "M", "MF", "MID", "CM", "CDM", "CAM", "LM", "RM" -> "MED"
+            "F", "FW", "FWD", "ST", "CF", "LW", "RW" -> "DEL"
+            else -> raw.ifBlank { "JUG" }
         }
     }
 }
