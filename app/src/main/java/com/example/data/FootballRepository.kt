@@ -266,6 +266,12 @@ class FootballRepository {
             val awayForm = awayFormDef.await()
 
             val currentRostersArr = root.optJSONArray("rosters")
+            val homeInjJsonDef = async(Dispatchers.IO) {
+                runCatching { executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.homeTeam.id}?enable=injuries") }.getOrNull()
+            }
+            val awayInjJsonDef = async(Dispatchers.IO) {
+                runCatching { executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}?enable=injuries") }.getOrNull()
+            }
             val homePlayersDef = async(Dispatchers.IO) {
                 runCatching {
                     buildTeamPlayersForMatch(
@@ -301,6 +307,28 @@ class FootballRepository {
                 }.getOrDefault(emptyList())
             }
 
+            val homeInjuries = parseTeamInjuries(
+                root = root,
+                teamId = parsed.homeTeam.id,
+                teamName = parsed.homeTeam.shortName,
+                isHome = true,
+                teamExtraJson = homeInjJsonDef.await()
+            )
+            val awayInjuries = parseTeamInjuries(
+                root = root,
+                teamId = parsed.awayTeam.id,
+                teamName = parsed.awayTeam.shortName,
+                isHome = false,
+                teamExtraJson = awayInjJsonDef.await()
+            )
+            val headToHead = parseHeadToHead(
+                root = root,
+                currentEventId = parsed.id,
+                homeTeam = parsed.homeTeam,
+                awayTeam = parsed.awayTeam,
+                homeForm = homeForm
+            )
+
             val homePlayers = homePlayersDef.await()
             val awayPlayers = awayPlayersDef.await()
             val featured = selectFeaturedPlayers(homePlayers + awayPlayers, maxCount = 6)
@@ -310,9 +338,39 @@ class FootballRepository {
                 awayRecentForm = awayForm,
                 homePlayers = homePlayers,
                 awayPlayers = awayPlayers,
-                featuredPlayers = featured
+                featuredPlayers = featured,
+                headToHead = headToHead,
+                homeInjuries = homeInjuries,
+                awayInjuries = awayInjuries
             )
         }
+    }
+
+    suspend fun fetchMatchOutcomeForEvaluation(
+        leagueSlug: String,
+        eventId: String
+    ): Triple<MatchStatus, Int?, Int?>? = withContext(Dispatchers.IO) {
+        val body = fetchSummaryBodyCached(leagueSlug, eventId) ?: return@withContext null
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
+        val comp = root.optJSONObject("header")?.optJSONArray("competitions")?.optJSONObject(0)
+            ?: return@withContext null
+        val stateStr = comp.optJSONObject("status")?.optJSONObject("type")?.optString("state").orEmpty()
+        val status = when (stateStr.lowercase()) {
+            "in" -> MatchStatus.LIVE
+            "post" -> MatchStatus.POST
+            else -> MatchStatus.PRE
+        }
+        if (status != MatchStatus.POST) return@withContext Triple(status, null, null)
+
+        val competitors = comp.optJSONArray("competitors") ?: return@withContext null
+        var homeScore: Int? = null
+        var awayScore: Int? = null
+        for (i in 0 until competitors.length()) {
+            val c = competitors.optJSONObject(i) ?: continue
+            val score = extractCompetitorScore(c)
+            if (c.optString("homeAway") == "home") homeScore = score else awayScore = score
+        }
+        Triple(status, homeScore, awayScore)
     }
 
     suspend fun fetchLeagueTeams(leagueSlug: String): List<LeagueTeamOption> = withContext(Dispatchers.IO) {
@@ -602,7 +660,16 @@ class FootballRepository {
         val stats = parseBoxscoreStats(root.optJSONObject("boxscore"), homeTeam.id, awayTeam.id)
 
         // Merge events from keyEvents + header.competitions[0].details + commentary
-        val parsedEvents = parseAllSummaryEvents(root, comp, homeTeam.id, homeTeam.shortName, awayTeam.shortName)
+        val parsedEvents = parseAllSummaryEvents(
+            root = root,
+            headerComp = comp,
+            homeId = homeTeam.id,
+            awayId = awayTeam.id,
+            homeName = homeTeam.name,
+            homeShortName = homeTeam.shortName,
+            awayName = awayTeam.name,
+            awayShortName = awayTeam.shortName
+        )
 
         // Lineups / Rosters
         val (homeLineup, awayLineup) = parseRosters(root.optJSONArray("rosters"), homeTeam.id)
@@ -966,11 +1033,30 @@ class FootballRepository {
         root: JSONObject,
         headerComp: JSONObject,
         homeId: String,
+        awayId: String,
         homeName: String,
-        awayName: String
+        homeShortName: String,
+        awayName: String,
+        awayShortName: String
     ): List<MatchEvent> {
         val events = mutableListOf<MatchEvent>()
         val seenKeys = mutableSetOf<String>()
+
+        fun resolveIsHome(teamId: String, text: String): Pair<String, Boolean> {
+            if (teamId.isNotBlank()) {
+                return teamId to (teamId == homeId)
+            }
+            val mentionsHome = (homeName.isNotBlank() && text.contains(homeName, ignoreCase = true)) ||
+                (homeShortName.isNotBlank() && text.contains(homeShortName, ignoreCase = true))
+            val mentionsAway = (awayName.isNotBlank() && text.contains(awayName, ignoreCase = true)) ||
+                (awayShortName.isNotBlank() && text.contains(awayShortName, ignoreCase = true))
+            return when {
+                mentionsAway && !mentionsHome -> awayId to false
+                mentionsHome && !mentionsAway -> homeId to true
+                mentionsAway -> awayId to false
+                else -> "" to true
+            }
+        }
 
         // 1. KeyEvents (richest structured events)
         val keyEvents = root.optJSONArray("keyEvents")
@@ -980,7 +1066,7 @@ class FootballRepository {
                 val clock = ke.optJSONObject("clock")
                 val minDisp = clock?.optString("displayValue").orEmpty()
                 val minVal = extractMinute(minDisp, clock?.optDouble("value", 0.0) ?: 0.0)
-                val teamId = ke.optJSONObject("team")?.optString("id").orEmpty()
+                val rawTeamId = ke.optJSONObject("team")?.optString("id").orEmpty()
                 val typeText = ke.optJSONObject("type")?.optString("text").orEmpty()
                 val rawText = ke.optString("text")
                 val isScoring = ke.optBoolean("scoringPlay", false)
@@ -998,19 +1084,28 @@ class FootballRepository {
                     ?.optString("displayName")
                     .orEmpty()
 
-                val isHome = if (teamId.isNotBlank()) teamId == homeId else rawText.contains(homeName, true)
+                val (resolvedTeamId, isHome) = if (kind == EventKind.KICKOFF_OR_STATUS && rawTeamId.isBlank()) {
+                    "" to true
+                } else {
+                    resolveIsHome(rawTeamId, rawText)
+                }
                 val dedupKey = "${minVal}_${kind}_${player.ifBlank { typeText }}"
                 if (seenKeys.add(dedupKey)) {
+                    val sideLabel = when {
+                        kind == EventKind.KICKOFF_OR_STATUS && resolvedTeamId.isBlank() -> ""
+                        isHome -> homeShortName
+                        else -> awayShortName
+                    }
                     events.add(
                         MatchEvent(
                             id = "ke_$i",
                             minuteDisplay = minDisp.ifBlank { "${minVal}'" },
                             minuteValue = minVal,
                             kind = kind,
-                            teamId = teamId,
+                            teamId = resolvedTeamId,
                             isHome = isHome,
                             playerName = player,
-                            detailText = translateEventDescription(kind, typeText, rawText, if (isHome) homeName else awayName)
+                            detailText = translateEventDescription(kind, typeText, rawText, sideLabel)
                         )
                     )
                 }
@@ -1039,17 +1134,17 @@ class FootballRepository {
 
                 val play = c.optJSONObject("play")
                 val playType = play?.optJSONObject("type")?.optString("text").orEmpty()
-                val teamId = play?.optJSONObject("team")?.optString("id").orEmpty()
+                val rawTeamId = play?.optJSONObject("team")?.optString("id").orEmpty()
+                    .ifBlank { c.optJSONObject("team")?.optString("id").orEmpty() }
                 val kind = classifyEventText("$playType $text")
 
                 // Skip noisy minor commentary if we already have lots, keep tactical actions
                 if (kind == EventKind.OTHER && events.size > 40) continue
 
-                val isHome = when {
-                    teamId.isNotBlank() -> teamId == homeId
-                    text.contains(homeName, true) -> true
-                    text.contains(awayName, true) -> false
-                    else -> true
+                val (resolvedTeamId, isHome) = if (kind == EventKind.KICKOFF_OR_STATUS && rawTeamId.isBlank()) {
+                    "" to true
+                } else {
+                    resolveIsHome(rawTeamId, text)
                 }
 
                 val dedupKey = "${minVal}_${kind}_comm_$i"
@@ -1060,7 +1155,7 @@ class FootballRepository {
                             minuteDisplay = minDisp.ifBlank { "${minVal}'" },
                             minuteValue = minVal,
                             kind = kind,
-                            teamId = teamId,
+                            teamId = resolvedTeamId,
                             isHome = isHome,
                             playerName = "",
                             detailText = translateCommentaryText(kind, text)
@@ -1362,15 +1457,26 @@ class FootballRepository {
         clockDisplay: String,
         localTime: String
     ): String {
+        val lower = rawDetail.trim().lowercase()
         return when (status) {
-            MatchStatus.PRE -> if (localTime.isNotBlank()) localTime else rawDetail
+            MatchStatus.PRE -> when {
+                "postponed" in lower -> "Pospuesto"
+                "canceled" in lower || "cancelled" in lower -> "Cancelado"
+                "delayed" in lower -> "Retrasado"
+                localTime.isNotBlank() -> localTime
+                else -> rawDetail
+            }
             MatchStatus.POST -> when {
                 rawDetail.contains("PEN", true) -> "Final (Pen.)"
                 rawDetail.contains("AET", true) -> "Final (T.E.)"
                 else -> "Finalizado"
             }
             MatchStatus.LIVE -> when {
-                rawDetail.equals("Halftime", true) || rawDetail.equals("HT", true) -> "Entretiempo"
+                lower == "halftime" || lower == "ht" -> "Entretiempo"
+                "1st half" in lower || "first half" in lower -> "1er Tiempo"
+                "2nd half" in lower || "second half" in lower -> "2do Tiempo"
+                "extra time" in lower || lower == "et" -> "Tiempo Extra"
+                "penalt" in lower -> "Penales"
                 clockDisplay.isNotBlank() -> clockDisplay
                 rawDetail.isNotBlank() -> rawDetail
                 else -> "En Juego"
@@ -1383,21 +1489,22 @@ class FootballRepository {
         return when {
             "own goal" in lower || "autogol" in lower -> EventKind.OWN_GOAL
             "penalty" in lower && ("goal" in lower || "scored" in lower) -> EventKind.PENALTY_GOAL
-            "goal" in lower || "gol" in lower -> EventKind.GOAL
+            "goal!" in lower || ("goal" in lower && "goal kick" !in lower && "no goal" !in lower && "of the goal" !in lower) || "gol" in lower -> EventKind.GOAL
             "red card" in lower || "expulsi" in lower -> EventKind.RED_CARD
             "yellow card" in lower || "amarilla" in lower -> EventKind.YELLOW_CARD
             "corner" in lower || "esquina" in lower -> EventKind.CORNER
-            "attempt" in lower || "shot" in lower || "remate" in lower || "saved" in lower || "missed" in lower -> EventKind.SHOT
-            "substitution" in lower || "cambio" in lower -> EventKind.SUBSTITUTION
+            "attempt" in lower || "shot" in lower || "remate" in lower || "saved" in lower || "missed" in lower || "hits the" in lower -> EventKind.SHOT
+            "substitution" in lower || "cambio" in lower || "replaces" in lower -> EventKind.SUBSTITUTION
             "offside" in lower || "fuera de juego" in lower -> EventKind.OFFSIDE
-            "foul" in lower || "falta" in lower -> EventKind.FOUL
+            "foul" in lower || "falta" in lower || "hand ball" in lower -> EventKind.FOUL
             "var" in lower -> EventKind.VAR
-            "kickoff" in lower || "halftime" in lower || "full time" in lower || "end" in lower -> EventKind.KICKOFF_OR_STATUS
+            "kickoff" in lower || "halftime" in lower || "full time" in lower || "half ends" in lower || "half begins" in lower || "match ends" in lower || "delay" in lower -> EventKind.KICKOFF_OR_STATUS
             else -> EventKind.OTHER
         }
     }
 
     private fun translateEventType(kind: EventKind, rawType: String): String {
+        val lower = rawType.trim().lowercase()
         return when (kind) {
             EventKind.GOAL -> "Gol"
             EventKind.PENALTY_GOAL -> "Gol de Penal"
@@ -1410,7 +1517,17 @@ class FootballRepository {
             EventKind.OFFSIDE -> "Fuera de Juego"
             EventKind.FOUL -> "Falta"
             EventKind.VAR -> "Revisión VAR"
-            else -> rawType.ifBlank { "Acción del Partido" }
+            EventKind.KICKOFF_OR_STATUS -> when {
+                "halftime" in lower || lower == "ht" -> "Entretiempo"
+                "kickoff" in lower -> "Inicio del Partido"
+                "first half" in lower || "1st half" in lower -> "Primer Tiempo"
+                "second half" in lower || "2nd half" in lower -> "Segundo Tiempo"
+                "full time" in lower || "match ends" in lower -> "Final del Partido"
+                "end" in lower -> "Fin del Tiempo"
+                "extra time" in lower -> "Tiempo Extra"
+                else -> "Estado del Partido"
+            }
+            else -> translateCommentarySentence(rawType).ifBlank { "Acción del Partido" }
         }
     }
 
@@ -1421,23 +1538,153 @@ class FootballRepository {
         teamName: String
     ): String {
         val base = translateEventType(kind, typeText)
-        return if (rawText.isNotBlank() && rawText.length < 90) {
-            "$base • $teamName"
-        } else {
-            "$base ($teamName)"
+        val translatedDetail = translateCommentarySentence(rawText)
+        return when {
+            kind == EventKind.KICKOFF_OR_STATUS -> {
+                if (translatedDetail.isNotBlank() && translatedDetail != rawText) translatedDetail else base
+            }
+            teamName.isNotBlank() && translatedDetail.isNotBlank() && translatedDetail != rawText ->
+                "$base • $translatedDetail"
+            teamName.isNotBlank() -> "$base • $teamName"
+            translatedDetail.isNotBlank() -> translatedDetail
+            else -> base
         }
     }
 
     private fun translateCommentaryText(kind: EventKind, rawText: String): String {
+        val translated = translateCommentarySentence(rawText)
+        val lower = translated.lowercase()
         return when (kind) {
-            EventKind.GOAL -> "⚽ ¡GOL! $rawText"
-            EventKind.CORNER -> "🚩 Tiro de esquina: $rawText"
-            EventKind.SHOT -> "🎯 Remate: $rawText"
-            EventKind.YELLOW_CARD -> "🟨 Amonestación: $rawText"
-            EventKind.RED_CARD -> "🟥 Expulsión: $rawText"
-            EventKind.OFFSIDE -> "⚑ Fuera de juego: $rawText"
-            EventKind.SUBSTITUTION -> "🔄 Cambio: $rawText"
-            else -> rawText
+            EventKind.GOAL -> if ("¡gol" in lower) "⚽ $translated" else "⚽ ¡GOL! $translated"
+            EventKind.CORNER -> if ("tiro de esquina" in lower) "🚩 $translated" else "🚩 Tiro de esquina: $translated"
+            EventKind.SHOT -> if (lower.startsWith("remate") || lower.startsWith("intento")) "🎯 $translated" else "🎯 Remate: $translated"
+            EventKind.YELLOW_CARD -> if ("amarilla" in lower) "🟨 $translated" else "🟨 Amonestación: $translated"
+            EventKind.RED_CARD -> if ("roja" in lower) "🟥 $translated" else "🟥 Expulsión: $translated"
+            EventKind.OFFSIDE -> if ("fuera de juego" in lower) "⚑ $translated" else "⚑ Fuera de juego: $translated"
+            EventKind.SUBSTITUTION -> if ("sustitución" in lower) "🔄 $translated" else "🔄 Cambio: $translated"
+            EventKind.FOUL -> if ("falta" in lower || "mano" in lower) "⚠️ $translated" else "⚠️ Falta: $translated"
+            else -> translated
+        }
+    }
+
+    private fun translateCommentarySentence(rawText: String): String {
+        var text = rawText.trim()
+        if (text.isBlank()) return text
+
+        val phraseReplacements = listOf(
+            // Match & half status messages
+            Regex("\\bFirst Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Finaliza el 1er tiempo: ",
+            Regex("\\bSecond Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Finaliza el 2do tiempo: ",
+            Regex("\\bMatch ends,?\\s*", RegexOption.IGNORE_CASE) to "Final del partido: ",
+            Regex("\\bFirst Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 1er tiempo. ",
+            Regex("\\bSecond Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 2do tiempo: ",
+            Regex("\\bPenalty Shootout begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza la tanda de penales. ",
+            Regex("\\bDelay over\\.\\s*They are ready to continue\\.?", RegexOption.IGNORE_CASE) to "Se reanuda el partido.",
+            Regex("\\bDelay in match because of an injury", RegexOption.IGNORE_CASE) to "Juego detenido por lesión",
+            Regex("\\bDelay in match", RegexOption.IGNORE_CASE) to "Juego detenido",
+            Regex("\\bHalftime\\b", RegexOption.IGNORE_CASE) to "Entretiempo",
+            Regex("\\bKickoff\\b", RegexOption.IGNORE_CASE) to "Inicio del partido",
+            Regex("\\bFull Time\\b", RegexOption.IGNORE_CASE) to "Final del partido",
+            Regex("\\bVAR Decision:", RegexOption.IGNORE_CASE) to "Decisión del VAR:",
+
+            // Major play headers
+            Regex("\\bAttempt missed\\.", RegexOption.IGNORE_CASE) to "Remate desviado.",
+            Regex("\\bAttempt saved\\.", RegexOption.IGNORE_CASE) to "Remate atajado.",
+            Regex("\\bAttempt blocked\\.", RegexOption.IGNORE_CASE) to "Remate rechazado.",
+            Regex("\\bOwn Goal by\\b", RegexOption.IGNORE_CASE) to "Autogol de",
+            Regex("\\bGoal!", RegexOption.IGNORE_CASE) to "¡Gol!",
+            Regex("\\bPenalty saved!", RegexOption.IGNORE_CASE) to "¡Penal atajado!",
+            Regex("\\bPenalty missed!", RegexOption.IGNORE_CASE) to "¡Penal fallado!",
+            Regex("\\bCorner,\\s*", RegexOption.IGNORE_CASE) to "Tiro de esquina para ",
+            Regex("\\bConceded by\\b", RegexOption.IGNORE_CASE) to "Concedido por",
+            Regex("\\bFoul by\\b", RegexOption.IGNORE_CASE) to "Falta de",
+            Regex("\\bHand ball by\\b", RegexOption.IGNORE_CASE) to "Mano de",
+            Regex("\\bOffside,\\s*", RegexOption.IGNORE_CASE) to "Fuera de juego de ",
+            Regex("\\bSubstitution,\\s*", RegexOption.IGNORE_CASE) to "Sustitución en ",
+
+            // Actions & shot types
+            Regex("\\bleft footed shot\\b", RegexOption.IGNORE_CASE) to "remate con la izquierda",
+            Regex("\\bright footed shot\\b", RegexOption.IGNORE_CASE) to "remate con la derecha",
+            Regex("\\bleft footed free kick\\b", RegexOption.IGNORE_CASE) to "tiro libre con la izquierda",
+            Regex("\\bright footed free kick\\b", RegexOption.IGNORE_CASE) to "tiro libre con la derecha",
+            Regex("\\bconverts the penalty with a right footed shot\\b", RegexOption.IGNORE_CASE) to "convierte el penal con la derecha",
+            Regex("\\bconverts the penalty with a left footed shot\\b", RegexOption.IGNORE_CASE) to "convierte el penal con la izquierda",
+            Regex("\\bheader\\b", RegexOption.IGNORE_CASE) to "remate de cabeza",
+
+            // Locations
+            Regex("\\bfrom outside the box\\b", RegexOption.IGNORE_CASE) to "desde fuera del área",
+            Regex("\\bfrom the centre of the box\\b", RegexOption.IGNORE_CASE) to "desde el centro del área",
+            Regex("\\bfrom the left side of the box\\b", RegexOption.IGNORE_CASE) to "por el lado izquierdo del área",
+            Regex("\\bfrom the right side of the box\\b", RegexOption.IGNORE_CASE) to "por el lado derecho del área",
+            Regex("\\bfrom the left side of the six yard box\\b", RegexOption.IGNORE_CASE) to "desde el área chica izquierda",
+            Regex("\\bfrom the right side of the six yard box\\b", RegexOption.IGNORE_CASE) to "desde el área chica derecha",
+            Regex("\\bfrom very close range\\b", RegexOption.IGNORE_CASE) to "desde muy cerca",
+            Regex("\\bfrom a difficult angle on the left\\b", RegexOption.IGNORE_CASE) to "desde ángulo cerrado por la izquierda",
+            Regex("\\bfrom a difficult angle on the right\\b", RegexOption.IGNORE_CASE) to "desde ángulo cerrado por la derecha",
+            Regex("\\bfrom more than 35 yards\\b", RegexOption.IGNORE_CASE) to "desde larga distancia",
+            Regex("\\bin the defensive half\\b", RegexOption.IGNORE_CASE) to "en campo propio",
+            Regex("\\bin the attacking half\\b", RegexOption.IGNORE_CASE) to "en campo rival",
+            Regex("\\bon the left wing\\b", RegexOption.IGNORE_CASE) to "por la banda izquierda",
+            Regex("\\bon the right wing\\b", RegexOption.IGNORE_CASE) to "por la banda derecha",
+
+            // Outcomes
+            Regex("\\bis close, but misses to the left\\b", RegexOption.IGNORE_CASE) to "pasa cerca, desviado a la izquierda",
+            Regex("\\bis close, but misses to the right\\b", RegexOption.IGNORE_CASE) to "pasa cerca, desviado a la derecha",
+            Regex("\\bis close, but misses the top left corner\\b", RegexOption.IGNORE_CASE) to "pasa cerca del ángulo superior izquierdo",
+            Regex("\\bis close, but misses the top right corner\\b", RegexOption.IGNORE_CASE) to "pasa cerca del ángulo superior derecho",
+            Regex("\\bis high and wide to the left\\b", RegexOption.IGNORE_CASE) to "se va alto y desviado a la izquierda",
+            Regex("\\bis high and wide to the right\\b", RegexOption.IGNORE_CASE) to "se va alto y desviado a la derecha",
+            Regex("\\bhigh and wide to the left\\b", RegexOption.IGNORE_CASE) to "alto y desviado a la izquierda",
+            Regex("\\bhigh and wide to the right\\b", RegexOption.IGNORE_CASE) to "alto y desviado a la derecha",
+            Regex("\\bmisses to the left\\b", RegexOption.IGNORE_CASE) to "se va desviado a la izquierda",
+            Regex("\\bmisses to the right\\b", RegexOption.IGNORE_CASE) to "se va desviado a la derecha",
+            Regex("\\bis too high\\b", RegexOption.IGNORE_CASE) to "se va por encima del arco",
+            Regex("\\bhits the bar\\b", RegexOption.IGNORE_CASE) to "pega en el travesaño",
+            Regex("\\bhits the left post\\b", RegexOption.IGNORE_CASE) to "pega en el poste izquierdo",
+            Regex("\\bhits the right post\\b", RegexOption.IGNORE_CASE) to "pega en el poste derecho",
+            Regex("\\bis saved in the bottom left corner\\b", RegexOption.IGNORE_CASE) to "es atajado junto al palo izquierdo",
+            Regex("\\bis saved in the bottom right corner\\b", RegexOption.IGNORE_CASE) to "es atajado junto al palo derecho",
+            Regex("\\bis saved in the top left corner\\b", RegexOption.IGNORE_CASE) to "es atajado en el ángulo superior izquierdo",
+            Regex("\\bis saved in the top right corner\\b", RegexOption.IGNORE_CASE) to "es atajado en el ángulo superior derecho",
+            Regex("\\bis saved in the top centre of the goal\\b", RegexOption.IGNORE_CASE) to "es atajado arriba al centro",
+            Regex("\\bis saved in the centre of the goal\\b", RegexOption.IGNORE_CASE) to "es atajado al centro del arco",
+            Regex("\\bis blocked\\b", RegexOption.IGNORE_CASE) to "es rechazado por la defensa",
+            Regex("\\bto the bottom left corner\\b", RegexOption.IGNORE_CASE) to "junto al palo izquierdo",
+            Regex("\\bto the bottom right corner\\b", RegexOption.IGNORE_CASE) to "junto al palo derecho",
+            Regex("\\bto the top left corner\\b", RegexOption.IGNORE_CASE) to "al ángulo superior izquierdo",
+            Regex("\\bto the top right corner\\b", RegexOption.IGNORE_CASE) to "al ángulo superior derecho",
+            Regex("\\bto the high centre of the goal\\b", RegexOption.IGNORE_CASE) to "al centro alto del arco",
+            Regex("\\bto the centre of the goal\\b", RegexOption.IGNORE_CASE) to "al centro del arco",
+
+            // Assists, cards, fouls & misc
+            Regex("\\bAssisted by\\b", RegexOption.IGNORE_CASE) to "Asistencia de",
+            Regex("\\bwith a through ball\\b", RegexOption.IGNORE_CASE) to "con pase filtrado",
+            Regex("\\bwith a cross\\b", RegexOption.IGNORE_CASE) to "con un centro",
+            Regex("\\bwith a headed pass\\b", RegexOption.IGNORE_CASE) to "con pase de cabeza",
+            Regex("\\bfollowing a corner\\b", RegexOption.IGNORE_CASE) to "tras un tiro de esquina",
+            Regex("\\bfollowing a set piece situation\\b", RegexOption.IGNORE_CASE) to "tras jugada de balón detenido",
+            Regex("\\bfollowing a fast break\\b", RegexOption.IGNORE_CASE) to "en contragolpe",
+            Regex("\\bfrom a direct free kick\\b", RegexOption.IGNORE_CASE) to "de tiro libre directo",
+            Regex("\\bwins a free kick\\b", RegexOption.IGNORE_CASE) to "recibe falta",
+            Regex("\\bis shown the yellow card for a bad foul\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta amarilla por falta fuerte",
+            Regex("\\bis shown the yellow card\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta amarilla",
+            Regex("\\bis shown the red card\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta roja",
+            Regex("\\bsecond yellow card\\b", RegexOption.IGNORE_CASE) to "segunda tarjeta amarilla",
+            Regex("\\breplaces\\b", RegexOption.IGNORE_CASE) to "entra por",
+            Regex("\\bbecause of an injury\\b", RegexOption.IGNORE_CASE) to "por lesión",
+            Regex("\\btries a through ball, but\\b", RegexOption.IGNORE_CASE) to "intenta pase filtrado, pero",
+            Regex("\\bis caught offside\\b", RegexOption.IGNORE_CASE) to "queda en fuera de juego",
+            Regex("\\bfirst half\\b", RegexOption.IGNORE_CASE) to "primer tiempo",
+            Regex("\\bsecond half\\b", RegexOption.IGNORE_CASE) to "segundo tiempo"
+        )
+
+        for ((pattern, replacement) in phraseReplacements) {
+            text = pattern.replace(text, replacement)
+        }
+        return text.trim().trimEnd(':').let { cleaned ->
+            if (cleaned.startsWith("Comienza el 2do tiempo:") && cleaned.endsWith(":")) {
+                cleaned.removeSuffix(":") + "."
+            } else cleaned
         }
     }
 
@@ -1916,5 +2163,294 @@ class FootballRepository {
             "F", "FW", "FWD", "ST", "CF", "LW", "RW" -> "DEL"
             else -> raw.ifBlank { "JUG" }
         }
+    }
+
+    private fun parseHeadToHead(
+        root: JSONObject,
+        currentEventId: String,
+        homeTeam: TeamSummary,
+        awayTeam: TeamSummary,
+        homeForm: TeamRecentFormSummary?
+    ): HeadToHeadSummary? {
+        val meetings = linkedMapOf<String, HeadToHeadMatch>()
+        val h2hArr = root.optJSONArray("headToHeadGames")
+        if (h2hArr != null) {
+            for (i in 0 until h2hArr.length()) {
+                val block = h2hArr.optJSONObject(i) ?: continue
+                val blockTeamObj = block.optJSONObject("team")
+                val blockTeamId = blockTeamObj?.optString("id").orEmpty()
+                val blockTeamName = blockTeamObj?.optString("shortDisplayName").orEmpty()
+                    .ifBlank { blockTeamObj?.optString("displayName").orEmpty() }
+                val events = block.optJSONArray("events") ?: continue
+
+                for (j in 0 until events.length()) {
+                    val ev = events.optJSONObject(j) ?: continue
+                    val evId = ev.optString("id").ifBlank { "h2h_${i}_$j" }
+                    if (evId == currentEventId || meetings.containsKey(evId)) continue
+
+                    val dateIso = ev.optString("gameDate").ifBlank { ev.optString("date") }
+                    val (_, dateDisp) = formatIsoToLocal(dateIso)
+                    val compName = ev.optString("leagueAbbreviation")
+                        .ifBlank { ev.optString("leagueName") }
+
+                    val hasExplicitScores = ev.has("homeTeamScore") && ev.has("awayTeamScore")
+                    var hId: String
+                    var aId: String
+                    var hName: String
+                    var aName: String
+                    var hScore: Int
+                    var aScore: Int
+
+                    if (hasExplicitScores) {
+                        hId = ev.optString("homeTeamId")
+                        aId = ev.optString("awayTeamId")
+                        hScore = ev.optInt("homeTeamScore", -1)
+                        aScore = ev.optInt("awayTeamScore", -1)
+                        if (hScore < 0 || aScore < 0) continue
+                        hName = when (hId) {
+                            homeTeam.id -> homeTeam.shortName
+                            awayTeam.id -> awayTeam.shortName
+                            else -> blockTeamName.ifBlank { "Local" }
+                        }
+                        aName = when (aId) {
+                            homeTeam.id -> homeTeam.shortName
+                            awayTeam.id -> awayTeam.shortName
+                            else -> ev.optJSONObject("opponent")?.optString("shortDisplayName").orEmpty().ifBlank { "Visitante" }
+                        }
+                    } else {
+                        val scoreStr = ev.optString("score")
+                        val parts = scoreStr.split("-").mapNotNull { it.trim().toIntOrNull() }
+                        if (parts.size < 2) continue
+                        val atVs = ev.optString("atVs")
+                        val gameResult = ev.optString("gameResult").uppercase()
+                        val oppObj = ev.optJSONObject("opponent")
+                        val oppId = oppObj?.optString("id").orEmpty()
+                        val oppName = oppObj?.optString("shortDisplayName").orEmpty()
+                            .ifBlank { oppObj?.optString("displayName").orEmpty() }
+                            .ifBlank { if (blockTeamId == homeTeam.id) awayTeam.shortName else homeTeam.shortName }
+
+                        var blockScore = parts[0]
+                        var oppScore = parts[1]
+                        if (gameResult == "W" && blockScore < oppScore) {
+                            val tmp = blockScore; blockScore = oppScore; oppScore = tmp
+                        } else if (gameResult == "L" && blockScore > oppScore) {
+                            val tmp = blockScore; blockScore = oppScore; oppScore = tmp
+                        }
+
+                        val blockWasHome = !atVs.contains("@")
+                        if (blockWasHome) {
+                            hId = blockTeamId.ifBlank { homeTeam.id }
+                            hName = blockTeamName.ifBlank { homeTeam.shortName }
+                            hScore = blockScore
+                            aId = oppId.ifBlank { awayTeam.id }
+                            aName = oppName
+                            aScore = oppScore
+                        } else {
+                            hId = oppId.ifBlank { awayTeam.id }
+                            hName = oppName
+                            hScore = oppScore
+                            aId = blockTeamId.ifBlank { homeTeam.id }
+                            aName = blockTeamName.ifBlank { homeTeam.shortName }
+                            aScore = blockScore
+                        }
+                    }
+
+                    val winnerId = when {
+                        hScore > aScore -> hId
+                        aScore > hScore -> aId
+                        else -> null
+                    }
+
+                    meetings[evId] = HeadToHeadMatch(
+                        eventId = evId,
+                        dateDisplay = dateDisp,
+                        dateIso = dateIso,
+                        competitionName = compName,
+                        homeTeamId = hId,
+                        homeTeamName = hName,
+                        awayTeamId = aId,
+                        awayTeamName = aName,
+                        homeScore = hScore,
+                        awayScore = aScore,
+                        winnerTeamId = winnerId
+                    )
+                }
+            }
+        }
+
+        // Supplement with direct meetings found in recent team schedule if not already present
+        homeForm?.matches?.forEach { rm ->
+            if (rm.eventId.isNotBlank() &&
+                rm.eventId != currentEventId &&
+                !meetings.containsKey(rm.eventId) &&
+                (rm.opponentName.equals(awayTeam.shortName, true) || rm.opponentName.equals(awayTeam.name, true))
+            ) {
+                val hId = if (rm.isHome) homeTeam.id else awayTeam.id
+                val aId = if (rm.isHome) awayTeam.id else homeTeam.id
+                val hName = if (rm.isHome) homeTeam.shortName else awayTeam.shortName
+                val aName = if (rm.isHome) awayTeam.shortName else homeTeam.shortName
+                val hScore = if (rm.isHome) rm.teamGoals else rm.opponentGoals
+                val aScore = if (rm.isHome) rm.opponentGoals else rm.teamGoals
+                val winnerId = when {
+                    hScore > aScore -> hId
+                    aScore > hScore -> aId
+                    else -> null
+                }
+                meetings[rm.eventId] = HeadToHeadMatch(
+                    eventId = rm.eventId,
+                    dateDisplay = rm.dateDisplay,
+                    dateIso = rm.dateDisplay,
+                    competitionName = rm.competitionName,
+                    homeTeamId = hId,
+                    homeTeamName = hName,
+                    awayTeamId = aId,
+                    awayTeamName = aName,
+                    homeScore = hScore,
+                    awayScore = aScore,
+                    winnerTeamId = winnerId
+                )
+            }
+        }
+
+        val sorted = meetings.values
+            .sortedByDescending { it.dateIso }
+            .take(6)
+
+        if (sorted.isEmpty()) return null
+
+        val homeWins = sorted.count { it.winnerTeamId == homeTeam.id }
+        val awayWins = sorted.count { it.winnerTeamId == awayTeam.id }
+        val draws = sorted.count { it.winnerTeamId == null }
+        val count = sorted.size.toDouble()
+        val totalGoals = sorted.sumOf { it.homeScore + it.awayScore }
+        val over25 = sorted.count { it.homeScore + it.awayScore >= 3 }
+        val btts = sorted.count { it.homeScore > 0 && it.awayScore > 0 }
+
+        return HeadToHeadSummary(
+            matches = sorted,
+            homeWins = homeWins,
+            draws = draws,
+            awayWins = awayWins,
+            avgTotalGoals = (totalGoals / count * 100).roundToInt() / 100.0,
+            over25RatePct = ((over25 / count) * 100).roundToInt(),
+            bttsRatePct = ((btts / count) * 100).roundToInt()
+        )
+    }
+
+    private fun parseTeamInjuries(
+        root: JSONObject,
+        teamId: String,
+        teamName: String,
+        isHome: Boolean,
+        teamExtraJson: String?
+    ): List<InjuredPlayerInfo> {
+        val result = linkedMapOf<String, InjuredPlayerInfo>()
+
+        fun addInjuryItem(item: JSONObject) {
+            val athlete = item.optJSONObject("athlete") ?: item
+            val athleteId = athlete.optString("id").ifBlank { item.optString("id") }
+            val name = athlete.optString("displayName")
+                .ifBlank { athlete.optString("shortName") }
+                .ifBlank { item.optString("name") }
+            if (name.isBlank()) return
+
+            val key = athleteId.ifBlank { name.lowercase() }
+            if (result.containsKey(key)) return
+
+            val jersey = athlete.optString("jersey").ifBlank { item.optString("jersey") }
+            val pos = translatePositionAbbr(
+                athlete.optJSONObject("position")?.optString("abbreviation").orEmpty()
+                    .ifBlank { item.optJSONObject("position")?.optString("abbreviation").orEmpty() }
+            )
+            val headshot = athlete.optJSONObject("headshot")?.optString("href").orEmpty()
+
+            val details = item.optJSONObject("details")
+            val statusRaw = item.optString("status")
+                .ifBlank { item.optJSONObject("type")?.optString("description").orEmpty() }
+                .ifBlank { details?.optString("fantasyStatus").orEmpty() }
+            val detailText = details?.optString("type").orEmpty()
+                .ifBlank { details?.optString("detail").orEmpty() }
+                .ifBlank { item.optString("shortComment") }
+                .ifBlank { item.optString("longComment") }
+
+            val combined = "$statusRaw $detailText".lowercase()
+            val status = when {
+                "suspend" in combined || "red card" in combined || "ban" in combined -> PlayerInjuryStatus.SUSPENDED
+                "doubt" in combined -> PlayerInjuryStatus.DOUBTFUL
+                "day" in combined || "questionable" in combined -> PlayerInjuryStatus.DAY_TO_DAY
+                else -> PlayerInjuryStatus.OUT
+            }
+            val translatedReason = translateInjuryReason(detailText, status)
+            val retRaw = details?.optString("returnDate").orEmpty()
+            val retDisplay = if (retRaw.length >= 10) retRaw.take(10) else ""
+
+            result[key] = InjuredPlayerInfo(
+                athleteId = key,
+                playerName = name,
+                jersey = jersey,
+                position = pos,
+                headshotUrl = headshot,
+                teamId = teamId,
+                teamName = teamName,
+                isHome = isHome,
+                status = status,
+                reason = translatedReason,
+                returnDateDisplay = retDisplay
+            )
+        }
+
+        // 1. Summary root.injuries[]
+        val summaryInjuries = root.optJSONArray("injuries")
+        if (summaryInjuries != null) {
+            for (i in 0 until summaryInjuries.length()) {
+                val block = summaryInjuries.optJSONObject(i) ?: continue
+                val blockTeamId = block.optJSONObject("team")?.optString("id").orEmpty()
+                if (blockTeamId == teamId || blockTeamId.isBlank()) {
+                    val list = block.optJSONArray("injuries") ?: continue
+                    for (j in 0 until list.length()) {
+                        list.optJSONObject(j)?.let { addInjuryItem(it) }
+                    }
+                }
+            }
+        }
+
+        // 2. Team endpoint ?enable=injuries
+        if (!teamExtraJson.isNullOrBlank()) {
+            val tRoot = runCatching { JSONObject(teamExtraJson) }.getOrNull()
+            val tInjuries = tRoot?.optJSONObject("team")?.optJSONArray("injuries")
+                ?: tRoot?.optJSONArray("injuries")
+            if (tInjuries != null) {
+                for (j in 0 until tInjuries.length()) {
+                    tInjuries.optJSONObject(j)?.let { addInjuryItem(it) }
+                }
+            }
+        }
+
+        return result.values.toList()
+    }
+
+    private fun translateInjuryReason(raw: String, status: PlayerInjuryStatus): String {
+        val lower = raw.lowercase()
+        val mapped = when {
+            "hamstring" in lower -> "Lesión en isquiotibiales"
+            "knee" in lower || "acl" in lower || "meniscus" in lower -> "Lesión de rodilla"
+            "ankle" in lower -> "Lesión de tobillo"
+            "calf" in lower -> "Lesión de gemelo"
+            "groin" in lower || "adductor" in lower -> "Molestia muscular / aductor"
+            "thigh" in lower || "quad" in lower -> "Lesión de muslo"
+            "muscle" in lower -> "Lesión muscular"
+            "shoulder" in lower -> "Lesión de hombro"
+            "back" in lower -> "Molestia de espalda"
+            "foot" in lower || "toe" in lower -> "Lesión en el pie"
+            "illness" in lower || "sick" in lower -> "Enfermedad / Indisposición"
+            "concussion" in lower || "head" in lower -> "Conmoción / Golpe en cabeza"
+            "red card" in lower || "yellow" in lower || "suspend" in lower -> "Sanción disciplinaria"
+            "knock" in lower -> "Golpe / Contusión"
+            raw.isNotBlank() && raw.length <= 42 -> raw
+            status == PlayerInjuryStatus.SUSPENDED -> "Suspensión por tarjetas"
+            status == PlayerInjuryStatus.DOUBTFUL -> "Duda física por confirmar"
+            else -> "Baja médica reportada"
+        }
+        return mapped
     }
 }

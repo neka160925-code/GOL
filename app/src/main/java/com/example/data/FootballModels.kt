@@ -240,6 +240,92 @@ data class TeamPlayersOverview(
     val allPlayers: List<FeaturedPlayerSummary>
 )
 
+data class HeadToHeadMatch(
+    val eventId: String,
+    val dateDisplay: String,
+    val dateIso: String,
+    val competitionName: String,
+    val homeTeamId: String,
+    val homeTeamName: String,
+    val awayTeamId: String,
+    val awayTeamName: String,
+    val homeScore: Int,
+    val awayScore: Int,
+    val winnerTeamId: String? = null
+)
+
+data class HeadToHeadSummary(
+    val matches: List<HeadToHeadMatch>,
+    val homeWins: Int,
+    val draws: Int,
+    val awayWins: Int,
+    val avgTotalGoals: Double,
+    val over25RatePct: Int,
+    val bttsRatePct: Int
+)
+
+enum class PlayerInjuryStatus(val label: String) {
+    OUT("Lesionado / Baja"),
+    SUSPENDED("Suspendido"),
+    DOUBTFUL("En Duda"),
+    DAY_TO_DAY("Evaluación Diaria")
+}
+
+data class InjuredPlayerInfo(
+    val athleteId: String,
+    val playerName: String,
+    val jersey: String,
+    val position: String,
+    val headshotUrl: String,
+    val teamId: String,
+    val teamName: String,
+    val isHome: Boolean,
+    val status: PlayerInjuryStatus,
+    val reason: String,
+    val returnDateDisplay: String = ""
+)
+
+data class AlertPreferences(
+    val notificationsEnabled: Boolean = true,
+    val notifyKickoff: Boolean = true,
+    val notifyGoals: Boolean = true,
+    val notifyRedCards: Boolean = true,
+    val favoriteTeamIds: Set<String> = emptySet(),
+    val favoriteLeagueSlugs: Set<String> = emptySet(),
+    val favoriteTeamsMeta: List<LeagueTeamOption> = emptyList()
+)
+
+enum class PredictionSource(val label: String) {
+    POISSON("Modelo Poisson"),
+    GEMINI_AI("Análisis Gemini IA")
+}
+
+data class LeagueAccuracyStat(
+    val leagueName: String,
+    val evaluatedCount: Int,
+    val hitsCount: Int,
+    val hitRatePct: Int
+)
+
+data class AccuracySummaryStats(
+    val totalSaved: Int = 0,
+    val pendingCount: Int = 0,
+    val evaluatedCount: Int = 0,
+    val overallOutcomePct: Int = 0,
+    val poissonEvaluated: Int = 0,
+    val poissonHits: Int = 0,
+    val poissonOutcomePct: Int = 0,
+    val aiEvaluated: Int = 0,
+    val aiHits: Int = 0,
+    val aiOutcomePct: Int = 0,
+    val over25Evaluated: Int = 0,
+    val over25HitPct: Int = 0,
+    val bttsEvaluated: Int = 0,
+    val bttsHitPct: Int = 0,
+    val exactScoreHits: Int = 0,
+    val byLeague: List<LeagueAccuracyStat> = emptyList()
+)
+
 data class FootballMatch(
     val id: String,
     val leagueSlug: String,
@@ -266,6 +352,9 @@ data class FootballMatch(
     val homePlayers: List<FeaturedPlayerSummary> = emptyList(),
     val awayPlayers: List<FeaturedPlayerSummary> = emptyList(),
     val featuredPlayers: List<FeaturedPlayerSummary> = emptyList(),
+    val headToHead: HeadToHeadSummary? = null,
+    val homeInjuries: List<InjuredPlayerInfo> = emptyList(),
+    val awayInjuries: List<InjuredPlayerInfo> = emptyList(),
     val referee: String = "",
     val attendance: Int = 0,
     val espnHomeProjection: Double? = null,

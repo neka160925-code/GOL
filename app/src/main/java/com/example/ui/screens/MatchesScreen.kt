@@ -22,9 +22,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -76,9 +81,12 @@ fun MatchesScreen(
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onMatchClick: (FootballMatch) -> Unit,
+    onOpenFavoritesAlerts: () -> Unit = {},
+    onOpenAccuracyHistory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val leagues = listOf(SupportedLeagues.ALL) + SupportedLeagues.LEAGUES
+    val totalFavCount = uiState.favoriteTeamIds.size + uiState.favoriteLeagueSlugs.size
 
     Column(modifier = modifier.fillMaxSize()) {
         // Top Header
@@ -90,7 +98,7 @@ fun MatchesScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "GolMetrics",
@@ -109,21 +117,65 @@ fun MatchesScreen(
                         "Estadísticas y predicciones en tiempo real"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            IconButton(
-                onClick = onRefresh,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("matches_refresh_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Actualizar partidos",
-                    tint = TurfEmerald
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onOpenAccuracyHistory,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("matches_accuracy_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FactCheck,
+                        contentDescription = "Historial de aciertos",
+                        tint = TacticalCyan
+                    )
+                }
+                IconButton(
+                    onClick = onOpenFavoritesAlerts,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("matches_favorites_btn")
+                ) {
+                    if (totalFavCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge(containerColor = AmberGold) {
+                                    Text("$totalFavCount", color = MaterialTheme.colorScheme.onTertiary)
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = "Favoritos y alertas",
+                                tint = AmberGold
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsActive,
+                            contentDescription = "Favoritos y alertas",
+                            tint = AmberGold
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("matches_refresh_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Actualizar partidos",
+                        tint = TurfEmerald
+                    )
+                }
             }
         }
 
@@ -233,6 +285,7 @@ fun MatchesScreen(
                     onClick = { onSelectStatusFilter(statusOpt) },
                     label = {
                         val suffix = when {
+                            statusOpt == MatchStatusFilter.FAVORITES && uiState.favoriteCount > 0 -> " (${uiState.favoriteCount})"
                             statusOpt == MatchStatusFilter.LIVE && uiState.liveCount > 0 -> " (${uiState.liveCount})"
                             statusOpt == MatchStatusFilter.FINISHED && uiState.finishedCount > 0 -> " (${uiState.finishedCount})"
                             statusOpt == MatchStatusFilter.KNOCKOUT && uiState.knockoutCount > 0 -> " (${uiState.knockoutCount})"
@@ -242,6 +295,7 @@ fun MatchesScreen(
                     },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = when (statusOpt) {
+                            MatchStatusFilter.FAVORITES -> AmberGold.copy(alpha = 0.22f)
                             MatchStatusFilter.LIVE -> LiveCrimson.copy(alpha = 0.2f)
                             MatchStatusFilter.FINISHED -> TurfEmeraldContainer
                             MatchStatusFilter.KNOCKOUT -> AmberGold.copy(alpha = 0.2f)
@@ -313,20 +367,20 @@ fun MatchesScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = if (uiState.selectedStatusFilter == com.example.viewmodel.MatchStatusFilter.KNOCKOUT) {
-                                "Sin cruces de eliminación en este filtro."
-                            } else {
-                                "No hay partidos para este filtro."
+                            text = when (uiState.selectedStatusFilter) {
+                                MatchStatusFilter.KNOCKOUT -> "Sin cruces de eliminación en este filtro."
+                                MatchStatusFilter.FAVORITES -> "Sin partidos de tus favoritos en esta fecha."
+                                else -> "No hay partidos para este filtro."
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = if (uiState.selectedStatusFilter == com.example.viewmodel.MatchStatusFilter.KNOCKOUT) {
-                                "No se detectaron partidos de octavos, cuartos, semifinal o final en estas fechas. Prueba 'Próx. 5 días' o 'Todas las Ligas'."
-                            } else {
-                                "Prueba seleccionar 'Próx. 5 días' o cambiar a 'Todas las Ligas'."
+                            text = when (uiState.selectedStatusFilter) {
+                                MatchStatusFilter.KNOCKOUT -> "No se detectaron partidos de octavos, cuartos, semifinal o final en estas fechas. Prueba 'Próx. 5 días' o 'Todas las Ligas'."
+                                MatchStatusFilter.FAVORITES -> "Toca la campana/estrella arriba para elegir ligas favoritas o sigue equipos en Tablas o Detalle del Partido."
+                                else -> "Prueba seleccionar 'Próx. 5 días' o cambiar a 'Todas las Ligas'."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center,
@@ -343,8 +397,12 @@ fun MatchesScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(uiState.filteredMatches, key = { "${it.leagueSlug}_${it.id}" }) { match ->
+                        val isFav = match.homeTeam.id in uiState.favoriteTeamIds ||
+                            match.awayTeam.id in uiState.favoriteTeamIds ||
+                            match.leagueSlug in uiState.favoriteLeagueSlugs
                         MatchCard(
                             match = match,
+                            isFavorite = isFav,
                             onClick = { onMatchClick(match) }
                         )
                     }
@@ -357,10 +415,15 @@ fun MatchesScreen(
 @Composable
 private fun MatchCard(
     match: FootballMatch,
+    isFavorite: Boolean = false,
     onClick: () -> Unit
 ) {
     val isLive = match.status == MatchStatus.LIVE
-    val borderColor = if (isLive) LiveCrimson.copy(alpha = 0.6f) else BorderSubtle
+    val borderColor = when {
+        isLive -> LiveCrimson.copy(alpha = 0.6f)
+        isFavorite -> AmberGold.copy(alpha = 0.55f)
+        else -> BorderSubtle
+    }
 
     Surface(
         modifier = Modifier
@@ -380,14 +443,27 @@ private fun MatchCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = match.leagueName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
-                )
+                ) {
+                    if (isFavorite) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Partido favorito",
+                            tint = AmberGold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = match.leagueName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Spacer(Modifier.width(8.dp))
                 when (match.status) {
                     MatchStatus.LIVE -> LivePulseBadge(label = "EN VIVO • ${match.statusDetail}")

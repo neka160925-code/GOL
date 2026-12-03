@@ -22,14 +22,20 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sports
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -39,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -64,12 +71,15 @@ import androidx.compose.ui.unit.dp
 import com.example.data.EventKind
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
+import com.example.data.LeagueTeamOption
 import com.example.data.MatchEvent
 import com.example.data.MatchStatus
 import com.example.data.TeamLineup
 import com.example.ui.components.AiPredictionSection
 import com.example.ui.components.FeaturedPlayersCarousel
 import com.example.ui.components.FormBadgesRow
+import com.example.ui.components.HeadToHeadSection
+import com.example.ui.components.InjuriesAndSuspensionsSection
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LiveGraphicalPitchScreen
 import com.example.ui.components.LivePulseBadge
@@ -96,6 +106,10 @@ fun MatchDetailScreen(
     onBack: () -> Unit,
     onRefreshNow: () -> Unit,
     onAnalyzeWithAi: () -> Unit,
+    favoriteTeamIds: Set<String> = emptySet(),
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
+    onSavePoissonPrediction: () -> Unit = {},
+    onOpenAccuracyHistory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val match = uiState.match
@@ -103,6 +117,7 @@ fun MatchDetailScreen(
     var selectedPitchEventIdx by remember(match?.id, match?.events?.size) { mutableIntStateOf(0) }
     var playerTeamFilter by rememberSaveable(match?.id) { mutableIntStateOf(0) }
     var expandedPlayerId by remember(match?.id) { mutableStateOf<String?>(null) }
+    var savedPoisson by remember(match?.id) { mutableStateOf(false) }
 
     val tabs = listOf("En Vivo", "Estadísticas", "Jugadores", "Predicción IA", "Alineaciones")
 
@@ -193,7 +208,11 @@ fun MatchDetailScreen(
         ) {
             // 1. Scoreboard Card
             item {
-                MatchScoreboardHeader(match = match)
+                MatchScoreboardHeader(
+                    match = match,
+                    favoriteTeamIds = favoriteTeamIds,
+                    onToggleFavoriteTeam = onToggleFavoriteTeam
+                )
             }
 
             // 2. Always accessible Small Live Graphical Pitch Screen at top of En Vivo tab (or toggleable)
@@ -262,10 +281,17 @@ fun MatchDetailScreen(
                         }
                     } else {
                         itemsIndexed(match.events, key = { idx, ev -> "${ev.id}_$idx" }) { idx, ev ->
+                            val evTeamLabel = if (ev.kind == EventKind.KICKOFF_OR_STATUS && ev.teamId.isBlank()) {
+                                "Partido"
+                            } else if (ev.isHome) {
+                                match.homeTeam.shortName
+                            } else {
+                                match.awayTeam.shortName
+                            }
                             EventTimelineRow(
                                 event = ev,
                                 isSelected = idx == selectedPitchEventIdx,
-                                teamName = if (ev.isHome) match.homeTeam.shortName else match.awayTeam.shortName,
+                                teamName = evTeamLabel,
                                 onClick = { selectedPitchEventIdx = idx }
                             )
                         }
@@ -273,9 +299,12 @@ fun MatchDetailScreen(
                 }
 
                 1 -> {
-                    // Estadísticas Completas + Goles en Partidos Anteriores
+                    // Estadísticas Completas + Cara a Cara + Goles en Partidos Anteriores
                     item {
                         MatchStatsSection(match = match)
+                    }
+                    item {
+                        HeadToHeadSection(match = match)
                     }
                     item {
                         RecentGoalsHistorySection(match = match)
@@ -286,8 +315,11 @@ fun MatchDetailScreen(
                 }
 
                 2 -> {
-                    // Jugadores Destacados + Estadísticas + Partidos Anteriores
+                    // Bajas y Lesionados + Jugadores Destacados + Estadísticas + Partidos Anteriores
                     val showCurrentMatch = match.status != MatchStatus.PRE
+                    item {
+                        InjuriesAndSuspensionsSection(match = match)
+                    }
                     if (match.featuredPlayers.isNotEmpty()) {
                         item {
                             Column {
@@ -390,9 +422,75 @@ fun MatchDetailScreen(
                 }
 
                 3 -> {
-                    // Predicción Poisson + Gemini AI
+                    // Predicción Poisson + Gemini AI + Historial de Aciertos
                     item {
                         PoissonPredictionCard(match = match)
+                    }
+                    item {
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = CarbonSurface,
+                            border = BorderStroke(1.dp, BorderSubtle)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onSavePoissonPrediction()
+                                        savedPoisson = true
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (savedPoisson) TurfEmerald else BorderSubtle
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = if (savedPoisson) TurfEmerald else MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("save_poisson_history_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (savedPoisson) Icons.Default.Check else Icons.Default.BookmarkAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (savedPoisson) "Guardado" else "Guardar Poisson",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenAccuracyHistory,
+                                    border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.55f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalCyan),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("detail_open_accuracy_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FactCheck,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Ver Aciertos",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                     item {
                         AiPredictionSection(
@@ -431,7 +529,14 @@ fun MatchDetailScreen(
 }
 
 @Composable
-private fun MatchScoreboardHeader(match: FootballMatch) {
+private fun MatchScoreboardHeader(
+    match: FootballMatch,
+    favoriteTeamIds: Set<String> = emptySet(),
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {}
+) {
+    val homeIsFav = match.homeTeam.id in favoriteTeamIds
+    val awayIsFav = match.awayTeam.id in favoriteTeamIds
+
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
@@ -509,6 +614,21 @@ private fun MatchScoreboardHeader(match: FootballMatch) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    FavoriteTeamPill(
+                        isFavorite = homeIsFav,
+                        onClick = {
+                            onToggleFavoriteTeam(
+                                LeagueTeamOption(
+                                    teamId = match.homeTeam.id,
+                                    name = match.homeTeam.name,
+                                    shortName = match.homeTeam.shortName,
+                                    logoUrl = match.homeTeam.logoUrl
+                                )
+                            )
+                        },
+                        testTag = "fav_toggle_home"
+                    )
                 }
 
                 // Center Score
@@ -562,8 +682,59 @@ private fun MatchScoreboardHeader(match: FootballMatch) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    FavoriteTeamPill(
+                        isFavorite = awayIsFav,
+                        onClick = {
+                            onToggleFavoriteTeam(
+                                LeagueTeamOption(
+                                    teamId = match.awayTeam.id,
+                                    name = match.awayTeam.name,
+                                    shortName = match.awayTeam.shortName,
+                                    logoUrl = match.awayTeam.logoUrl
+                                )
+                            )
+                        },
+                        testTag = "fav_toggle_away"
+                    )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FavoriteTeamPill(
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (isFavorite) AmberGold.copy(alpha = 0.16f) else CarbonElevated,
+        border = BorderStroke(
+            0.75.dp,
+            if (isFavorite) AmberGold.copy(alpha = 0.6f) else BorderSubtle
+        ),
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                contentDescription = if (isFavorite) "Siguiendo equipo" else "Seguir equipo",
+                tint = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = if (isFavorite) "Siguiendo" else "Seguir",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -636,7 +807,11 @@ private fun EventTimelineRow(
                         }
                     },
                     style = MaterialTheme.typography.labelLarge,
-                    color = if (event.isHome) TurfEmerald else TacticalCyan,
+                    color = when {
+                        teamName == "Partido" -> MaterialTheme.colorScheme.onSurfaceVariant
+                        event.isHome -> TurfEmerald
+                        else -> TacticalCyan
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

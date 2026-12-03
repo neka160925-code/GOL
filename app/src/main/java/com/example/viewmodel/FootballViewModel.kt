@@ -1,10 +1,13 @@
 package com.example.viewmodel
 
+import android.app.Application
 import android.util.Log
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.MatchAiRepository
+import com.example.data.AccuracySummaryStats
 import com.example.data.AiMatchAnalysis
+import com.example.data.AlertPreferences
 import com.example.data.DateFilterOption
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
@@ -16,13 +19,20 @@ import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
 import com.example.data.TeamPlayersOverview
 import com.example.data.TeamSummary
+import com.example.data.local.FavoritesPreferencesRepository
+import com.example.data.local.GolMetricsDatabase
+import com.example.data.local.PredictionHistoryRepository
+import com.example.data.local.PredictionRecordEntity
+import com.example.notifications.MatchAlertNotifier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -32,6 +42,7 @@ import java.util.Locale
 
 enum class MatchStatusFilter(val label: String) {
     ALL("Todos"),
+    FAVORITES("Favoritos"),
     LIVE("En Vivo"),
     FINISHED("Resultados"),
     KNOCKOUT("Eliminación"),
@@ -51,15 +62,23 @@ data class MatchesUiState(
     val selectedStatusFilter: MatchStatusFilter = MatchStatusFilter.ALL,
     val searchQuery: String = "",
     val matches: List<FootballMatch> = emptyList(),
+    val favoriteTeamIds: Set<String> = emptySet(),
+    val favoriteLeagueSlugs: Set<String> = emptySet(),
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
     val lastUpdatedText: String = ""
 ) {
+    private fun isFavoriteMatch(match: FootballMatch): Boolean =
+        match.homeTeam.id in favoriteTeamIds ||
+            match.awayTeam.id in favoriteTeamIds ||
+            match.leagueSlug in favoriteLeagueSlugs
+
     val filteredMatches: List<FootballMatch>
         get() = matches.filter { match ->
             val matchesStatus = when (selectedStatusFilter) {
                 MatchStatusFilter.ALL -> true
+                MatchStatusFilter.FAVORITES -> isFavoriteMatch(match)
                 MatchStatusFilter.LIVE -> match.status == MatchStatus.LIVE
                 MatchStatusFilter.KNOCKOUT -> match.isKnockoutStage
                 MatchStatusFilter.UPCOMING -> match.status == MatchStatus.PRE
@@ -72,12 +91,27 @@ data class MatchesUiState(
                 match.leagueName.contains(q, ignoreCase = true) ||
                 match.stageLabel.contains(q, ignoreCase = true)
             matchesStatus && matchesQuery
-        }
+        }.sortedWith(
+            compareBy<FootballMatch> {
+                when (it.status) {
+                    MatchStatus.LIVE -> 0
+                    MatchStatus.PRE -> 1
+                    MatchStatus.POST -> 2
+                }
+            }.thenByDescending { isFavoriteMatch(it) }
+        )
 
     val liveCount: Int get() = matches.count { it.status == MatchStatus.LIVE }
     val finishedCount: Int get() = matches.count { it.status == MatchStatus.POST }
     val knockoutCount: Int get() = matches.count { it.isKnockoutStage }
+    val favoriteCount: Int get() = matches.count { isFavoriteMatch(it) }
 }
+
+data class AccuracyHistoryUiState(
+    val records: List<PredictionRecordEntity> = emptyList(),
+    val stats: AccuracySummaryStats = AccuracySummaryStats(),
+    val isVerifying: Boolean = false
+)
 
 data class MatchDetailUiState(
     val match: FootballMatch? = null,
@@ -160,9 +194,17 @@ data class PlayersUiState(
 }
 
 class FootballViewModel(
-    private val repository: FootballRepository = FootballRepository(),
+    application: Application
+) : AndroidViewModel(application) {
+
+    private val repository: FootballRepository = FootballRepository()
     private val aiRepository: MatchAiRepository = MatchAiRepository()
-) : ViewModel() {
+    private val favoritesRepository = FavoritesPreferencesRepository(application)
+    private val historyRepository = PredictionHistoryRepository(
+        dao = GolMetricsDatabase.getInstance(application).predictionRecordDao(),
+        footballRepository = repository
+    )
+    private val alertNotifier = MatchAlertNotifier(application)
 
     companion object {
         private const val TAG = "FootballViewModel"
@@ -170,6 +212,16 @@ class FootballViewModel(
         private const val LIVE_LIST_POLL_MS = 25_000L
         private const val LIVE_CENTER_POLL_MS = 15_000L
     }
+
+    val alertPreferences: StateFlow<AlertPreferences> = favoritesRepository.preferencesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = AlertPreferences()
+        )
+
+    private val _accuracyState = MutableStateFlow(AccuracyHistoryUiState())
+    val accuracyState: StateFlow<AccuracyHistoryUiState> = _accuracyState.asStateFlow()
 
     private val _matchesState = MutableStateFlow(MatchesUiState())
     val matchesState: StateFlow<MatchesUiState> = _matchesState.asStateFlow()
@@ -197,6 +249,24 @@ class FootballViewModel(
     private var playersJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            favoritesRepository.preferencesFlow.collect { prefs ->
+                _matchesState.update {
+                    it.copy(
+                        favoriteTeamIds = prefs.favoriteTeamIds,
+                        favoriteLeagueSlugs = prefs.favoriteLeagueSlugs
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            historyRepository.recordsFlow.collect { records ->
+                val stats = historyRepository.computeStats(records)
+                _accuracyState.update {
+                    it.copy(records = records, stats = stats)
+                }
+            }
+        }
         loadMatches(showFullLoader = true)
         loadLiveMatches(showFullLoader = true)
         loadStandings("esp.1")
@@ -289,6 +359,7 @@ class FootballViewModel(
             }
             try {
                 val liveList = repository.fetchLiveMatchesAllLeagues()
+                alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
                 _liveMatchesState.update {
                     it.copy(
                         matches = liveList,
@@ -317,6 +388,7 @@ class FootballViewModel(
                 try {
                     _liveMatchesState.update { it.copy(isRefreshing = true) }
                     val liveList = repository.fetchLiveMatchesAllLeagues()
+                    alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
                     _liveMatchesState.update {
                         it.copy(
                             matches = liveList,
@@ -349,6 +421,8 @@ class FootballViewModel(
                 val league = _matchesState.value.selectedLeagueSlug
                 val dateOpt = _matchesState.value.selectedDateOption
                 val fetched = repository.fetchMatches(league, dateOpt)
+                alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
+                runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
                 _matchesState.update {
                     it.copy(
                         matches = fetched,
@@ -387,6 +461,8 @@ class FootballViewModel(
                     val dateOpt = _matchesState.value.selectedDateOption
                     val fetched = repository.fetchMatches(league, dateOpt)
                     if (fetched.isNotEmpty()) {
+                        alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
+                        runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
                         _matchesState.update {
                             it.copy(
                                 matches = fetched,
@@ -422,6 +498,8 @@ class FootballViewModel(
             try {
                 val updated = repository.fetchMatchDetail(current.leagueSlug, current.id)
                 if (updated != null) {
+                    alertNotifier.evaluateLiveAlerts(listOf(updated), alertPreferences.value)
+                    runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(updated)) }
                     _detailState.update {
                         it.copy(
                             match = updated,
@@ -451,6 +529,10 @@ class FootballViewModel(
         detailPollingJob = viewModelScope.launch {
             try {
                 val detail = repository.fetchMatchDetail(leagueSlug, matchId)
+                if (detail != null) {
+                    alertNotifier.evaluateLiveAlerts(listOf(detail), alertPreferences.value)
+                    runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(detail)) }
+                }
                 _detailState.update { state ->
                     state.copy(
                         match = detail ?: state.match,
@@ -479,6 +561,8 @@ class FootballViewModel(
                 try {
                     val refreshed = repository.fetchMatchDetail(leagueSlug, matchId)
                     if (refreshed != null) {
+                        alertNotifier.evaluateLiveAlerts(listOf(refreshed), alertPreferences.value)
+                        runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(refreshed)) }
                         _detailState.update {
                             it.copy(
                                 match = refreshed,
@@ -507,6 +591,11 @@ class FootballViewModel(
             try {
                 val result = aiRepository.analyzeMatch(match)
                 _detailState.update { it.copy(aiState = AiAnalysisUiState.Success(result)) }
+                // Log both Gemini AI and Poisson forecast head-to-head in Accuracy History
+                runCatching {
+                    historyRepository.savePoissonPrediction(match)
+                    historyRepository.saveAiPrediction(match, result)
+                }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Gemini AI analysis timed out", e)
                 _detailState.update {
@@ -524,6 +613,77 @@ class FootballViewModel(
                     it.copy(aiState = AiAnalysisUiState.Error(formatAiError(e)))
                 }
             }
+        }
+    }
+
+    fun saveCurrentPoissonPrediction() {
+        val match = _detailState.value.match ?: return
+        viewModelScope.launch {
+            runCatching { historyRepository.savePoissonPrediction(match) }
+        }
+    }
+
+    fun toggleFavoriteTeam(team: LeagueTeamOption) {
+        viewModelScope.launch {
+            favoritesRepository.toggleFavoriteTeam(team)
+        }
+    }
+
+    fun toggleFavoriteLeague(leagueSlug: String) {
+        viewModelScope.launch {
+            favoritesRepository.toggleFavoriteLeague(leagueSlug)
+        }
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            favoritesRepository.setNotificationsEnabled(enabled)
+        }
+    }
+
+    fun setNotifyKickoff(enabled: Boolean) {
+        viewModelScope.launch {
+            favoritesRepository.setNotifyKickoff(enabled)
+        }
+    }
+
+    fun setNotifyGoals(enabled: Boolean) {
+        viewModelScope.launch {
+            favoritesRepository.setNotifyGoals(enabled)
+        }
+    }
+
+    fun setNotifyRedCards(enabled: Boolean) {
+        viewModelScope.launch {
+            favoritesRepository.setNotifyRedCards(enabled)
+        }
+    }
+
+    fun sendTestNotification() {
+        alertNotifier.sendTestAlert()
+    }
+
+    fun verifyPendingPredictionsNow() {
+        viewModelScope.launch {
+            _accuracyState.update { it.copy(isVerifying = true) }
+            try {
+                historyRepository.evaluateAgainstLoadedMatches(_matchesState.value.matches)
+                historyRepository.evaluateAllPendingFromNetwork()
+            } finally {
+                _accuracyState.update { it.copy(isVerifying = false) }
+            }
+        }
+    }
+
+    fun deletePredictionRecord(id: String) {
+        viewModelScope.launch {
+            historyRepository.deleteRecord(id)
+        }
+    }
+
+    fun clearPredictionHistory() {
+        viewModelScope.launch {
+            historyRepository.clearAll()
         }
     }
 

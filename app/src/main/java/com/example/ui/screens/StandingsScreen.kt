@@ -20,6 +20,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.LeagueTeamOption
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
 import com.example.ui.components.TeamCrest
@@ -58,6 +62,8 @@ fun StandingsScreen(
     uiState: StandingsUiState,
     onSelectLeague: (String) -> Unit,
     onRefresh: () -> Unit,
+    favoriteTeamIds: Set<String> = emptySet(),
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -172,6 +178,7 @@ fun StandingsScreen(
                             Text("P", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(26.dp), textAlign = TextAlign.Center)
                             Text("DG", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(34.dp), textAlign = TextAlign.Center)
                             Text("PTS", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = TurfEmerald, modifier = Modifier.width(34.dp), textAlign = TextAlign.End)
+                            Spacer(Modifier.width(28.dp))
                         }
                         HorizontalDivider(color = BorderSubtle)
 
@@ -180,7 +187,23 @@ fun StandingsScreen(
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
                             items(uiState.rows, key = { "${it.groupName}_${it.rank}_${it.teamId}" }) { row ->
-                                StandingTableRow(row = row, totalCount = uiState.rows.size)
+                                val isFav = row.teamId in favoriteTeamIds
+                                StandingTableRow(
+                                    row = row,
+                                    totalCount = uiState.rows.size,
+                                    isFavorite = isFav,
+                                    onToggleFavorite = {
+                                        onToggleFavoriteTeam(
+                                            LeagueTeamOption(
+                                                teamId = row.teamId,
+                                                name = row.teamName,
+                                                shortName = row.shortName,
+                                                logoUrl = row.logoUrl,
+                                                rank = row.rank
+                                            )
+                                        )
+                                    }
+                                )
                                 HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
                             }
                         }
@@ -194,7 +217,9 @@ fun StandingsScreen(
 @Composable
 private fun StandingTableRow(
     row: StandingRow,
-    totalCount: Int
+    totalCount: Int,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit
 ) {
     val zoneColor = when {
         row.rank <= 4 -> TurfEmerald
@@ -206,7 +231,7 @@ private fun StandingTableRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
@@ -277,5 +302,18 @@ private fun StandingTableRow(
             modifier = Modifier.width(34.dp),
             textAlign = TextAlign.End
         )
+        IconButton(
+            onClick = onToggleFavorite,
+            modifier = Modifier
+                .size(28.dp)
+                .testTag("standing_fav_${row.teamId}")
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                contentDescription = if (isFavorite) "Quitar ${row.shortName} de favoritos" else "Seguir a ${row.shortName}",
+                tint = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }

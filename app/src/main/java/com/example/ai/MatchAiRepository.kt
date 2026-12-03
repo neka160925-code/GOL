@@ -212,6 +212,22 @@ class MatchAiRepository {
             sb.appendLine("Últimos ${af.matches.size} partidos Visitante (${af.formString}): GF ${af.totalGoalsScored} (${af.avgGoalsScored}/p), GC ${af.totalGoalsConceded} (${af.avgGoalsConceded}/p), +2.5 goles ${af.over25RatePct}%. Resultados: $scores")
         }
 
+        match.headToHead?.let { h2h ->
+            val recentH2h = h2h.matches.take(5).joinToString(", ") {
+                "${it.homeTeamName} ${it.homeScore}-${it.awayScore} ${it.awayTeamName}"
+            }
+            sb.appendLine("Historial Cara a Cara (H2H últimos ${h2h.matches.size}): ${match.homeTeam.shortName} ${h2h.homeWins}G - ${h2h.draws}E - ${h2h.awayWins}G ${match.awayTeam.shortName}, Prom. goles ${h2h.avgTotalGoals}/p, +2.5 ${h2h.over25RatePct}%. Duelos: $recentH2h")
+        }
+
+        if (match.homeInjuries.isNotEmpty()) {
+            val injList = match.homeInjuries.take(6).joinToString("; ") { "${it.playerName} (${it.status.label}: ${it.reason})" }
+            sb.appendLine("Bajas/Lesionados/Suspendidos ${match.homeTeam.shortName}: $injList")
+        }
+        if (match.awayInjuries.isNotEmpty()) {
+            val injList = match.awayInjuries.take(6).joinToString("; ") { "${it.playerName} (${it.status.label}: ${it.reason})" }
+            sb.appendLine("Bajas/Lesionados/Suspendidos ${match.awayTeam.shortName}: $injList")
+        }
+
         val p = match.prediction
         sb.appendLine("Modelo Poisson Base -> Prob 1X2: Local ${p.homeWinProb}% | Empate ${p.drawProb}% | Visitante ${p.awayWinProb}%")
         sb.appendLine("xG Esperado: ${p.expectedHomeGoals} vs ${p.expectedAwayGoals} | Más de 2.5 goles: ${p.over25Prob}% | Ambos Marcan: ${p.bttsProb}%")
@@ -231,7 +247,7 @@ class MatchAiRepository {
             }
         }
 
-        sb.appendLine("Incluye en tu respuesta un estimado aproximado realista de tiros de esquina totales (expectedCorners) y faltas totales (expectedFouls) para los 90 minutos.")
+        sb.appendLine("Incluye en tu respuesta un estimado aproximado realista de tiros de esquina totales (expectedCorners) y faltas totales (expectedFouls) para los 90 minutos, ajustando probabilidades si hay bajas/lesionados importantes o dominio claro en H2H.")
         return sb.toString()
     }
 

@@ -21,6 +21,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +74,7 @@ fun PredictorLabScreen(
     onSelectAwayTeam: (StandingRow) -> Unit,
     onSwapTeams: () -> Unit,
     onAnalyzeWithAi: () -> Unit,
+    onOpenAccuracyHistory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -132,6 +135,54 @@ fun PredictorLabScreen(
                         text = "Enfrenta cualquier par de clubes con datos reales de su liga.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Quick link to Accuracy History (Poisson vs AI)
+        item {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenAccuracyHistory)
+                    .testTag("predictor_accuracy_banner"),
+                shape = RoundedCornerShape(14.dp),
+                color = CarbonSurface,
+                border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.4f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.FactCheck,
+                            contentDescription = null,
+                            tint = TacticalCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Historial de Aciertos (Poisson vs. IA)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Revisa el % real de efectividad de tus pronósticos",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = TacticalCyan
                     )
                 }
             }

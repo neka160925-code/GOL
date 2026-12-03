@@ -50,6 +50,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.ui.screens.AccuracyHistoryScreen
+import com.example.ui.screens.FavoritesAlertsScreen
 import com.example.ui.screens.LiveMatchesScreen
 import com.example.ui.screens.MatchDetailScreen
 import com.example.ui.screens.MatchesScreen
@@ -63,6 +65,7 @@ import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.viewmodel.FootballViewModel
+import com.google.firebase.FirebaseApp
 
 private const val ROUTE_MATCHES = "matches"
 private const val ROUTE_LIVE = "live"
@@ -70,6 +73,8 @@ private const val ROUTE_PREDICTOR = "predictor"
 private const val ROUTE_PLAYERS = "players"
 private const val ROUTE_STANDINGS = "standings"
 private const val ROUTE_MATCH_DETAIL = "match_detail"
+private const val ROUTE_FAVORITES_ALERTS = "favorites_alerts"
+private const val ROUTE_ACCURACY = "accuracy"
 
 private data class NavDestinationItem(
     val route: String,
@@ -121,7 +126,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Configure Firebase App Check before Compose UI or any Firebase/ViewModel operations
+        // Ensure FirebaseApp is initialized before App Check, Compose UI, or ViewModels
+        if (FirebaseApp.getApps(this).isEmpty()) {
+            FirebaseApp.initializeApp(this)
+        }
         configureAppCheck(this, intent)
 
         enableEdgeToEdge()
@@ -140,7 +148,9 @@ fun GolMetricsApp(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_MATCHES
-    val showTopLevelNav = currentRoute != ROUTE_MATCH_DETAIL
+    val showTopLevelNav = currentRoute != ROUTE_MATCH_DETAIL &&
+        currentRoute != ROUTE_FAVORITES_ALERTS &&
+        currentRoute != ROUTE_ACCURACY
 
     val matchesState by viewModel.matchesState.collectAsStateWithLifecycle()
     val liveMatchesState by viewModel.liveMatchesState.collectAsStateWithLifecycle()
@@ -148,6 +158,8 @@ fun GolMetricsApp(
     val standingsState by viewModel.standingsState.collectAsStateWithLifecycle()
     val predictorState by viewModel.predictorState.collectAsStateWithLifecycle()
     val playersState by viewModel.playersState.collectAsStateWithLifecycle()
+    val alertPreferences by viewModel.alertPreferences.collectAsStateWithLifecycle()
+    val accuracyState by viewModel.accuracyState.collectAsStateWithLifecycle()
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
@@ -277,6 +289,12 @@ fun GolMetricsApp(
                                 onMatchClick = { match ->
                                     viewModel.openMatchDetail(match)
                                     navController.navigate(ROUTE_MATCH_DETAIL)
+                                },
+                                onOpenFavoritesAlerts = {
+                                    navController.navigate(ROUTE_FAVORITES_ALERTS)
+                                },
+                                onOpenAccuracyHistory = {
+                                    navController.navigate(ROUTE_ACCURACY)
                                 }
                             )
                         }
@@ -299,7 +317,10 @@ fun GolMetricsApp(
                                 onSelectHomeTeam = viewModel::selectPredictorHomeTeam,
                                 onSelectAwayTeam = viewModel::selectPredictorAwayTeam,
                                 onSwapTeams = viewModel::swapPredictorTeams,
-                                onAnalyzeWithAi = viewModel::analyzeSimulatedMatchWithAi
+                                onAnalyzeWithAi = viewModel::analyzeSimulatedMatchWithAi,
+                                onOpenAccuracyHistory = {
+                                    navController.navigate(ROUTE_ACCURACY)
+                                }
                             )
                         }
 
@@ -318,7 +339,9 @@ fun GolMetricsApp(
                             StandingsScreen(
                                 uiState = standingsState,
                                 onSelectLeague = { slug -> viewModel.loadStandings(slug) },
-                                onRefresh = { viewModel.loadStandings(standingsState.selectedLeagueSlug, forceRefresh = true) }
+                                onRefresh = { viewModel.loadStandings(standingsState.selectedLeagueSlug, forceRefresh = true) },
+                                favoriteTeamIds = alertPreferences.favoriteTeamIds,
+                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam
                             )
                         }
 
@@ -335,7 +358,37 @@ fun GolMetricsApp(
                                     navController.popBackStack()
                                 },
                                 onRefreshNow = viewModel::refreshMatchDetailNow,
-                                onAnalyzeWithAi = viewModel::analyzeCurrentMatchWithAi
+                                onAnalyzeWithAi = viewModel::analyzeCurrentMatchWithAi,
+                                favoriteTeamIds = alertPreferences.favoriteTeamIds,
+                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
+                                onSavePoissonPrediction = viewModel::saveCurrentPoissonPrediction,
+                                onOpenAccuracyHistory = {
+                                    navController.navigate(ROUTE_ACCURACY)
+                                }
+                            )
+                        }
+
+                        composable(ROUTE_FAVORITES_ALERTS) {
+                            FavoritesAlertsScreen(
+                                prefs = alertPreferences,
+                                onBack = { navController.popBackStack() },
+                                onToggleTeam = viewModel::toggleFavoriteTeam,
+                                onToggleLeague = viewModel::toggleFavoriteLeague,
+                                onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
+                                onSetNotifyKickoff = viewModel::setNotifyKickoff,
+                                onSetNotifyGoals = viewModel::setNotifyGoals,
+                                onSetNotifyRedCards = viewModel::setNotifyRedCards,
+                                onSendTestAlert = viewModel::sendTestNotification
+                            )
+                        }
+
+                        composable(ROUTE_ACCURACY) {
+                            AccuracyHistoryScreen(
+                                uiState = accuracyState,
+                                onBack = { navController.popBackStack() },
+                                onVerifyNow = viewModel::verifyPendingPredictionsNow,
+                                onDeleteRecord = viewModel::deletePredictionRecord,
+                                onClearAll = viewModel::clearPredictionHistory
                             )
                         }
                     }

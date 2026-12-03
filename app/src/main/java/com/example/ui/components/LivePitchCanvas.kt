@@ -505,12 +505,21 @@ fun LiveGraphicalPitchScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         if (activeEvent != null) {
-                            val sideTag = if (activeEvent.isHome) match.homeTeam.shortName else match.awayTeam.shortName
+                            val isNeutralStatus = activeEvent.kind == EventKind.KICKOFF_OR_STATUS && activeEvent.teamId.isBlank()
+                            val sideTag = when {
+                                isNeutralStatus -> "Partido"
+                                activeEvent.isHome -> match.homeTeam.shortName
+                                else -> match.awayTeam.shortName
+                            }
                             val minLabel = activeEvent.minuteDisplay.ifBlank { "${activeEvent.minuteValue}'" }
                             Text(
                                 text = "$minLabel • $sideTag",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (activeEvent.isHome) TurfEmerald else TacticalCyan,
+                                color = when {
+                                    isNeutralStatus -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    activeEvent.isHome -> TurfEmerald
+                                    else -> TacticalCyan
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
