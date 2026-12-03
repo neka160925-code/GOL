@@ -114,9 +114,9 @@ object PoissonPredictionEngine {
         }
 
         val totalProb = (homeWin + draw + awayWin).coerceAtLeast(0.0001)
-        val hwPct = ((homeWin / totalProb) * 100.0).roundToInt()
-        val drPct = ((draw / totalProb) * 100.0).roundToInt()
-        val awPct = (100 - hwPct - drPct).coerceAtLeast(0)
+        val hwPct = ((homeWin / totalProb) * 100.0).roundToInt().coerceIn(0, 100)
+        val drPct = ((draw / totalProb) * 100.0).roundToInt().coerceIn(0, 100 - hwPct)
+        val awPct = (100 - hwPct - drPct).coerceIn(0, 100)
 
         val over25Pct = (over25 * 100.0).roundToInt().coerceIn(5, 96)
         val bttsPct = (btts * 100.0).roundToInt().coerceIn(5, 95)

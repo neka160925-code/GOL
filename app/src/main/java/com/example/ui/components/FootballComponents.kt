@@ -160,7 +160,7 @@ fun ProbabilityTriBar(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "${if (compact) "1" else homeShortName} ${prediction.homeWinProb}%",
+                text = "$homeShortName ${prediction.homeWinProb}%",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = TurfEmerald,
                 maxLines = 1,
@@ -172,7 +172,7 @@ fun ProbabilityTriBar(
                 color = AmberGold
             )
             Text(
-                text = "${if (compact) "2" else awayShortName} ${prediction.awayWinProb}%",
+                text = "$awayShortName ${prediction.awayWinProb}%",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = TacticalCyan,
                 maxLines = 1,

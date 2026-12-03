@@ -202,6 +202,8 @@ data class AiMatchAnalysis(
     val recommendedPick: String,
     val confidenceLevel: String,
     val projectedScore: String,
+    val expectedCorners: String = "",
+    val expectedFouls: String = "",
     val tacticalSummary: String,
     val keyFactors: List<String>,
     val marketSuggestions: List<String>,

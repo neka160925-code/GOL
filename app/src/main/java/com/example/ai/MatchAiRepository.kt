@@ -55,6 +55,8 @@ class MatchAiRepository {
                 description = "Nivel de confianza estadística del análisis"
             ),
             "projectedScore" to Schema.string(description = "Marcador exacto proyectado, ej. 2 - 1"),
+            "expectedCorners" to Schema.string(description = "Estimación aproximada de tiros de esquina totales en el partido, ej. 9 - 11 córners (~6 local, ~4 visita)"),
+            "expectedFouls" to Schema.string(description = "Estimación aproximada de faltas cometidas totales en el partido, ej. 22 - 26 faltas (~11 local, ~13 visita)"),
             "tacticalSummary" to Schema.string(description = "Análisis táctico y estadístico detallado en 2-3 oraciones en español"),
             "keyFactors" to Schema.array(
                 items = Schema.string(),
@@ -75,7 +77,8 @@ class MatchAiRepository {
                 "Respondes siempre en español claro, preciso y objetivo. " +
                 "Basas todas tus predicciones estrictamente en los datos estadísticos reales provistos " +
                 "(posición en tabla, goles a favor/en contra, forma reciente, xG Poisson y estadísticas en vivo). " +
-                "Nunca inventes estadísticas que no estén en el contexto."
+                "Estima también un rango aproximado realista de tiros de esquina totales (expectedCorners) y faltas totales (expectedFouls) acorde al estilo, intensidad del duelo y métricas en vivo si las hay. " +
+                "Nunca inventes estadísticas históricas que no estén en el contexto."
         )
     }
 
@@ -164,6 +167,8 @@ class MatchAiRepository {
             recommendedPick = cleanStr("recommendedPick", match.prediction.recommendedMarket),
             confidenceLevel = cleanStr("confidenceLevel", match.prediction.confidenceLabel),
             projectedScore = cleanStr("projectedScore", match.prediction.topScoreline),
+            expectedCorners = cleanStr("expectedCorners"),
+            expectedFouls = cleanStr("expectedFouls"),
             tacticalSummary = tacticalSummary.ifBlank { headline },
             keyFactors = keyFactors,
             marketSuggestions = markets,
@@ -226,6 +231,7 @@ class MatchAiRepository {
             }
         }
 
+        sb.appendLine("Incluye en tu respuesta un estimado aproximado realista de tiros de esquina totales (expectedCorners) y faltas totales (expectedFouls) para los 90 minutos.")
         return sb.toString()
     }
 
