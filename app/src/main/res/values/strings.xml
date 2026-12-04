@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">GolMetrics</string>
+    <string name="app_name">TactiQ AI</string>
     <string name="nav_matches">Partidos</string>
     <string name="nav_predictor">Predictor</string>
     <string name="nav_players">Jugadores</string>

@@ -83,6 +83,7 @@ import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -273,7 +274,11 @@ fun ParlayBuilderScreen(
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
-                    border = BorderStroke(1.dp, if (legs.isEmpty()) BorderSubtle else evColor.copy(alpha = 0.55f))
+                    border = if (legs.isEmpty()) {
+                        BorderStroke(1.dp, cyberPitchBorderBrush(0.55f))
+                    } else {
+                        BorderStroke(1.dp, evColor.copy(alpha = 0.65f))
+                    }
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(
@@ -452,7 +457,7 @@ fun ParlayBuilderScreen(
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
-                    border = BorderStroke(1.dp, BorderSubtle)
+                    border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.48f))
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
@@ -604,7 +609,7 @@ private fun ParlayLegCard(
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.45f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(

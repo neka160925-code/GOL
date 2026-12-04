@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -27,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -34,14 +40,16 @@ import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sports
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -52,6 +60,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -63,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,12 +81,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.data.BettingMarketOption
 import com.example.data.EventKind
 import com.example.data.FeaturedPlayerSummary
@@ -84,8 +99,10 @@ import com.example.data.LeagueTeamOption
 import com.example.data.LineupPlayer
 import com.example.data.MatchEvent
 import com.example.data.MatchStatus
+import com.example.data.SportMode
 import com.example.data.TeamLineup
 import com.example.data.TeamSummary
+import com.example.notifications.ReminderActionResult
 import com.example.ui.components.AiPredictionSection
 import com.example.ui.components.ExpandedMarketsCard
 import com.example.ui.components.FeaturedPlayersCarousel
@@ -97,11 +114,18 @@ import com.example.ui.components.ValueBetCalculatorCard
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LiveGraphicalPitchScreen
 import com.example.ui.components.LivePulseBadge
+import com.example.ui.components.MatchAiQuickAssistantCard
+import com.example.ui.components.MatchDetailShimmerSkeleton
 import com.example.ui.components.MetricPill
+import com.example.ui.components.PlayerComparisonModalSheet
 import com.example.ui.components.PlayerDetailStatCard
 import com.example.ui.components.ProbabilityTriBar
+import com.example.ui.components.ShimmerBlock
 import com.example.ui.components.StatComparisonRow
+import com.example.ui.components.TacticalLineupPitchSection
 import com.example.ui.components.TeamCrest
+import com.example.ui.components.WhatIfSimulatorModalSheet
+import com.example.ui.share.ForecastShareCardRenderer
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -112,7 +136,11 @@ import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
+import com.example.viewmodel.AiAnalysisUiState
 import com.example.viewmodel.MatchDetailUiState
+import com.example.viewmodel.PlayerAiUiState
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -121,26 +149,107 @@ fun MatchDetailScreen(
     onBack: () -> Unit,
     onRefreshNow: () -> Unit,
     onAnalyzeWithAi: () -> Unit,
+    onAnalyzePlayerWithAi: (FeaturedPlayerSummary) -> Unit = {},
+    onSendChatQuestion: (String) -> Unit = {},
+    onClearChat: () -> Unit = {},
+    onRunWhatIfSimulation: (String) -> Unit = {},
+    onClearWhatIfSimulation: () -> Unit = {},
     favoriteTeamIds: Set<String> = emptySet(),
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
+    scheduledAlertMatchIds: Set<String> = emptySet(),
+    onToggleMatchPreAlert: (FootballMatch) -> ReminderActionResult = { ReminderActionResult(false, "") },
     onSavePoissonPrediction: () -> Unit = {},
     onOpenAccuracyHistory: () -> Unit = {},
     onAddToParlay: (FootballMatch, BettingMarketOption, Double) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val match = uiState.match
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedPitchEventIdx by remember(match?.id, match?.events?.size) { mutableIntStateOf(0) }
     var playerTeamFilter by rememberSaveable(match?.id) { mutableIntStateOf(0) }
     var expandedPlayerId by remember(match?.id) { mutableStateOf<String?>(null) }
     var savedPoisson by remember(match?.id) { mutableStateOf(false) }
+    var showWhatIfSheet by remember(match?.id) { mutableStateOf(false) }
+    var showComparePlayersSheet by remember(match?.id) { mutableStateOf(false) }
+    var isSharingCard by remember { mutableStateOf(false) }
+    var pendingBellMatch by remember { mutableStateOf<FootballMatch?>(null) }
+
+    fun executeBellToggle(target: FootballMatch) {
+        val result = onToggleMatchPreAlert(target)
+        if (result.message.isNotBlank()) {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(result.message)
+            }
+        }
+    }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val target = pendingBellMatch
+        pendingBellMatch = null
+        if (granted && target != null) {
+            executeBellToggle(target)
+        } else if (!granted) {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("Activa el permiso de notificaciones para programar la alerta local.")
+            }
+        }
+    }
+
+    fun handleBellClick(target: FootballMatch) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (target.status != MatchStatus.PRE) {
+            executeBellToggle(target)
+            return
+        }
+        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else true
+
+        if (hasPerm) {
+            executeBellToggle(target)
+        } else {
+            pendingBellMatch = target
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun triggerShareForecast(target: FootballMatch) {
+        if (isSharingCard) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            isSharingCard = true
+            val aiData = (uiState.aiState as? AiAnalysisUiState.Success)?.analysis
+            val ok = ForecastShareCardRenderer.shareForecastCard(context, target, aiData)
+            isSharingCard = false
+            if (!ok) {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("No se encontró una app compatible para compartir la imagen.")
+            }
+        }
+    }
 
     val tabs = listOf("En Vivo", "Estadísticas", "Jugadores", "Predicción y +EV", "Alineaciones")
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .navigationBarsPadding()
+    ) {
+    Column(
+        modifier = Modifier.fillMaxSize()
     ) {
         TopAppBar(
             title = {
@@ -153,7 +262,7 @@ fun MatchDetailScreen(
                     )
                     if (match?.status == MatchStatus.LIVE) {
                         Text(
-                            text = "Actualización en vivo cada 10s • ${uiState.lastUpdatedText}",
+                            text = "Actualización en vivo cada 15s • ${uiState.lastUpdatedText}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurfEmerald
                         )
@@ -180,8 +289,26 @@ fun MatchDetailScreen(
                 }
             },
             actions = {
+                if (match != null) {
+                    val isScheduled = match.id in scheduledAlertMatchIds
+                    IconButton(
+                        onClick = { handleBellClick(match) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("detail_bell_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isScheduled) Icons.Filled.NotificationsActive else Icons.Outlined.NotificationsNone,
+                            contentDescription = if (isScheduled) "Cancelar alerta 15 min antes" else "Programar alerta 15 min antes",
+                            tint = if (isScheduled) AmberGold else TacticalCyan
+                        )
+                    }
+                }
                 IconButton(
-                    onClick = onRefreshNow,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefreshNow()
+                    },
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("detail_refresh_button")
@@ -210,10 +337,8 @@ fun MatchDetailScreen(
         }
 
         if (match == null) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = TurfEmerald)
-            }
-            return
+            MatchDetailShimmerSkeleton()
+            return@Column
         }
 
         // Scrollable detail body
@@ -227,7 +352,11 @@ fun MatchDetailScreen(
                 MatchScoreboardHeader(
                     match = match,
                     favoriteTeamIds = favoriteTeamIds,
-                    onToggleFavoriteTeam = onToggleFavoriteTeam
+                    onToggleFavoriteTeam = onToggleFavoriteTeam,
+                    isReminderScheduled = match.id in scheduledAlertMatchIds,
+                    isSharingCard = isSharingCard,
+                    onBellClick = { handleBellClick(match) },
+                    onShareClick = { triggerShareForecast(match) }
                 )
             }
 
@@ -237,7 +366,9 @@ fun MatchDetailScreen(
                     LiveGraphicalPitchScreen(
                         match = match,
                         selectedEventIndex = selectedPitchEventIdx.coerceIn(0, (match.events.size - 1).coerceAtLeast(0)),
-                        onSelectEventIndex = { selectedPitchEventIdx = it }
+                        onSelectEventIndex = { selectedPitchEventIdx = it },
+                        isLiveRefreshing = uiState.isLiveRefreshing,
+                        lastUpdatedText = uiState.lastUpdatedText
                     )
                 }
             }
@@ -256,7 +387,10 @@ fun MatchDetailScreen(
                     tabs.forEachIndexed { index, title ->
                         Tab(
                             selected = selectedTab == index,
-                            onClick = { selectedTab = index },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedTab = index
+                            },
                             text = {
                                 Text(
                                     text = title,
@@ -267,6 +401,21 @@ fun MatchDetailScreen(
                         )
                     }
                 }
+            }
+
+            // 3b. Quick Match AI Chat & "¿Qué pasaría si...?" Scenario Simulator
+            item {
+                MatchAiQuickAssistantCard(
+                    match = match,
+                    chatMessages = uiState.chatMessages,
+                    isChatLoading = uiState.isChatLoading,
+                    chatError = uiState.chatError,
+                    whatIfState = uiState.whatIfState,
+                    onSendQuestion = onSendChatQuestion,
+                    onClearChat = onClearChat,
+                    onOpenWhatIfSimulator = { showWhatIfSheet = true },
+                    onClearWhatIf = onClearWhatIfSimulation
+                )
             }
 
             // 4. Tab Content
@@ -375,31 +524,70 @@ fun MatchDetailScreen(
                     }
 
                     item {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val filterOptions = listOf(
-                                0 to "Todos",
-                                1 to match.homeTeam.shortName,
-                                2 to match.awayTeam.shortName
-                            )
-                            items(filterOptions) { (idx, label) ->
-                                val selected = playerTeamFilter == idx
-                                val accent = when (idx) {
-                                    1 -> TurfEmerald
-                                    2 -> TacticalCyan
-                                    else -> AmberGold
-                                }
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { playerTeamFilter = idx },
-                                    label = { Text(label, style = MaterialTheme.typography.labelLarge) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = if (idx == 1) TurfEmeraldContainer else accent.copy(alpha = 0.2f),
-                                        selectedLabelColor = accent,
+                        val allMatchPlayers = remember(match.homePlayers, match.awayPlayers, match.featuredPlayers) {
+                            (match.homePlayers + match.awayPlayers).ifEmpty { match.featuredPlayers }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (allMatchPlayers.size >= 2 && match.sport != SportMode.AMERICAN_FOOTBALL) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showComparePlayersSheet = true
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, cyberPitchBorderBrush(0.8f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = CarbonSurface,
-                                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        contentColor = TacticalCyan
                                     ),
-                                    modifier = Modifier.testTag("match_players_filter_$idx")
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("match_compare_players_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CompareArrows,
+                                        contentDescription = "Comparar jugadores",
+                                        tint = TurfEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Comparar Jugadores (1 vs 1 Radar)",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = TurfEmerald
+                                    )
+                                }
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val filterOptions = listOf(
+                                    0 to "Todos",
+                                    1 to match.homeTeam.shortName,
+                                    2 to match.awayTeam.shortName
                                 )
+                                items(filterOptions) { (idx, label) ->
+                                    val selected = playerTeamFilter == idx
+                                    val accent = when (idx) {
+                                        1 -> TurfEmerald
+                                        2 -> TacticalCyan
+                                        else -> AmberGold
+                                    }
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            playerTeamFilter = idx
+                                        },
+                                        label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = if (idx == 1) TurfEmeraldContainer else accent.copy(alpha = 0.2f),
+                                            selectedLabelColor = accent,
+                                            containerColor = CarbonSurface,
+                                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        ),
+                                        modifier = Modifier.testTag("match_players_filter_$idx")
+                                    )
+                                }
                             }
                         }
                     }
@@ -427,6 +615,7 @@ fun MatchDetailScreen(
                         }
                     } else {
                         items(displayedPlayers, key = { "mp_${it.teamId}_${it.id}" }) { player ->
+                            val playerAiKey = "${player.teamId}_${player.id}"
                             PlayerDetailStatCard(
                                 player = player,
                                 accentColor = if (player.isHome) TurfEmerald else TacticalCyan,
@@ -434,7 +623,9 @@ fun MatchDetailScreen(
                                 isExpanded = expandedPlayerId == player.id,
                                 onToggleExpand = {
                                     expandedPlayerId = if (expandedPlayerId == player.id) null else player.id
-                                }
+                                },
+                                playerAiState = uiState.playerAiStates[playerAiKey] ?: PlayerAiUiState.Idle,
+                                onAnalyzeWithAi = { onAnalyzePlayerWithAi(player) }
                             )
                         }
                     }
@@ -460,7 +651,7 @@ fun MatchDetailScreen(
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = CarbonSurface,
-                            border = BorderStroke(1.dp, BorderSubtle)
+                            border = BorderStroke(1.dp, cyberPitchBorderBrush(0.45f))
                         ) {
                             Row(
                                 modifier = Modifier
@@ -471,6 +662,7 @@ fun MatchDetailScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onSavePoissonPrediction()
                                         savedPoisson = true
                                     },
@@ -499,7 +691,10 @@ fun MatchDetailScreen(
                                     )
                                 }
                                 OutlinedButton(
-                                    onClick = onOpenAccuracyHistory,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenAccuracyHistory()
+                                    },
                                     border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.55f)),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalCyan),
                                     modifier = Modifier
@@ -525,7 +720,11 @@ fun MatchDetailScreen(
                     item {
                         AiPredictionSection(
                             aiState = uiState.aiState,
-                            onAnalyzeClick = onAnalyzeWithAi
+                            onAnalyzeClick = onAnalyzeWithAi,
+                            isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL,
+                            homeTeamShortName = match.homeTeam.shortName,
+                            awayTeamShortName = match.awayTeam.shortName,
+                            onShareForecast = { triggerShareForecast(match) }
                         )
                     }
                 }
@@ -542,7 +741,8 @@ fun MatchDetailScreen(
                                 awayLineup = match.awayLineup,
                                 homeTeam = match.homeTeam,
                                 awayTeam = match.awayTeam,
-                                events = match.events
+                                events = match.events,
+                                sport = match.sport
                             )
                         }
                     } else {
@@ -558,6 +758,34 @@ fun MatchDetailScreen(
 
             item { Spacer(Modifier.height(16.dp)) }
         }
+
+        if (showWhatIfSheet) {
+            WhatIfSimulatorModalSheet(
+                match = match,
+                whatIfState = uiState.whatIfState,
+                activeScenario = uiState.activeWhatIfScenario,
+                onRunSimulation = onRunWhatIfSimulation,
+                onClearSimulation = onClearWhatIfSimulation,
+                onDismiss = { showWhatIfSheet = false }
+            )
+        }
+
+        if (showComparePlayersSheet) {
+            val pool = (match.homePlayers + match.awayPlayers).ifEmpty { match.featuredPlayers }
+            PlayerComparisonModalSheet(
+                players = pool,
+                initialPlayerA = match.homePlayers.firstOrNull() ?: pool.firstOrNull(),
+                initialPlayerB = match.awayPlayers.firstOrNull() ?: pool.drop(1).firstOrNull(),
+                onDismiss = { showComparePlayersSheet = false }
+            )
+        }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    )
     }
 }
 
@@ -565,18 +793,24 @@ fun MatchDetailScreen(
 private fun MatchScoreboardHeader(
     match: FootballMatch,
     favoriteTeamIds: Set<String> = emptySet(),
-    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {}
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
+    isReminderScheduled: Boolean = false,
+    isSharingCard: Boolean = false,
+    onBellClick: () -> Unit = {},
+    onShareClick: () -> Unit = {}
 ) {
     val homeIsFav = match.homeTeam.id in favoriteTeamIds
     val awayIsFav = match.awayTeam.id in favoriteTeamIds
 
+    val headerBorder = if (match.status == MatchStatus.LIVE) {
+        BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.70f))
+    } else {
+        BorderStroke(1.dp, cyberPitchBorderBrush(0.58f))
+    }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(
-            1.dp,
-            if (match.status == MatchStatus.LIVE) LiveCrimson.copy(alpha = 0.55f) else BorderSubtle
-        )
+        border = headerBorder
     ) {
         Column(
             modifier = Modifier
@@ -732,6 +966,79 @@ private fun MatchScoreboardHeader(
                     )
                 }
             }
+
+            Spacer(Modifier.height(14.dp))
+            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onBellClick,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isReminderScheduled) AmberGold.copy(alpha = 0.75f) else TacticalCyan.copy(alpha = 0.55f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (isReminderScheduled) AmberGold else TacticalCyan
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("scoreboard_bell_button")
+                ) {
+                    Icon(
+                        imageVector = if (isReminderScheduled) Icons.Filled.NotificationsActive else Icons.Outlined.NotificationsNone,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isReminderScheduled) "Alerta 15m ✓" else "Alerta 15 min",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onShareClick,
+                    enabled = !isSharingCard,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.70f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = TurfEmerald
+                    ),
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .height(48.dp)
+                        .testTag("share_forecast_button")
+                ) {
+                    if (isSharingCard) {
+                        ShimmerBlock(
+                            modifier = Modifier.size(16.dp),
+                            shape = CircleShape,
+                            accentColor = TurfEmerald
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Compartir Pronóstico",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
@@ -742,8 +1049,12 @@ private fun FavoriteTeamPill(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val haptic = LocalHapticFeedback.current
     Surface(
-        onClick = onClick,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        },
         shape = RoundedCornerShape(999.dp),
         color = if (isFavorite) AmberGold.copy(alpha = 0.16f) else CarbonElevated,
         border = BorderStroke(
@@ -863,7 +1174,7 @@ private fun MatchStatsSection(match: FootballMatch) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.50f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -966,7 +1277,7 @@ fun RecentGoalsHistorySection(match: FootballMatch) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle),
+        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.48f)),
         modifier = Modifier.testTag("recent_goals_history_section")
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -1015,7 +1326,7 @@ private fun TeamRecentGoalsCard(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = CarbonElevated,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -1132,7 +1443,7 @@ fun SeasonComparisonSection(match: FootballMatch) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.48f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
@@ -1177,7 +1488,7 @@ private fun SeasonTeamColumn(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
         color = CarbonElevated,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
@@ -1227,7 +1538,7 @@ fun PoissonPredictionCard(match: FootballMatch) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -1336,7 +1647,7 @@ private fun MatchInfoCard(match: FootballMatch) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.48f))
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -1385,9 +1696,19 @@ private fun LineupsSection(
     awayLineup: TeamLineup?,
     homeTeam: TeamSummary,
     awayTeam: TeamSummary,
-    events: List<MatchEvent>
+    events: List<MatchEvent>,
+    sport: SportMode = SportMode.SOCCER
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (sport == SportMode.SOCCER) {
+            TacticalLineupPitchSection(
+                homeLineup = homeLineup,
+                awayLineup = awayLineup,
+                homeTeam = homeTeam,
+                awayTeam = awayTeam,
+                events = events
+            )
+        }
         homeLineup?.let {
             TeamLineupCard(
                 lineup = it,
@@ -1497,7 +1818,7 @@ private fun TeamLineupCard(
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.52f))
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // Cabecera con gradiente sutil y escudo del equipo
@@ -1936,7 +2257,7 @@ private fun EmptySectionCard(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.45f))
     ) {
         Column(
             modifier = Modifier.padding(20.dp),

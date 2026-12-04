@@ -12,11 +12,14 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.example.data.AccuracySummaryStats
 import com.example.data.AiMatchAnalysis
+import com.example.data.AmericanFootballRepository
 import com.example.data.FootballMatch
 import com.example.data.FootballRepository
 import com.example.data.LeagueAccuracyStat
 import com.example.data.MatchStatus
 import com.example.data.PredictionSource
+import com.example.data.SportMode
+import com.example.data.SupportedLeagues
 import kotlinx.coroutines.flow.Flow
 import kotlin.math.roundToInt
 
@@ -89,7 +92,8 @@ abstract class GolMetricsDatabase : RoomDatabase() {
 
 class PredictionHistoryRepository(
     private val dao: PredictionRecordDao,
-    private val footballRepository: FootballRepository
+    private val footballRepository: FootballRepository,
+    private val americanFootballRepository: AmericanFootballRepository
 ) {
     val recordsFlow: Flow<List<PredictionRecordEntity>> = dao.observeAll()
 
@@ -129,12 +133,20 @@ class PredictionHistoryRepository(
     suspend fun saveAiPrediction(match: FootballMatch, analysis: AiMatchAnalysis) {
         if (match.id.startsWith("sim_")) return
         val outcome = inferAiOutcome(analysis, match)
-        val overProb = if (analysis.marketSuggestions.any { it.contains("+2.5", true) || it.contains("Más de 2.5", true) || it.contains("Over 2.5", true) }) {
+        val hasCalibrated1X2 = analysis.calibratedHomeWinProb + analysis.calibratedDrawProb + analysis.calibratedAwayWinProb > 0
+        val homeProb = if (hasCalibrated1X2) analysis.calibratedHomeWinProb else match.prediction.homeWinProb
+        val drawProb = if (hasCalibrated1X2) analysis.calibratedDrawProb else match.prediction.drawProb
+        val awayProb = if (hasCalibrated1X2) analysis.calibratedAwayWinProb else match.prediction.awayWinProb
+        val overProb = if (analysis.calibratedOver25Prob > 0) {
+            analysis.calibratedOver25Prob
+        } else if (analysis.marketSuggestions.any { it.contains("+2.5", true) || it.contains("Más de 2.5", true) || it.contains("Over 2.5", true) }) {
             maxOf(match.prediction.over25Prob, 62)
         } else {
             match.prediction.over25Prob
         }
-        val bttsProb = if (analysis.marketSuggestions.any { it.contains("Ambos marcan: Sí", true) || it.contains("BTTS", true) }) {
+        val bttsProb = if (analysis.calibratedBttsProb > 0) {
+            analysis.calibratedBttsProb
+        } else if (analysis.marketSuggestions.any { it.contains("Ambos marcan: Sí", true) || it.contains("BTTS", true) }) {
             maxOf(match.prediction.bttsProb, 62)
         } else {
             match.prediction.bttsProb
@@ -151,9 +163,9 @@ class PredictionHistoryRepository(
             predictedOutcome = outcome,
             predictedScore = analysis.projectedScore.ifBlank { match.prediction.topScoreline },
             recommendedMarket = analysis.recommendedPick,
-            homeWinProb = match.prediction.homeWinProb,
-            drawProb = match.prediction.drawProb,
-            awayWinProb = match.prediction.awayWinProb,
+            homeWinProb = homeProb,
+            drawProb = drawProb,
+            awayWinProb = awayProb,
             over25Prob = overProb,
             bttsProb = bttsProb,
             confidenceLabel = analysis.confidenceLevel
@@ -186,7 +198,13 @@ class PredictionHistoryRepository(
         val results = mutableMapOf<String, Pair<Int, Int>>()
 
         for ((matchId, slug) in distinctPairs) {
-            val outcome = runCatching { footballRepository.fetchMatchOutcomeForEvaluation(slug, matchId) }.getOrNull()
+            val outcome = runCatching {
+                if (SupportedLeagues.sportOf(slug) == SportMode.AMERICAN_FOOTBALL) {
+                    americanFootballRepository.fetchMatchOutcomeForEvaluation(slug, matchId)
+                } else {
+                    footballRepository.fetchMatchOutcomeForEvaluation(slug, matchId)
+                }
+            }.getOrNull()
             if (outcome != null && outcome.first == MatchStatus.POST && outcome.second != null && outcome.third != null) {
                 results[matchId] = outcome.second!! to outcome.third!!
             }
@@ -221,21 +239,37 @@ class PredictionHistoryRepository(
 
         val exactHits = evaluated.count { it.exactScoreHit == true }
 
+        fun pct(hits: Int, total: Int): Int =
+            if (total > 0) ((hits.toDouble() / total) * 100.0).roundToInt() else 0
+
         val byLeague = evaluated
             .groupBy { it.leagueName.ifBlank { it.leagueSlug.uppercase() } }
             .map { (league, list) ->
                 val hits = list.count { it.outcomeHit == true }
+                val lgPoisson = list.filter { it.source == PredictionSource.POISSON.name }
+                val lgPoissonHits = lgPoisson.count { it.outcomeHit == true }
+                val lgAi = list.filter { it.source == PredictionSource.GEMINI_AI.name }
+                val lgAiHits = lgAi.count { it.outcomeHit == true }
+                val lgOver = list.filter { it.over25Hit != null }
+                val lgOverHits = lgOver.count { it.over25Hit == true }
+                val lgBtts = list.filter { it.bttsHit != null }
+                val lgBttsHits = lgBtts.count { it.bttsHit == true }
                 LeagueAccuracyStat(
                     leagueName = league,
                     evaluatedCount = list.size,
                     hitsCount = hits,
-                    hitRatePct = ((hits.toDouble() / list.size) * 100.0).roundToInt()
+                    hitRatePct = pct(hits, list.size),
+                    poissonEvaluated = lgPoisson.size,
+                    poissonHits = lgPoissonHits,
+                    poissonHitRatePct = pct(lgPoissonHits, lgPoisson.size),
+                    aiEvaluated = lgAi.size,
+                    aiHits = lgAiHits,
+                    aiHitRatePct = pct(lgAiHits, lgAi.size),
+                    over25HitRatePct = pct(lgOverHits, lgOver.size),
+                    bttsHitRatePct = pct(lgBttsHits, lgBtts.size)
                 )
             }
             .sortedByDescending { it.evaluatedCount }
-
-        fun pct(hits: Int, total: Int): Int =
-            if (total > 0) ((hits.toDouble() / total) * 100.0).roundToInt() else 0
 
         return AccuracySummaryStats(
             totalSaved = records.size,
@@ -269,18 +303,36 @@ class PredictionHistoryRepository(
         }
         val outcomeHit = record.predictedOutcome == actualOutcome
 
+        val isAmerican = SupportedLeagues.sportOf(record.leagueSlug) == SportMode.AMERICAN_FOOTBALL
         val totalGoals = actualHome + actualAway
-        val over25Hit = when {
-            record.over25Prob >= 55 -> totalGoals >= 3
-            record.over25Prob <= 45 -> totalGoals <= 2
-            else -> null
+        val over25Hit = if (isAmerican) {
+            when {
+                record.over25Prob >= 55 -> totalGoals >= 45
+                record.over25Prob <= 45 -> totalGoals <= 44
+                else -> null
+            }
+        } else {
+            when {
+                record.over25Prob >= 55 -> totalGoals >= 3
+                record.over25Prob <= 45 -> totalGoals <= 2
+                else -> null
+            }
         }
 
-        val bothScored = actualHome > 0 && actualAway > 0
-        val bttsHit = when {
-            record.bttsProb >= 55 -> bothScored
-            record.bttsProb <= 45 -> !bothScored
-            else -> null
+        val bttsHit = if (isAmerican) {
+            val bothFourteen = actualHome >= 14 && actualAway >= 14
+            when {
+                record.bttsProb >= 55 -> bothFourteen
+                record.bttsProb <= 45 -> !bothFourteen
+                else -> null
+            }
+        } else {
+            val bothScored = actualHome > 0 && actualAway > 0
+            when {
+                record.bttsProb >= 55 -> bothScored
+                record.bttsProb <= 45 -> !bothScored
+                else -> null
+            }
         }
 
         val projParts = Regex("\\d+").findAll(record.predictedScore).mapNotNull { it.value.toIntOrNull() }.toList()
@@ -303,6 +355,15 @@ class PredictionHistoryRepository(
             return when {
                 nums[0] > nums[1] -> "HOME"
                 nums[1] > nums[0] -> "AWAY"
+                else -> "DRAW"
+            }
+        }
+        if (analysis.calibratedHomeWinProb + analysis.calibratedDrawProb + analysis.calibratedAwayWinProb > 0) {
+            return when {
+                analysis.calibratedHomeWinProb >= analysis.calibratedAwayWinProb &&
+                    analysis.calibratedHomeWinProb >= analysis.calibratedDrawProb -> "HOME"
+                analysis.calibratedAwayWinProb >= analysis.calibratedHomeWinProb &&
+                    analysis.calibratedAwayWinProb >= analysis.calibratedDrawProb -> "AWAY"
                 else -> "DRAW"
             }
         }

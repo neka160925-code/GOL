@@ -21,11 +21,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -46,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -53,9 +56,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
+import com.example.data.SportMode
 import com.example.data.SupportedLeagues
 import com.example.ui.components.FeaturedPlayersCarousel
+import com.example.ui.components.PlayerComparisonModalSheet
 import com.example.ui.components.PlayerDetailStatCard
+import com.example.ui.components.PlayersListShimmerSkeleton
 import com.example.ui.components.TeamCrest
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
@@ -64,6 +70,7 @@ import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import com.example.viewmodel.PlayerPositionFilter
 import com.example.viewmodel.PlayersUiState
 
@@ -78,8 +85,12 @@ fun PlayersScreen(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     var expandedPlayerId by remember(uiState.selectedTeam?.teamId) {
         mutableStateOf<String?>(null)
+    }
+    var showCompareSheet by remember(uiState.selectedTeam?.teamId) {
+        mutableStateOf(false)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -110,7 +121,10 @@ fun PlayersScreen(
                 )
             }
             IconButton(
-                onClick = onRefresh,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRefresh()
+                },
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("players_refresh_btn")
@@ -132,7 +146,10 @@ fun PlayersScreen(
                 val selected = uiState.selectedLeagueCategory == category
                 FilterChip(
                     selected = selected,
-                    onClick = { onSelectLeagueCategory(category) },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectLeagueCategory(category)
+                    },
                     label = {
                         Text(
                             text = category.label,
@@ -161,7 +178,10 @@ fun PlayersScreen(
                 val selected = uiState.selectedLeagueSlug == league.slug
                 FilterChip(
                     selected = selected,
-                    onClick = { onSelectLeague(league.slug) },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectLeague(league.slug)
+                    },
                     label = { Text(league.shortName, style = MaterialTheme.typography.labelLarge) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = TurfEmeraldContainer,
@@ -186,13 +206,16 @@ fun PlayersScreen(
                     Surface(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { onSelectTeam(team) }
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectTeam(team)
+                            }
                             .testTag("players_team_${team.teamId}"),
                         shape = RoundedCornerShape(12.dp),
                         color = if (selected) TurfEmeraldContainer else CarbonSurface,
                         border = BorderStroke(
                             1.dp,
-                            if (selected) TurfEmerald else BorderSubtle
+                            if (selected) TurfEmerald else TacticalCyan.copy(alpha = 0.35f)
                         )
                     ) {
                         Row(
@@ -235,20 +258,7 @@ fun PlayersScreen(
 
         when {
             uiState.isLoadingPlayers && uiState.overview == null -> {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = TurfEmerald)
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Cargando estadísticas e historial de jugadores...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                PlayersListShimmerSkeleton()
             }
 
             uiState.errorMessage != null && uiState.overview == null -> {
@@ -344,7 +354,7 @@ fun PlayersScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = TurfEmerald,
-                                    unfocusedBorderColor = BorderSubtle,
+                                    unfocusedBorderColor = TacticalCyan.copy(alpha = 0.42f),
                                     focusedContainerColor = CarbonSurface,
                                     unfocusedContainerColor = CarbonSurface
                                 ),
@@ -358,7 +368,10 @@ fun PlayersScreen(
                                     val selected = uiState.positionFilter == filter
                                     FilterChip(
                                         selected = selected,
-                                        onClick = { onSelectPositionFilter(filter) },
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectPositionFilter(filter)
+                                        },
                                         label = { Text(filter.label, style = MaterialTheme.typography.labelMedium) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
@@ -374,11 +387,50 @@ fun PlayersScreen(
                     }
 
                     item {
-                        Text(
-                            text = "Estadísticas del Plantel (${players.size})",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Estadísticas del Plantel (${players.size})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val allSquad = overview?.allPlayers.orEmpty()
+                            if (allSquad.size >= 2 && SupportedLeagues.bySlug(uiState.selectedLeagueSlug).sport != SportMode.AMERICAN_FOOTBALL) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showCompareSheet = true
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, cyberPitchBorderBrush(0.75f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = CarbonSurface,
+                                        contentColor = TurfEmerald
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("players_compare_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CompareArrows,
+                                        contentDescription = "Comparar Jugadores",
+                                        tint = TurfEmerald,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = "Comparar Jugadores",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = TurfEmerald
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (players.isEmpty()) {
@@ -386,7 +438,7 @@ fun PlayersScreen(
                             Surface(
                                 shape = MaterialTheme.shapes.large,
                                 color = CarbonSurface,
-                                border = BorderStroke(1.dp, BorderSubtle),
+                                border = BorderStroke(1.dp, cyberPitchBorderBrush(0.48f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -424,6 +476,15 @@ fun PlayersScreen(
                     }
 
                     item { Spacer(Modifier.height(16.dp)) }
+                }
+
+                if (showCompareSheet && overview != null && overview.allPlayers.size >= 2) {
+                    PlayerComparisonModalSheet(
+                        players = overview.allPlayers,
+                        initialPlayerA = overview.allPlayers.firstOrNull(),
+                        initialPlayerB = overview.allPlayers.drop(1).firstOrNull(),
+                        onDismiss = { showCompareSheet = false }
+                    )
                 }
             }
         }

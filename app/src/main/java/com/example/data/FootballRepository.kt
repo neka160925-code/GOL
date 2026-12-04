@@ -10,6 +10,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
+import java.text.Normalizer
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -23,7 +25,7 @@ enum class DateFilterOption(val label: String) {
     YESTERDAY("Ayer"),
     TODAY("Hoy"),
     TOMORROW("Mañana"),
-    NEXT_DAYS("Próx. 5 días")
+    NEXT_DAYS("Próx. 14 días")
 }
 
 class FootballRepository {
@@ -50,6 +52,9 @@ class FootballRepository {
     private val completedSummaryCache = ConcurrentHashMap<String, String>()
     private val teamPlayersOverviewCache = ConcurrentHashMap<String, TeamPlayersOverview>()
     private val teamInjuriesCache = ConcurrentHashMap<String, String>()
+
+    @Volatile
+    private var upcomingPoolCache: Pair<Long, List<FootballMatch>>? = null
 
     @Volatile
     private var serverClockOffsetMs: Long = 0L
@@ -138,14 +143,34 @@ class FootballRepository {
         leagueSlug: String,
         dateOption: DateFilterOption
     ): List<FootballMatch> = withContext(Dispatchers.IO) {
+        val internationalCupSlugs = setOf(
+            "fifa.intercontinental",
+            "fifa.derby_americas",
+            "fifa.cwc",
+            "concacaf.champions",
+            "concacaf.leagues.cup",
+            "conmebol.libertadores",
+            "conmebol.sudamericana",
+            "uefa.champions",
+            "uefa.europa",
+            "uefa.europa.conf"
+        )
+
         val targetSlugs = when (leagueSlug) {
             "all" -> if (dateOption == DateFilterOption.TODAY) {
                 SupportedLeagues.TOP_GLOBAL_SLUGS
             } else {
-                // Multi-day views query global "all" plus core top leagues so national, international, and national-team matches all appear quickly
-                listOf("esp.1", "eng.1", "uefa.champions", "ita.1", "ger.1", "mex.1", "conmebol.libertadores", "fifa.intercontinental", "fifa.world")
+                // Multi-day views query top domestic leagues + all international club cups
+                listOf(
+                    "esp.1", "eng.1", "uefa.champions", "uefa.europa", "ita.1", "ger.1", "fra.1",
+                    "mex.1", "bra.1", "arg.1", "usa.1",
+                    "conmebol.libertadores", "conmebol.sudamericana",
+                    "concacaf.champions", "concacaf.leagues.cup",
+                    "fifa.intercontinental", "fifa.derby_americas", "fifa.cwc", "fifa.world"
+                )
             }
-            "fifa.intercontinental", "fifa.derby_americas" -> listOf("fifa.intercontinental", "fifa.cwc")
+            "fifa.intercontinental", "fifa.derby_americas" ->
+                listOf("fifa.intercontinental", "fifa.derby_americas", "fifa.cwc", "mex.1", "bra.1")
             else -> listOf(leagueSlug)
         }
 
@@ -158,7 +183,22 @@ class FootballRepository {
 
         coroutineScope {
             val matchesDeferred = targetSlugs.flatMap { slug ->
-                dateParams.map { dateParam ->
+                val isIntlCup = slug in internationalCupSlugs
+                val slugParams = when {
+                    isIntlCup && dateOption == DateFilterOption.NEXT_DAYS -> {
+                        val monthSet = listOf(null, espnYyyyMmOffset(0), espnYyyyMmOffset(1))
+                        if (leagueSlug == "all") monthSet
+                        else (monthSet + (0..14).map { espnYyyyMmDdOffset(it) }).distinct()
+                    }
+                    isIntlCup && leagueSlug != "all" -> {
+                        (listOf(null) + dateParams).distinct()
+                    }
+                    dateOption == DateFilterOption.NEXT_DAYS && leagueSlug == "all" -> {
+                        (0..7).map { espnYyyyMmDdOffset(it) }
+                    }
+                    else -> dateParams
+                }
+                slugParams.map { dateParam ->
                     async(Dispatchers.IO) {
                         runCatching {
                             fetchScoreboardForLeague(slug, dateParam)
@@ -167,9 +207,17 @@ class FootballRepository {
                 }
             }
 
-            // Always include ESPN's global "all" scoreboard when "all" or Intercontinental / Derby of the Americas is selected so no tournament alias is missed
-            val globalDeferred = if (leagueSlug == "all" || leagueSlug == "fifa.intercontinental" || leagueSlug == "fifa.derby_americas") {
-                dateParams.map { dateParam ->
+            // Include ESPN's global "all" scoreboard for "all" and international club cups so cross-confederation fixtures never slip through
+            val includeGlobalAll = leagueSlug == "all" || leagueSlug in internationalCupSlugs
+            val globalDeferred = if (includeGlobalAll) {
+                val globalParams = when {
+                    dateOption == DateFilterOption.NEXT_DAYS ->
+                        (listOf(null) + (0..14).map { espnYyyyMmDdOffset(it) }).distinct()
+                    leagueSlug in internationalCupSlugs ->
+                        (listOf(null) + dateParams).distinct()
+                    else -> dateParams
+                }
+                globalParams.map { dateParam ->
                     async(Dispatchers.IO) {
                         runCatching { fetchScoreboardForLeague("all", dateParam) }
                     }
@@ -193,17 +241,24 @@ class FootballRepository {
             val rawMatches = when (leagueSlug) {
                 "fifa.intercontinental" -> mergedRaw.filter { match ->
                     match.leagueSlug == "fifa.intercontinental" ||
+                        match.leagueSlug == "fifa.derby_americas" ||
                         match.leagueName.contains("intercontinental", ignoreCase = true) ||
+                        match.leagueName.contains("derby of the americas", ignoreCase = true) ||
+                        match.leagueName.contains("derbi de las am", ignoreCase = true) ||
                         match.stageLabel.contains("intercontinental", ignoreCase = true) ||
                         match.stageLabel.contains("derbi de las am", ignoreCase = true) ||
-                        match.stageLabel.contains("challenger", ignoreCase = true)
+                        match.stageLabel.contains("challenger", ignoreCase = true) ||
+                        (match.homeTeam.name.contains("toluca", true) && match.awayTeam.name.contains("palmeiras", true)) ||
+                        (match.homeTeam.name.contains("palmeiras", true) && match.awayTeam.name.contains("toluca", true))
                 }
                 "fifa.derby_americas" -> {
                     val exact = mergedRaw.filter { match ->
                         match.leagueSlug == "fifa.derby_americas" ||
                             match.leagueName.contains("derby of the americas", ignoreCase = true) ||
                             match.leagueName.contains("derbi de las am", ignoreCase = true) ||
-                            match.stageLabel.contains("derbi de las am", ignoreCase = true)
+                            match.stageLabel.contains("derbi de las am", ignoreCase = true) ||
+                            (match.homeTeam.name.contains("toluca", true) && match.awayTeam.name.contains("palmeiras", true)) ||
+                            (match.homeTeam.name.contains("palmeiras", true) && match.awayTeam.name.contains("toluca", true))
                     }
                     exact.ifEmpty {
                         mergedRaw.filter { match ->
@@ -211,6 +266,9 @@ class FootballRepository {
                                 match.leagueName.contains("intercontinental", ignoreCase = true)
                         }
                     }
+                }
+                in internationalCupSlugs -> mergedRaw.filter { match ->
+                    matchMatchesInternationalSlug(match, leagueSlug)
                 }
                 else -> mergedRaw
             }
@@ -252,8 +310,513 @@ class FootballRepository {
                 )
             }
 
-            sortMatchesForDateOption(enriched, dateOption)
+            val sorted = sortMatchesForDateOption(enriched, dateOption)
+            if (leagueSlug == "all" && dateOption == DateFilterOption.NEXT_DAYS && sorted.isNotEmpty()) {
+                upcomingPoolCache = System.currentTimeMillis() to sorted
+            }
+            sorted
         }
+    }
+
+    suspend fun fetchUpcomingPool14Days(forceRefresh: Boolean = false): List<FootballMatch> = withContext(Dispatchers.IO) {
+        val cached = upcomingPoolCache
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cached != null && now - cached.first < 120_000L && cached.second.isNotEmpty()) {
+            return@withContext cached.second
+        }
+        val fetched = runCatching { fetchMatches("all", DateFilterOption.NEXT_DAYS) }.getOrDefault(emptyList())
+        if (fetched.isNotEmpty()) {
+            upcomingPoolCache = System.currentTimeMillis() to fetched
+        }
+        fetched
+    }
+
+    suspend fun searchTeamsWorldwide(
+        query: String,
+        loadedMatches: List<FootballMatch> = emptyList()
+    ): List<LeagueTeamOption> = withContext(Dispatchers.IO) {
+        val normalizedQuery = normalizeText(query)
+        if (normalizedQuery.length < 2) return@withContext emptyList()
+
+        val found = linkedMapOf<String, LeagueTeamOption>()
+
+        fun addTeamIfMatches(option: LeagueTeamOption) {
+            if (option.teamId.isBlank()) return
+            val hayName = normalizeText(option.name)
+            val hayShort = normalizeText(option.shortName)
+            if (normalizedQuery in hayName || normalizedQuery in hayShort) {
+                val existing = found[option.teamId]
+                if (existing == null) {
+                    found[option.teamId] = option
+                } else {
+                    found[option.teamId] = existing.copy(
+                        logoUrl = existing.logoUrl.ifBlank { option.logoUrl },
+                        leagueSlug = existing.leagueSlug.ifBlank { option.leagueSlug },
+                        rank = if (existing.rank > 0) existing.rank else option.rank
+                    )
+                }
+            }
+        }
+
+        // 1. Check loaded matches & upcoming pool cache
+        val matchPool = (loadedMatches + upcomingPoolCache?.second.orEmpty()).distinctBy { it.id }
+        matchPool.forEach { m ->
+            addTeamIfMatches(
+                LeagueTeamOption(
+                    teamId = m.homeTeam.id,
+                    name = m.homeTeam.name,
+                    shortName = m.homeTeam.shortName,
+                    logoUrl = m.homeTeam.logoUrl,
+                    rank = m.homeStanding?.rank ?: 0,
+                    leagueSlug = m.leagueSlug
+                )
+            )
+            addTeamIfMatches(
+                LeagueTeamOption(
+                    teamId = m.awayTeam.id,
+                    name = m.awayTeam.name,
+                    shortName = m.awayTeam.shortName,
+                    logoUrl = m.awayTeam.logoUrl,
+                    rank = m.awayStanding?.rank ?: 0,
+                    leagueSlug = m.leagueSlug
+                )
+            )
+        }
+
+        // 2. Check cached standings
+        standingsCache.forEach { (slug, rows) ->
+            rows.forEach { r ->
+                addTeamIfMatches(
+                    LeagueTeamOption(
+                        teamId = r.teamId,
+                        name = r.teamName,
+                        shortName = r.shortName,
+                        logoUrl = r.logoUrl,
+                        rank = r.rank,
+                        leagueSlug = slug
+                    )
+                )
+            }
+        }
+
+        // 3. Query ESPN public soccer team search API
+        runCatching {
+            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+            val searchUrl = "https://site.web.api.espn.com/apis/common/v3/search?query=$encoded&limit=18&type=team&sport=soccer"
+            val body = executeGet(searchUrl)
+            if (!body.isNullOrBlank()) {
+                val root = JSONObject(body)
+                val items = root.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    parseEspnSearchTeamItem(item)?.let { option ->
+                        if (option.teamId.isNotBlank()) {
+                            val existing = found[option.teamId]
+                            if (existing == null) {
+                                found[option.teamId] = option
+                            } else {
+                                found[option.teamId] = existing.copy(
+                                    logoUrl = existing.logoUrl.ifBlank { option.logoUrl },
+                                    leagueSlug = existing.leagueSlug.ifBlank { option.leagueSlug }
+                                )
+                            }
+                        }
+                    }
+                }
+                val resultsArr = root.optJSONArray("results") ?: JSONArray()
+                for (i in 0 until resultsArr.length()) {
+                    val block = resultsArr.optJSONObject(i) ?: continue
+                    val contents = block.optJSONArray("contents") ?: continue
+                    for (j in 0 until contents.length()) {
+                        val item = contents.optJSONObject(j) ?: continue
+                        parseEspnSearchTeamItem(item)?.let { option ->
+                            if (option.teamId.isNotBlank()) {
+                                val existing = found[option.teamId]
+                                if (existing == null) {
+                                    found[option.teamId] = option
+                                } else {
+                                    found[option.teamId] = existing.copy(
+                                        logoUrl = existing.logoUrl.ifBlank { option.logoUrl },
+                                        leagueSlug = existing.leagueSlug.ifBlank { option.leagueSlug }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Fallback: check core domestic standings if few results
+        if (found.size < 3) {
+            coroutineScope {
+                val quickLeagues = listOf("mex.1", "bra.1", "esp.1", "eng.1", "ita.1", "ger.1", "fra.1", "arg.1", "usa.1")
+                    .filter { it !in standingsCache.keys }
+                quickLeagues.map { slug ->
+                    async(Dispatchers.IO) {
+                        slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList())
+                    }
+                }.awaitAll().forEach { (slug, rows) ->
+                    rows.forEach { r ->
+                        addTeamIfMatches(
+                            LeagueTeamOption(
+                                teamId = r.teamId,
+                                name = r.teamName,
+                                shortName = r.shortName,
+                                logoUrl = r.logoUrl,
+                                rank = r.rank,
+                                leagueSlug = slug
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        found.values.sortedWith(
+            compareByDescending<LeagueTeamOption> { normalizeText(it.shortName).startsWith(normalizedQuery) }
+                .thenByDescending { normalizeText(it.name).startsWith(normalizedQuery) }
+                .thenBy { it.shortName }
+        ).take(15)
+    }
+
+    suspend fun fetchTeamCalendarOverview(
+        team: LeagueTeamOption,
+        knownMatchesPool: List<FootballMatch> = emptyList()
+    ): FavoriteTeamCalendarData = withContext(Dispatchers.IO) {
+        if (team.teamId.isBlank()) {
+            return@withContext FavoriteTeamCalendarData(
+                team = team,
+                errorMessage = "Club inválido."
+            )
+        }
+
+        // Discover primary league slug from cache/matches/ESPN team endpoint if missing
+        var resolvedSlug = team.leagueSlug.takeIf { it.isNotBlank() && it != "all" }
+        if (resolvedSlug == null) {
+            resolvedSlug = standingsCache.entries.firstOrNull { (_, rows) ->
+                rows.any { it.teamId == team.teamId }
+            }?.key
+        }
+        if (resolvedSlug == null) {
+            resolvedSlug = knownMatchesPool.firstOrNull {
+                (it.homeTeam.id == team.teamId || it.awayTeam.id == team.teamId) &&
+                    it.leagueSlug.isNotBlank() && it.leagueSlug != "all" && !it.leagueSlug.startsWith("fifa.")
+            }?.leagueSlug
+        }
+        if (resolvedSlug == null) {
+            val teamBody = runCatching { executeGet("$BASE_SITE_URL/all/teams/${team.teamId}") }.getOrNull()
+            if (!teamBody.isNullOrBlank()) {
+                resolvedSlug = runCatching {
+                    val tRoot = JSONObject(teamBody)
+                    tRoot.optJSONObject("team")?.optString("defaultLeague")?.takeIf { it.isNotBlank() }
+                        ?: tRoot.optJSONObject("team")?.optJSONObject("defaultLeague")?.optString("slug")?.takeIf { it.isNotBlank() }
+                }.getOrNull()
+            }
+        }
+
+        val candidateScheduleSlugs = listOfNotNull(
+            resolvedSlug,
+            "all",
+            "fifa.intercontinental",
+            "fifa.cwc",
+            "concacaf.champions",
+            "concacaf.leagues.cup",
+            "conmebol.libertadores",
+            "uefa.champions"
+        ).distinct().take(6)
+
+        val upcomingPool = if (knownMatchesPool.none {
+                (it.homeTeam.id == team.teamId || it.awayTeam.id == team.teamId) && it.status != MatchStatus.POST
+            }
+        ) {
+            (knownMatchesPool + fetchUpcomingPool14Days()).distinctBy { it.id }
+        } else {
+            (knownMatchesPool + upcomingPoolCache?.second.orEmpty()).distinctBy { it.id }
+        }
+
+        val completedMap = linkedMapOf<String, RecentTeamMatch>()
+        val upcomingMap = linkedMapOf<String, TeamScheduledFixture>()
+        val dedupDateKeySet = mutableSetOf<String>()
+
+        coroutineScope {
+            val scheduleBodies = candidateScheduleSlugs.map { slug ->
+                async(Dispatchers.IO) {
+                    slug to runCatching { executeGet("$BASE_SITE_URL/$slug/teams/${team.teamId}/schedule") }.getOrNull()
+                }
+            }.awaitAll()
+
+            val nowMs = effectiveNowMillis()
+
+            scheduleBodies.forEach { (slug, body) ->
+                if (!body.isNullOrBlank()) {
+                    val (compList, upList) = parseTeamScheduleFull(
+                        body = body,
+                        defaultLeagueSlug = slug,
+                        team = team
+                    )
+                    compList.forEach { rm ->
+                        if (rm.eventId.isNotBlank()) {
+                            completedMap.putIfAbsent(rm.eventId, rm)
+                        }
+                    }
+                    upList.forEach { fx ->
+                        if (fx.isLive || fx.dateEpochMs >= nowMs - 3 * 3_600_000L) {
+                            val existing = upcomingMap[fx.eventId]
+                            if (existing == null || (existing.leagueSlug == "all" && fx.leagueSlug != "all")) {
+                                upcomingMap[fx.eventId] = fx
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Supplement upcoming matches with global 14-day scoreboard pool (guarantees international fixtures like Dec 9 Toluca vs Palmeiras)
+        upcomingPool.filter { m ->
+            (m.homeTeam.id == team.teamId || m.awayTeam.id == team.teamId) && m.status != MatchStatus.POST
+        }.forEach { m ->
+            val isHome = m.homeTeam.id == team.teamId
+            val scoreDisp = if (m.status == MatchStatus.LIVE) {
+                "${m.homeTeam.score ?: 0} - ${m.awayTeam.score ?: 0}"
+            } else ""
+            val fx = TeamScheduledFixture(
+                eventId = m.id,
+                leagueSlug = m.leagueSlug,
+                leagueName = m.leagueName,
+                dateIso = m.dateIso,
+                dateEpochMs = m.dateEpochMs.takeIf { it > 0L } ?: parseIsoMillis(m.dateIso) ?: 0L,
+                localDateDisplay = m.localDateDisplay,
+                localTimeDisplay = m.localTimeDisplay,
+                homeTeamId = m.homeTeam.id,
+                homeTeamName = m.homeTeam.shortName,
+                homeTeamLogo = m.homeTeam.logoUrl,
+                awayTeamId = m.awayTeam.id,
+                awayTeamName = m.awayTeam.shortName,
+                awayTeamLogo = m.awayTeam.logoUrl,
+                isHome = isHome,
+                isLive = m.status == MatchStatus.LIVE,
+                liveScoreDisplay = scoreDisp,
+                stageLabel = m.stageLabel,
+                matchRef = m
+            )
+            val existing = upcomingMap[m.id]
+            upcomingMap[m.id] = if (existing != null) existing.copy(matchRef = m, leagueName = m.leagueName, stageLabel = m.stageLabel.ifBlank { existing.stageLabel }) else fx
+        }
+
+        val sortedCompleted = completedMap.values
+            .distinctBy { "${it.dateDisplay}_${normalizeText(it.opponentName)}" }
+            .sortedByDescending { it.dateIso }
+            .take(5)
+
+        val streakDisplay = if (sortedCompleted.isNotEmpty()) {
+            sortedCompleted.reversed().joinToString("-") { it.resultLetter }
+        } else ""
+
+        val avgGf = if (sortedCompleted.isNotEmpty()) {
+            ((sortedCompleted.sumOf { it.teamGoals }.toDouble() / sortedCompleted.size) * 100).roundToInt() / 100.0
+        } else 0.0
+        val avgGa = if (sortedCompleted.isNotEmpty()) {
+            ((sortedCompleted.sumOf { it.opponentGoals }.toDouble() / sortedCompleted.size) * 100).roundToInt() / 100.0
+        } else 0.0
+
+        val sortedUpcoming = upcomingMap.values
+            .sortedWith(compareBy<TeamScheduledFixture> { if (it.isLive) 0 else 1 }.thenBy { it.dateEpochMs })
+            .filter { fx ->
+                val dayKey = if (fx.dateEpochMs > 0L) localDayKeyFromMillis(fx.dateEpochMs) else fx.localDateDisplay
+                val pairKey = "${dayKey}_${listOf(fx.homeTeamId, fx.awayTeamId).sorted().joinToString("_")}"
+                dedupDateKeySet.add(pairKey)
+            }
+            .take(5)
+
+        FavoriteTeamCalendarData(
+            team = if (resolvedSlug != null && team.leagueSlug.isBlank()) team.copy(leagueSlug = resolvedSlug) else team,
+            upcomingMatches = sortedUpcoming,
+            recentMatches = sortedCompleted,
+            streakDisplay = streakDisplay,
+            avgGoalsFor = avgGf,
+            avgGoalsAgainst = avgGa,
+            isLoading = false,
+            errorMessage = null
+        )
+    }
+
+    private fun matchMatchesInternationalSlug(match: FootballMatch, targetSlug: String): Boolean {
+        if (match.leagueSlug == targetSlug) return true
+        val lName = match.leagueName.lowercase(Locale.US)
+        val stage = match.stageLabel.lowercase(Locale.US)
+        return when (targetSlug) {
+            "fifa.cwc" -> "club world" in lName || "mundial de clubes" in lName
+            "concacaf.champions" -> ("concacaf" in lName && "champion" in lName) || "concachampions" in lName
+            "concacaf.leagues.cup" -> "leagues cup" in lName
+            "conmebol.libertadores" -> "libertadores" in lName
+            "conmebol.sudamericana" -> "sudamericana" in lName
+            "uefa.champions" -> "champions league" in lName && "concacaf" !in lName && "afc" !in lName
+            "uefa.europa" -> "europa league" in lName
+            "uefa.europa.conf" -> "conference league" in lName
+            else -> "intercontinental" in lName || "intercontinental" in stage
+        }
+    }
+
+    private fun parseEspnSearchTeamItem(item: JSONObject): LeagueTeamOption? {
+        val uid = item.optString("uid")
+        val rawId = item.optString("id").ifBlank {
+            uid.substringAfter("~t:", "").takeIf { it.isNotBlank() }.orEmpty()
+        }
+        val teamId = rawId.trim()
+        if (teamId.isBlank()) return null
+
+        val name = item.optString("displayName")
+            .ifBlank { item.optString("name") }
+            .ifBlank { item.optString("title") }
+            .trim()
+        if (name.isBlank()) return null
+
+        val shortName = item.optString("shortDisplayName")
+            .ifBlank { item.optString("abbreviation") }
+            .ifBlank { name }
+        val logo = item.optJSONArray("logos")?.optJSONObject(0)?.optString("href").orEmpty()
+            .ifBlank { item.optString("image").takeIf { it.startsWith("http") }.orEmpty() }
+            .ifBlank { "https://a.espncdn.com/i/teamlogos/soccer/500/$teamId.png" }
+
+        val defaultLeague = item.optJSONObject("defaultLeague")?.optString("slug").orEmpty()
+            .ifBlank {
+                val linkHref = item.optJSONArray("links")?.optJSONObject(0)?.optString("href").orEmpty()
+                Regex("/soccer/team/_/id/\\d+/([^/]+)").find(linkHref)?.groupValues?.getOrNull(1).orEmpty()
+            }
+
+        return LeagueTeamOption(
+            teamId = teamId,
+            name = name,
+            shortName = shortName,
+            logoUrl = logo,
+            rank = 0,
+            leagueSlug = defaultLeague
+        )
+    }
+
+    private fun normalizeText(input: String): String {
+        val decomposed = Normalizer.normalize(input.trim().lowercase(Locale.getDefault()), Normalizer.Form.NFD)
+        return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+    }
+
+    private fun parseTeamScheduleFull(
+        body: String,
+        defaultLeagueSlug: String,
+        team: LeagueTeamOption
+    ): Pair<List<RecentTeamMatch>, List<TeamScheduledFixture>> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList<RecentTeamMatch>() to emptyList()
+        val events = root.optJSONArray("events") ?: return emptyList<RecentTeamMatch>() to emptyList()
+        val completed = mutableListOf<RecentTeamMatch>()
+        val upcoming = mutableListOf<TeamScheduledFixture>()
+
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val evId = ev.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: continue
+            val statusState = comp.optJSONObject("status")?.optJSONObject("type")?.optString("state").orEmpty().lowercase()
+            val competitors = comp.optJSONArray("competitors") ?: continue
+            if (competitors.length() < 2) continue
+
+            var myComp: JSONObject? = null
+            var oppComp: JSONObject? = null
+            var homeComp: JSONObject? = null
+            var awayComp: JSONObject? = null
+            for (j in 0 until competitors.length()) {
+                val c = competitors.optJSONObject(j) ?: continue
+                if (c.optString("homeAway") == "home") homeComp = c else awayComp = c
+                val cTeamId = c.optJSONObject("team")?.optString("id").orEmpty().ifBlank { c.optString("id") }
+                if (cTeamId == team.teamId) {
+                    myComp = c
+                } else {
+                    oppComp = c
+                }
+            }
+            if (myComp == null || oppComp == null) continue
+            if (homeComp == null || awayComp == null) {
+                homeComp = competitors.optJSONObject(0)
+                awayComp = competitors.optJSONObject(1)
+            }
+            if (homeComp == null || awayComp == null) continue
+
+            val dateIso = ev.optString("date")
+            val dateEpochMs = parseIsoMillis(dateIso) ?: 0L
+            val (localTime, localDate) = formatIsoToLocal(dateIso, dateEpochMs)
+            val evLeagueSlug = ev.optJSONObject("league")?.optString("slug")?.takeIf { it.isNotBlank() }
+            val effectiveDefaultSlug = evLeagueSlug ?: "all"
+            val (rawResolvedSlug, resolvedLeagueName) = resolveEventLeague(
+                ev = ev,
+                comp = comp,
+                defaultSlug = effectiveDefaultSlug,
+                defaultName = ev.optJSONObject("league")?.optString("name").orEmpty()
+                    .ifBlank { ev.optJSONObject("seasonType")?.optString("name").orEmpty() }
+                    .ifBlank { SupportedLeagues.bySlug(evLeagueSlug ?: defaultLeagueSlug).name }
+            )
+            val resolvedSlug = if (rawResolvedSlug == "all") defaultLeagueSlug else rawResolvedSlug
+            val finalLeagueName = resolvedLeagueName.takeIf {
+                it.isNotBlank() && !it.equals("Todas las Ligas", true) && !it.equals("ALL", true)
+            } ?: ev.optJSONObject("seasonType")?.optString("name").orEmpty().ifBlank {
+                SupportedLeagues.bySlug(resolvedSlug).name
+            }
+
+            if (statusState == "post") {
+                val myScore = extractCompetitorScore(myComp) ?: continue
+                val oppScore = extractCompetitorScore(oppComp) ?: continue
+                val isHome = myComp.optString("homeAway") == "home"
+                val oppTeamObj = oppComp.optJSONObject("team")
+                val oppName = oppTeamObj?.optString("shortDisplayName").orEmpty()
+                    .ifBlank { oppTeamObj?.optString("displayName").orEmpty() }
+                    .ifBlank { "Rival" }
+                val oppLogo = oppTeamObj?.optJSONArray("logos")?.optJSONObject(0)?.optString("href").orEmpty()
+                    .ifBlank { oppTeamObj?.optString("logo").orEmpty() }
+                val resLetter = when {
+                    myScore > oppScore -> "G"
+                    myScore == oppScore -> "E"
+                    else -> "P"
+                }
+                completed.add(
+                    RecentTeamMatch(
+                        eventId = evId,
+                        dateDisplay = localDate,
+                        opponentName = oppName,
+                        opponentLogo = oppLogo,
+                        isHome = isHome,
+                        teamGoals = myScore,
+                        opponentGoals = oppScore,
+                        resultLetter = resLetter,
+                        competitionName = finalLeagueName,
+                        dateIso = dateIso
+                    )
+                )
+            } else {
+                val isLive = statusState == "in"
+                val hSummary = parseCompetitor(homeComp, isLive)
+                val aSummary = parseCompetitor(awayComp, isLive)
+                val (stageLabel, _) = extractKnockoutStage(ev = ev, comp = comp, header = null)
+                upcoming.add(
+                    TeamScheduledFixture(
+                        eventId = evId,
+                        leagueSlug = resolvedSlug,
+                        leagueName = finalLeagueName,
+                        dateIso = dateIso,
+                        dateEpochMs = dateEpochMs,
+                        localDateDisplay = localDate,
+                        localTimeDisplay = localTime,
+                        homeTeamId = hSummary.id,
+                        homeTeamName = hSummary.shortName,
+                        homeTeamLogo = hSummary.logoUrl,
+                        awayTeamId = aSummary.id,
+                        awayTeamName = aSummary.shortName,
+                        awayTeamLogo = aSummary.logoUrl,
+                        isHome = myComp.optString("homeAway") == "home",
+                        isLive = isLive,
+                        liveScoreDisplay = if (isLive) "${hSummary.score ?: 0} - ${aSummary.score ?: 0}" else "",
+                        stageLabel = stageLabel
+                    )
+                )
+            }
+        }
+        return completed to upcoming
     }
 
     suspend fun fetchWatchedScoreboardsToday(favoriteLeagueSlugs: Set<String>): List<FootballMatch> = withContext(Dispatchers.IO) {
@@ -300,15 +863,29 @@ class FootballRepository {
             val currentRostersArr = root.optJSONArray("rosters")
             val homeInjKey = "${effectiveSlug}_${parsed.homeTeam.id}"
             val awayInjKey = "${effectiveSlug}_${parsed.awayTeam.id}"
-            val homeInjJsonDef = async(Dispatchers.IO) {
-                teamInjuriesCache[homeInjKey] ?: runCatching {
+            val homeInjDef = async(Dispatchers.IO) {
+                val extraJson = teamInjuriesCache[homeInjKey] ?: runCatching {
                     executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.homeTeam.id}?enable=injuries")
                 }.getOrNull()?.also { teamInjuriesCache[homeInjKey] = it }
+                parseTeamInjuries(
+                    root = root,
+                    teamId = parsed.homeTeam.id,
+                    teamName = parsed.homeTeam.shortName,
+                    isHome = true,
+                    teamExtraJson = extraJson
+                )
             }
-            val awayInjJsonDef = async(Dispatchers.IO) {
-                teamInjuriesCache[awayInjKey] ?: runCatching {
+            val awayInjDef = async(Dispatchers.IO) {
+                val extraJson = teamInjuriesCache[awayInjKey] ?: runCatching {
                     executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}?enable=injuries")
                 }.getOrNull()?.also { teamInjuriesCache[awayInjKey] = it }
+                parseTeamInjuries(
+                    root = root,
+                    teamId = parsed.awayTeam.id,
+                    teamName = parsed.awayTeam.shortName,
+                    isHome = false,
+                    teamExtraJson = extraJson
+                )
             }
             val homePlayersDef = async(Dispatchers.IO) {
                 runCatching {
@@ -323,7 +900,9 @@ class FootballRepository {
                         matchScoreDisplay = if (parsed.status != MatchStatus.PRE) {
                             "${parsed.homeTeam.score ?: 0} - ${parsed.awayTeam.score ?: 0}"
                         } else "",
-                        recentMatches = homeForm?.matches.orEmpty()
+                        recentMatches = homeForm?.matches.orEmpty(),
+                        injuries = homeInjDef.await(),
+                        matchEvents = parsed.events
                     )
                 }.getOrDefault(emptyList())
             }
@@ -340,25 +919,15 @@ class FootballRepository {
                         matchScoreDisplay = if (parsed.status != MatchStatus.PRE) {
                             "${parsed.awayTeam.score ?: 0} - ${parsed.homeTeam.score ?: 0}"
                         } else "",
-                        recentMatches = awayForm?.matches.orEmpty()
+                        recentMatches = awayForm?.matches.orEmpty(),
+                        injuries = awayInjDef.await(),
+                        matchEvents = parsed.events
                     )
                 }.getOrDefault(emptyList())
             }
 
-            val homeInjuries = parseTeamInjuries(
-                root = root,
-                teamId = parsed.homeTeam.id,
-                teamName = parsed.homeTeam.shortName,
-                isHome = true,
-                teamExtraJson = homeInjJsonDef.await()
-            )
-            val awayInjuries = parseTeamInjuries(
-                root = root,
-                teamId = parsed.awayTeam.id,
-                teamName = parsed.awayTeam.shortName,
-                isHome = false,
-                teamExtraJson = awayInjJsonDef.await()
-            )
+            val homeInjuries = homeInjDef.await()
+            val awayInjuries = awayInjDef.await()
             val headToHead = parseHeadToHead(
                 root = root,
                 currentEventId = parsed.id,
@@ -369,15 +938,30 @@ class FootballRepository {
 
             val homePlayers = homePlayersDef.await()
             val awayPlayers = awayPlayersDef.await()
+            val enrichedHomeFormDef = async(Dispatchers.IO) {
+                enrichFormWithBoxscoreStats(effectiveSlug, parsed.homeTeam.id, homeForm)
+            }
+            val enrichedAwayFormDef = async(Dispatchers.IO) {
+                enrichFormWithBoxscoreStats(effectiveSlug, parsed.awayTeam.id, awayForm)
+            }
+            val enrichedHomeForm = enrichedHomeFormDef.await() ?: homeForm
+            val enrichedAwayForm = enrichedAwayFormDef.await() ?: awayForm
+            val enrichedH2h = headToHead ?: parseHeadToHead(
+                root = root,
+                currentEventId = parsed.id,
+                homeTeam = parsed.homeTeam,
+                awayTeam = parsed.awayTeam,
+                homeForm = enrichedHomeForm
+            )
             val featured = selectFeaturedPlayers(homePlayers + awayPlayers, maxCount = 6)
 
             parsed.copy(
-                homeRecentForm = homeForm,
-                awayRecentForm = awayForm,
+                homeRecentForm = enrichedHomeForm,
+                awayRecentForm = enrichedAwayForm,
                 homePlayers = homePlayers,
                 awayPlayers = awayPlayers,
                 featuredPlayers = featured,
-                headToHead = headToHead,
+                headToHead = enrichedH2h,
                 homeInjuries = homeInjuries,
                 awayInjuries = awayInjuries
             )
@@ -420,7 +1004,8 @@ class FootballRepository {
                     name = row.teamName,
                     shortName = row.shortName,
                     logoUrl = row.logoUrl,
-                    rank = row.rank
+                    rank = row.rank,
+                    leagueSlug = leagueSlug
                 )
             }
         }
@@ -435,7 +1020,8 @@ class FootballRepository {
                         name = m.homeTeam.name,
                         shortName = m.homeTeam.shortName,
                         logoUrl = m.homeTeam.logoUrl,
-                        rank = 0
+                        rank = 0,
+                        leagueSlug = leagueSlug
                     )
                 )
             }
@@ -447,7 +1033,8 @@ class FootballRepository {
                         name = m.awayTeam.name,
                         shortName = m.awayTeam.shortName,
                         logoUrl = m.awayTeam.logoUrl,
-                        rank = 0
+                        rank = 0,
+                        leagueSlug = leagueSlug
                     )
                 )
             }
@@ -477,7 +1064,8 @@ class FootballRepository {
                                     name = name,
                                     shortName = shortName,
                                     logoUrl = logo,
-                                    rank = 0
+                                    rank = 0,
+                                    leagueSlug = leagueSlug
                                 )
                             )
                         }
@@ -513,6 +1101,17 @@ class FootballRepository {
             colorHex = "00E676"
         )
 
+        val injJson = teamInjuriesCache[cacheKey] ?: runCatching {
+            executeGet("$BASE_SITE_URL/$leagueSlug/teams/${team.teamId}?enable=injuries")
+        }.getOrNull()?.also { teamInjuriesCache[cacheKey] = it }
+        val teamInjuries = parseTeamInjuries(
+            root = JSONObject(),
+            teamId = team.teamId,
+            teamName = team.shortName,
+            isHome = true,
+            teamExtraJson = injJson
+        )
+
         val players = buildTeamPlayersForMatch(
             leagueSlug = leagueSlug,
             team = teamSummary,
@@ -522,7 +1121,9 @@ class FootballRepository {
             currentMatchDate = "",
             opponentShortName = "",
             matchScoreDisplay = "",
-            recentMatches = formSummary?.matches.orEmpty()
+            recentMatches = formSummary?.matches.orEmpty(),
+            injuries = teamInjuries,
+            matchEvents = emptyList()
         )
         val featured = selectFeaturedPlayers(players, maxCount = 6)
         val overview = TeamPlayersOverview(
@@ -842,7 +1443,19 @@ class FootballRepository {
             ?: formattedSeason.takeIf { it.isNotBlank() }
             ?: SupportedLeagues.bySlug(resolvedSlug).name
 
-        return resolvedSlug to resolvedName
+        val combinedHint = "$resolvedSlug $seasonSlug $resolvedName".lowercase(Locale.US)
+        val canonicalSlug = when {
+            resolvedSlug != "all" -> resolvedSlug
+            "intercontinental" in combinedHint || "derby of the americas" in combinedHint || "derbi de las am" in combinedHint -> "fifa.intercontinental"
+            "club world cup" in combinedHint || "mundial de clubes" in combinedHint -> "fifa.cwc"
+            "concacaf champions" in combinedHint || "concachampions" in combinedHint -> "concacaf.champions"
+            "leagues cup" in combinedHint -> "concacaf.leagues.cup"
+            "libertadores" in combinedHint -> "conmebol.libertadores"
+            "sudamericana" in combinedHint -> "conmebol.sudamericana"
+            else -> resolvedSlug
+        }
+
+        return canonicalSlug to resolvedName
     }
 
     private fun extractKnockoutStage(
@@ -1532,7 +2145,8 @@ class FootballRepository {
                     teamGoals = myScore,
                     opponentGoals = oppScore,
                     resultLetter = resLetter,
-                    competitionName = compName
+                    competitionName = compName,
+                    dateIso = dateIso
                 )
             )
         }
@@ -1568,8 +2182,133 @@ class FootballRepository {
             formString = formStr,
             cleanSheetRatePct = ((cleanSheetCount / count) * 100).roundToInt(),
             homeSplit = buildVenueSplitStats(homeMatches),
-            awaySplit = buildVenueSplitStats(awayMatches)
+            awaySplit = buildVenueSplitStats(awayMatches),
+            recentHomeMatches = homeMatches,
+            recentAwayMatches = awayMatches
         )
+    }
+
+    private suspend fun enrichFormWithBoxscoreStats(
+        leagueSlug: String,
+        teamId: String,
+        form: TeamRecentFormSummary?
+    ): TeamRecentFormSummary? {
+        if (form == null || teamId.isBlank()) return form
+        val candidates = (form.matches + form.recentHomeMatches.take(5) + form.recentAwayMatches.take(5))
+            .filter { it.eventId.isNotBlank() }
+            .distinctBy { it.eventId }
+        if (candidates.isEmpty()) return form
+
+        val boxStatsMap = coroutineScope {
+            candidates.map { m ->
+                async(Dispatchers.IO) {
+                    val body = runCatching { fetchSummaryBodyCached(leagueSlug, m.eventId) }.getOrNull()
+                    m.eventId to parseBoxscoreShotsAndCorners(body, teamId)
+                }
+            }.awaitAll().toMap()
+        }
+
+        fun applyStats(list: List<RecentTeamMatch>): List<RecentTeamMatch> =
+            list.map { m ->
+                val stats = boxStatsMap[m.eventId]
+                if (stats != null) {
+                    m.copy(
+                        shotsOnTargetFor = stats.first,
+                        shotsOnTargetAgainst = stats.second,
+                        cornersFor = stats.third
+                    )
+                } else m
+            }
+
+        val updatedMatches = applyStats(form.matches)
+        val updatedHome = applyStats(form.recentHomeMatches)
+        val updatedAway = applyStats(form.recentAwayMatches)
+
+        val sotForVals = updatedMatches.mapNotNull { it.shotsOnTargetFor }
+        val sotAgVals = updatedMatches.mapNotNull { it.shotsOnTargetAgainst }
+        val cornerVals = updatedMatches.mapNotNull { it.cornersFor }
+
+        return form.copy(
+            matches = updatedMatches,
+            homeSplit = buildVenueSplitStats(updatedHome),
+            awaySplit = buildVenueSplitStats(updatedAway),
+            avgShotsOnTargetFor = sotForVals.takeIf { it.isNotEmpty() }?.let { (it.average() * 100).roundToInt() / 100.0 },
+            avgShotsOnTargetAgainst = sotAgVals.takeIf { it.isNotEmpty() }?.let { (it.average() * 100).roundToInt() / 100.0 },
+            avgCornersFor = cornerVals.takeIf { it.isNotEmpty() }?.let { (it.average() * 100).roundToInt() / 100.0 },
+            recentHomeMatches = updatedHome,
+            recentAwayMatches = updatedAway
+        )
+    }
+
+    private fun parseBoxscoreShotsAndCorners(
+        summaryBody: String?,
+        teamId: String
+    ): Triple<Int?, Int?, Int?>? {
+        if (summaryBody.isNullOrBlank()) return null
+        val root = runCatching { JSONObject(summaryBody) }.getOrNull() ?: return null
+        val teams = root.optJSONObject("boxscore")?.optJSONArray("teams") ?: return null
+        var mySot: Int? = null
+        var oppSot: Int? = null
+        var myCorners: Int? = null
+
+        for (i in 0 until teams.length()) {
+            val tObj = teams.optJSONObject(i) ?: continue
+            val tId = tObj.optJSONObject("team")?.optString("id").orEmpty()
+            val statsArr = tObj.optJSONArray("statistics") ?: continue
+            var sot: Int? = null
+            var corners: Int? = null
+            for (j in 0 until statsArr.length()) {
+                val st = statsArr.optJSONObject(j) ?: continue
+                val name = st.optString("name")
+                val value = st.optString("displayValue").trim().toIntOrNull()
+                    ?: st.optDouble("value", Double.NaN).takeIf { !it.isNaN() }?.toInt()
+                when (name) {
+                    "shotsOnTarget" -> sot = value
+                    "wonCorners" -> corners = value
+                }
+            }
+            if (tId == teamId) {
+                mySot = sot
+                myCorners = corners
+            } else if (tId.isNotBlank()) {
+                oppSot = sot
+            }
+        }
+
+        // Fallback: aggregate shotsOnTarget from rosters[] if team boxscore omitted them
+        if (mySot == null || oppSot == null) {
+            val rosters = root.optJSONArray("rosters")
+            if (rosters != null) {
+                for (i in 0 until rosters.length()) {
+                    val r = rosters.optJSONObject(i) ?: continue
+                    val tId = r.optJSONObject("team")?.optString("id").orEmpty()
+                    val rosterArr = r.optJSONArray("roster") ?: continue
+                    var sotSum = 0
+                    var hasAnyStat = false
+                    for (j in 0 until rosterArr.length()) {
+                        val p = rosterArr.optJSONObject(j) ?: continue
+                        val pStats = p.optJSONArray("stats") ?: continue
+                        for (k in 0 until pStats.length()) {
+                            val st = pStats.optJSONObject(k) ?: continue
+                            if (st.optString("name") == "shotsOnTarget") {
+                                hasAnyStat = true
+                                val v = st.optDouble("value", Double.NaN)
+                                val n = if (!v.isNaN()) v.toInt() else st.optString("displayValue").toIntOrNull() ?: 0
+                                sotSum += n
+                            }
+                        }
+                    }
+                    if (hasAnyStat) {
+                        if (tId == teamId && mySot == null) mySot = sotSum
+                        else if (tId != teamId && oppSot == null) oppSot = sotSum
+                    }
+                }
+            }
+        }
+
+        return if (mySot != null || oppSot != null || myCorners != null) {
+            Triple(mySot, oppSot, myCorners)
+        } else null
     }
 
     private fun buildVenueSplitStats(matches: List<RecentTeamMatch>): VenueSplitStats? {
@@ -1585,6 +2324,9 @@ class FootballRepository {
         val btts = matches.count { it.teamGoals > 0 && it.opponentGoals > 0 }
         val cleanSheets = matches.count { it.opponentGoals == 0 }
         val scored = matches.count { it.teamGoals > 0 }
+        val sotFor = matches.mapNotNull { it.shotsOnTargetFor }
+        val sotAg = matches.mapNotNull { it.shotsOnTargetAgainst }
+        val corners = matches.mapNotNull { it.cornersFor }
         return VenueSplitStats(
             matchCount = matches.size,
             wins = wins,
@@ -1596,7 +2338,10 @@ class FootballRepository {
             over25RatePct = ((over25 / n) * 100).roundToInt(),
             bttsRatePct = ((btts / n) * 100).roundToInt(),
             cleanSheetRatePct = ((cleanSheets / n) * 100).roundToInt(),
-            scoredOver05RatePct = ((scored / n) * 100).roundToInt()
+            scoredOver05RatePct = ((scored / n) * 100).roundToInt(),
+            avgShotsOnTargetFor = sotFor.takeIf { it.isNotEmpty() }?.let { (it.average() * 100).roundToInt() / 100.0 },
+            avgShotsOnTargetAgainst = sotAg.takeIf { it.isNotEmpty() }?.let { (it.average() * 100).roundToInt() / 100.0 },
+            avgCornersFor = corners.takeIf { it.isNotEmpty() }?.let { (it.average() * 100).roundToInt() / 100.0 }
         )
     }
 
@@ -1659,6 +2404,15 @@ class FootballRepository {
         return fmt.format(cal.time)
     }
 
+    private fun espnYyyyMmOffset(monthsOffset: Int): String {
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = effectiveNowMillis()
+        cal.add(Calendar.MONTH, monthsOffset)
+        val fmt = SimpleDateFormat("yyyyMM", Locale.US)
+        fmt.timeZone = cal.timeZone
+        return fmt.format(cal.time)
+    }
+
     private fun buildQueryDateParams(leagueSlug: String, option: DateFilterOption): List<String?> {
         return when (option) {
             DateFilterOption.PAST_WEEK -> (0 downTo -6).map { espnYyyyMmDdOffset(it) }
@@ -1674,7 +2428,7 @@ class FootballRepository {
                 if (leagueSlug == "all") listOf(espnYyyyMmDdOffset(1), espnYyyyMmDdOffset(2))
                 else listOf(espnYyyyMmDdOffset(1))
             }
-            DateFilterOption.NEXT_DAYS -> (0..5).map { espnYyyyMmDdOffset(it) }
+            DateFilterOption.NEXT_DAYS -> (0..14).map { espnYyyyMmDdOffset(it) }
         }
     }
 
@@ -1686,7 +2440,7 @@ class FootballRepository {
         val yesterdayKey = localDayKeyOffset(-1)
         val tomorrowKey = localDayKeyOffset(1)
         val pastWeekKeys = (0 downTo -6).map { localDayKeyOffset(it) }.toSet()
-        val next5DayKeys = (0..5).map { localDayKeyOffset(it) }.toSet()
+        val nextDaysKeys = (0..14).map { localDayKeyOffset(it) }.toSet()
 
         return matches.filter { match ->
             val matchEpoch = match.dateEpochMs.takeIf { it > 0L } ?: parseIsoMillis(match.dateIso)
@@ -1701,7 +2455,7 @@ class FootballRepository {
                 DateFilterOption.TOMORROW ->
                     dayKey == tomorrowKey && match.status != MatchStatus.POST
                 DateFilterOption.NEXT_DAYS ->
-                    match.status != MatchStatus.POST && dayKey in next5DayKeys
+                    match.status != MatchStatus.POST && dayKey in nextDaysKeys
             }
         }
     }
@@ -2035,7 +2789,13 @@ class FootballRepository {
         val seasonFouls: Int = 0,
         val seasonYellowCards: Int = 0,
         val seasonRedCards: Int = 0,
-        val seasonSaves: Int = 0
+        val seasonSaves: Int = 0,
+        val seasonMinutes: Int = 0,
+        val seasonXg: Double = 0.0,
+        val seasonPenaltyGoals: Int = 0,
+        val seasonCrossesOrKeyPasses: Int = 0,
+        val seasonSavesInsideBox: Int = 0,
+        val seasonShotsFacedInsideBox: Int = 0
     )
 
     private data class MatchRosterPlayerEntry(
@@ -2053,7 +2813,9 @@ class FootballRepository {
         currentMatchDate: String,
         opponentShortName: String,
         matchScoreDisplay: String,
-        recentMatches: List<RecentTeamMatch>
+        recentMatches: List<RecentTeamMatch>,
+        injuries: List<InjuredPlayerInfo> = emptyList(),
+        matchEvents: List<MatchEvent> = emptyList()
     ): List<FeaturedPlayerSummary> = coroutineScope {
         val rosterDef = async(Dispatchers.IO) {
             runCatching { fetchTeamSeasonRoster(leagueSlug, team.id) }.getOrDefault(emptyList())
@@ -2061,7 +2823,7 @@ class FootballRepository {
 
         val recentLogsDef = recentMatches
             .filter { it.eventId.isNotBlank() && it.eventId != currentMatchId }
-            .take(4)
+            .take(5)
             .map { recent ->
                 async(Dispatchers.IO) {
                     val summaryJson = fetchSummaryBodyCached(leagueSlug, recent.eventId)
@@ -2107,13 +2869,21 @@ class FootballRepository {
 
         val seasonById = seasonRoster.associateBy { it.id }
         val currentById = currentEntries.associateBy { it.seed.id }
+        val injuryById = injuries.associateBy { it.athleteId }
+        val injuryByName = injuries.associateBy { it.playerName.trim().lowercase() }
+        val penaltyEventNames = matchEvents
+            .filter { it.kind == EventKind.PENALTY_GOAL && (it.teamId.isBlank() || it.teamId == team.id) }
+            .map { it.playerName.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+
         val allIds = linkedSetOf<String>().apply {
             currentEntries.forEach { add(it.seed.id) }
             seasonRoster.forEach { add(it.id) }
             recentSeedsById.keys.forEach { add(it) }
         }
 
-        val built = allIds.mapNotNull { playerId ->
+        val rawBuilt = allIds.mapNotNull { playerId ->
             val sSeed = seasonById[playerId]
             val cEntry = currentById[playerId]
             val rSeed = recentSeedsById[playerId]
@@ -2145,7 +2915,60 @@ class FootballRepository {
             val seasonShots = sSeed?.seasonShots ?: 0
             val seasonShotsOnTarget = sSeed?.seasonShotsOnTarget ?: 0
             val seasonSaves = sSeed?.seasonSaves ?: 0
+            val seasonYellowCards = sSeed?.seasonYellowCards ?: 0
+            val seasonFouls = sSeed?.seasonFouls ?: 0
             val seasonAppearances = sSeed?.seasonAppearances ?: logs.size
+
+            val avgMinutes = when {
+                logs.any { it.effectiveMinutes > 0 } ->
+                    logs.map { it.effectiveMinutes }.filter { it > 0 }.average().roundToInt().coerceIn(1, 95)
+                (sSeed?.seasonMinutes ?: 0) > 0 && seasonAppearances > 0 ->
+                    ((sSeed!!.seasonMinutes.toDouble() / seasonAppearances).roundToInt()).coerceIn(1, 95)
+                curStats != null && curStats.effectiveMinutes > 0 -> curStats.effectiveMinutes
+                seasonAppearances > 0 -> if (position == "POR") 90 else 72
+                else -> 0
+            }
+
+            val recentXg = ((logs.sumOf { it.effectiveXg }) * 100.0).roundToInt() / 100.0
+            val derivedSeasonXg = seasonShotsOnTarget * 0.28 +
+                (seasonShots - seasonShotsOnTarget).coerceAtLeast(0) * 0.06
+            val seasonXgRaw = sSeed?.seasonXg?.takeIf { it > 0.0 } ?: derivedSeasonXg
+            val seasonXg = (maxOf(seasonXgRaw, recentXg) * 100.0).roundToInt() / 100.0
+
+            val isGk = position == "POR" || position == "GK"
+            val gkInsideBoxPct = if (isGk) {
+                val savesBox = (curStats?.savesInsideBox ?: 0) + logs.sumOf { it.savesInsideBox } + (sSeed?.seasonSavesInsideBox ?: 0)
+                val facedBox = (curStats?.shotsFacedInsideBox ?: 0) + logs.sumOf { it.shotsFacedInsideBox } + (sSeed?.seasonShotsFacedInsideBox ?: 0)
+                val logSaves = (curStats?.saves ?: 0) + logs.sumOf { it.saves }
+                val logConceded = (curStats?.goalsConceded ?: 0) + logs.sumOf { it.goalsConceded }
+                when {
+                    facedBox > 0 -> ((savesBox.toDouble() / facedBox) * 100.0).roundToInt().coerceIn(35, 96)
+                    logSaves + logConceded > 0 -> ((logSaves.toDouble() / (logSaves + logConceded * 0.88)) * 100.0).roundToInt().coerceIn(40, 95)
+                    seasonSaves > 0 && seasonAppearances > 0 -> ((seasonSaves.toDouble() / (seasonSaves + seasonAppearances * 0.92)) * 100.0).roundToInt().coerceIn(48, 92)
+                    else -> 0
+                }
+            } else 0
+
+            val injuryMatch = injuryById[playerId]
+                ?: injuryByName[name.trim().lowercase()]
+                ?: injuryByName[shortName.trim().lowercase()]
+            val fitnessDoubtLabel = when (injuryMatch?.status) {
+                PlayerInjuryStatus.OUT -> "Baja Confirmada"
+                PlayerInjuryStatus.SUSPENDED -> "Suspendido"
+                PlayerInjuryStatus.DOUBTFUL, PlayerInjuryStatus.DAY_TO_DAY -> "Duda Física"
+                null -> ""
+            }
+
+            val suspensionRisk = (seasonYellowCards >= 4 && (seasonYellowCards % 5 == 4 || seasonYellowCards >= 4)) ||
+                logs.sumOf { it.yellowCards } >= 2
+
+            val zoneLabel = when (position) {
+                "POR", "GK" -> "Área Propia y Salida"
+                "DEF" -> "Zaga Central / Banda"
+                "MED" -> "Mediocampo y 3/4"
+                "DEL" -> "Área Rival y Media Luna"
+                else -> "Zona Mixta"
+            }
 
             val curImpact = curStats?.impactScore ?: 0.0
             val rankScore = if (curStats != null) {
@@ -2195,24 +3018,75 @@ class FootballRepository {
                 seasonAssists = seasonAssists,
                 seasonShots = seasonShots,
                 seasonShotsOnTarget = seasonShotsOnTarget,
-                seasonFouls = sSeed?.seasonFouls ?: 0,
-                seasonYellowCards = sSeed?.seasonYellowCards ?: 0,
+                seasonFouls = seasonFouls,
+                seasonYellowCards = seasonYellowCards,
                 seasonRedCards = sSeed?.seasonRedCards ?: 0,
                 seasonSaves = seasonSaves,
                 currentMatchStats = curStats,
                 recentMatches = logs,
                 highlightTag = badge,
-                impactRankScore = rankScore
+                impactRankScore = rankScore,
+                avgMinutesPerGame = avgMinutes,
+                recentExpectedGoals = recentXg,
+                seasonExpectedGoals = seasonXg,
+                goalkeeperInsideBoxSavePct = gkInsideBoxPct,
+                suspensionRiskBadge = suspensionRisk,
+                fitnessDoubtLabel = fitnessDoubtLabel,
+                heatmapZoneLabel = zoneLabel
             )
         }
 
-        built.sortedWith(
-            compareByDescending<FeaturedPlayerSummary> { it.impactRankScore }
-                .thenByDescending { it.seasonGoals }
-                .thenByDescending { it.seasonAssists }
-                .thenByDescending { it.recentMatches.size }
-                .thenBy { it.name }
-        )
+        // Designate team's Penalty Taker & Corner Taker badges cleanly
+        val outfieldCandidates = rawBuilt.filter { it.position != "POR" && it.position != "GK" }
+        val penaltyTakerId = outfieldCandidates.maxByOrNull { p ->
+            val nameLow = p.name.trim().lowercase()
+            val shortLow = p.shortName.trim().lowercase()
+            val eventHit = if (penaltyEventNames.any { it in nameLow || shortLow in it }) 100.0 else 0.0
+            val seasonPen = (seasonById[p.id]?.seasonPenaltyGoals ?: 0) * 40.0 +
+                p.recentMatches.sumOf { it.penaltyGoals } * 45.0
+            val posBonus = when (p.position) {
+                "DEL" -> 4.0
+                "MED" -> 2.5
+                else -> 0.5
+            }
+            eventHit + seasonPen + p.seasonGoals * 3.0 + p.recentMatches.sumOf { it.goals } * 2.5 + posBonus
+        }?.takeIf { p ->
+            p.seasonGoals > 0 || p.recentMatches.sumOf { it.goals } > 0 ||
+                (seasonById[p.id]?.seasonPenaltyGoals ?: 0) > 0 || p.impactRankScore > 3.0
+        }?.id
+
+        val cornerTakerId = outfieldCandidates.maxByOrNull { p ->
+            val crosses = (seasonById[p.id]?.seasonCrossesOrKeyPasses ?: 0) +
+                p.recentMatches.sumOf { it.crossesOrCorners }
+            val passes = p.recentMatches.sumOf { it.accuratePasses }
+            val posBonus = when (p.position) {
+                "MED" -> 5.0
+                "DEF" -> 2.2
+                "DEL" -> 1.5
+                else -> 0.0
+            }
+            val notPrimaryStrikerBias = if (p.id == penaltyTakerId && p.position == "DEL") -2.0 else 0.0
+            crosses * 2.5 + p.seasonAssists * 4.0 + p.recentMatches.sumOf { it.assists } * 4.5 +
+                passes * 0.08 + posBonus + notPrimaryStrikerBias
+        }?.takeIf { p ->
+            p.seasonAssists > 0 || p.recentMatches.sumOf { it.assists } > 0 ||
+                p.recentMatches.sumOf { it.accuratePasses } >= 15 || p.impactRankScore > 2.5
+        }?.id
+
+        rawBuilt
+            .map { player ->
+                player.copy(
+                    penaltyTakerBadge = player.id == penaltyTakerId,
+                    cornerTakerBadge = player.id == cornerTakerId
+                )
+            }
+            .sortedWith(
+                compareByDescending<FeaturedPlayerSummary> { it.impactRankScore }
+                    .thenByDescending { it.seasonGoals }
+                    .thenByDescending { it.seasonAssists }
+                    .thenByDescending { it.recentMatches.size }
+                    .thenBy { it.name }
+            )
     }
 
     private fun selectFeaturedPlayers(
@@ -2358,7 +3232,13 @@ class FootballRepository {
                     seasonFouls = (statMap["foulsCommitted"] ?: 0.0).toInt(),
                     seasonYellowCards = (statMap["yellowCards"] ?: 0.0).toInt(),
                     seasonRedCards = (statMap["redCards"] ?: 0.0).toInt(),
-                    seasonSaves = (statMap["saves"] ?: 0.0).toInt()
+                    seasonSaves = (statMap["saves"] ?: 0.0).toInt(),
+                    seasonMinutes = (statMap["minutesPlayed"] ?: statMap["timePlayed"] ?: statMap["minutes"] ?: 0.0).toInt(),
+                    seasonXg = statMap["expectedGoals"] ?: statMap["xg"] ?: 0.0,
+                    seasonPenaltyGoals = (statMap["penaltyGoals"] ?: statMap["penaltiesScored"] ?: statMap["penaltyKicksScored"] ?: 0.0).toInt(),
+                    seasonCrossesOrKeyPasses = (statMap["accurateCrosses"] ?: statMap["keyPasses"] ?: statMap["wonCorners"] ?: 0.0).toInt(),
+                    seasonSavesInsideBox = (statMap["savedShotsInsideBox"] ?: statMap["savesInsideBox"] ?: 0.0).toInt(),
+                    seasonShotsFacedInsideBox = (statMap["shotsFacedInsideBox"] ?: 0.0).toInt()
                 )
             )
         }
@@ -2443,6 +3323,13 @@ class FootballRepository {
             val saves = (statMap["saves"] ?: 0.0).toInt()
             val conceded = (statMap["goalsConceded"] ?: 0.0).toInt()
             val appearances = (statMap["appearances"] ?: 0.0).toInt()
+            val minutes = (statMap["minutesPlayed"] ?: statMap["timePlayed"] ?: statMap["minutes"] ?: 0.0).toInt()
+            val xgVal = statMap["expectedGoals"] ?: statMap["xg"]
+            val ratingVal = statMap["rating"] ?: statMap["matchRating"]
+            val savesInBox = (statMap["savedShotsInsideBox"] ?: statMap["savesInsideBox"] ?: 0.0).toInt()
+            val shotsFacedInBox = (statMap["shotsFacedInsideBox"] ?: 0.0).toInt()
+            val crossesCorners = (statMap["accurateCrosses"] ?: statMap["keyPasses"] ?: statMap["wonCorners"] ?: 0.0).toInt()
+            val penGoals = (statMap["penaltyGoals"] ?: statMap["penaltiesScored"] ?: statMap["penaltyKicksScored"] ?: 0.0).toInt()
 
             val participated = starter || subbedIn || active || appearances > 0 ||
                 goals > 0 || assists > 0 || shots > 0 || accuratePasses > 0 ||
@@ -2477,7 +3364,14 @@ class FootballRepository {
                         yellowCards = yellows,
                         redCards = reds,
                         saves = saves,
-                        goalsConceded = conceded
+                        goalsConceded = conceded,
+                        minutesPlayed = minutes,
+                        expectedGoals = xgVal,
+                        matchRating = ratingVal,
+                        savesInsideBox = savesInBox,
+                        shotsFacedInsideBox = shotsFacedInBox,
+                        crossesOrCorners = crossesCorners,
+                        penaltyGoals = penGoals
                     ),
                     participated = participated
                 )
@@ -2609,8 +3503,12 @@ class FootballRepository {
             }
         }
 
-        // Supplement with direct meetings found in recent team schedule if not already present
-        homeForm?.matches?.forEach { rm ->
+        // Supplement with direct meetings found in recent team schedule (including home/away history) if not already present
+        val extraCandidates = (homeForm?.matches.orEmpty() +
+            homeForm?.recentHomeMatches.orEmpty() +
+            homeForm?.recentAwayMatches.orEmpty())
+            .distinctBy { it.eventId }
+        extraCandidates.forEach { rm ->
             if (rm.eventId.isNotBlank() &&
                 rm.eventId != currentEventId &&
                 !meetings.containsKey(rm.eventId) &&
@@ -2630,7 +3528,7 @@ class FootballRepository {
                 meetings[rm.eventId] = HeadToHeadMatch(
                     eventId = rm.eventId,
                     dateDisplay = rm.dateDisplay,
-                    dateIso = rm.dateDisplay,
+                    dateIso = rm.dateIso.ifBlank { rm.dateDisplay },
                     competitionName = rm.competitionName,
                     homeTeamId = hId,
                     homeTeamName = hName,
@@ -2645,7 +3543,7 @@ class FootballRepository {
 
         val sorted = meetings.values
             .sortedByDescending { it.dateIso }
-            .take(6)
+            .take(5)
 
         if (sorted.isEmpty()) return null
 

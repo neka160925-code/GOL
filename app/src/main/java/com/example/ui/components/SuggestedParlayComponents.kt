@@ -27,10 +27,10 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SportsFootball
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ParlayLeg
 import com.example.data.ParlayRiskTier
+import com.example.data.SportMode
 import com.example.data.SuggestedParlayLeg
 import com.example.data.SuggestedParlayTicket
 import com.example.ui.theme.AmberGold
@@ -70,6 +71,7 @@ import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import java.util.Locale
 
 @Composable
@@ -80,6 +82,7 @@ fun SuggestedParlaysContent(
     onRefreshSuggestions: () -> Unit,
     onLoadIntoEvaluator: (List<ParlayLeg>) -> Unit,
     onAppendToEvaluator: (List<ParlayLeg>) -> Unit,
+    selectedSport: SportMode = SportMode.SOCCER,
     modifier: Modifier = Modifier
 ) {
     var selectedTier by remember { mutableStateOf<ParlayRiskTier?>(null) }
@@ -187,12 +190,17 @@ fun SuggestedParlaysContent(
                 items(ParlayRiskTier.entries) { tier ->
                     val count = tickets.count { it.tier == tier }
                     val accent = tierAccentColor(tier)
+                    val tierLabel = when {
+                        selectedSport == SportMode.AMERICAN_FOOTBALL && tier == ParlayRiskTier.MULTI_RESULT -> "Gana / +3.5"
+                        selectedSport == SportMode.AMERICAN_FOOTBALL && tier == ParlayRiskTier.GOALS_CORNERS -> "Altas Puntos"
+                        else -> tier.label
+                    }
                     FilterChip(
                         selected = selectedTier == tier,
                         onClick = { selectedTier = if (selectedTier == tier) null else tier },
                         label = {
                             Text(
-                                text = if (count > 0) "${tier.label} ($count)" else tier.label,
+                                text = if (count > 0) "$tierLabel ($count)" else tierLabel,
                                 style = MaterialTheme.typography.labelMedium
                             )
                         },
@@ -209,25 +217,10 @@ fun SuggestedParlaysContent(
         when {
             isLoadingCandidates && tickets.isEmpty() -> {
                 item {
-                    Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = CarbonSurface,
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            CircularProgressIndicator(color = TurfEmerald)
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = "Buscando partidos y armando parleys sugeridos...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
+                    CompactAiShimmerCard(
+                        message = "Buscando partidos y armando parleys sugeridos...",
+                        accentColor = TurfEmerald
+                    )
                 }
             }
 
@@ -236,7 +229,7 @@ fun SuggestedParlaysContent(
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = CarbonSurface,
-                        border = BorderStroke(1.dp, BorderSubtle),
+                        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.45f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -244,7 +237,11 @@ fun SuggestedParlaysContent(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
-                                imageVector = Icons.Default.SportsSoccer,
+                                imageVector = if (selectedSport == SportMode.AMERICAN_FOOTBALL) {
+                                    Icons.Default.SportsFootball
+                                } else {
+                                    Icons.Default.SportsSoccer
+                                },
                                 contentDescription = null,
                                 tint = AmberGold,
                                 modifier = Modifier.size(34.dp)
@@ -274,6 +271,7 @@ fun SuggestedParlaysContent(
                 items(visibleTickets, key = { it.id }) { ticket ->
                     SuggestedParlayCard(
                         ticket = ticket,
+                        selectedSport = selectedSport,
                         onLoadIntoEvaluator = {
                             onLoadIntoEvaluator(ticket.legs.map { it.toParlayLeg() })
                         },
@@ -292,6 +290,7 @@ fun SuggestedParlaysContent(
 @Composable
 private fun SuggestedParlayCard(
     ticket: SuggestedParlayTicket,
+    selectedSport: SportMode = SportMode.SOCCER,
     onLoadIntoEvaluator: () -> Unit,
     onAppendToEvaluator: () -> Unit
 ) {
@@ -300,7 +299,11 @@ private fun SuggestedParlayCard(
         ParlayRiskTier.CONSERVATIVE -> Icons.Default.Security
         ParlayRiskTier.BALANCED -> Icons.Default.Bolt
         ParlayRiskTier.MULTI_RESULT -> Icons.Default.Layers
-        ParlayRiskTier.GOALS_CORNERS -> Icons.Default.SportsSoccer
+        ParlayRiskTier.GOALS_CORNERS -> if (selectedSport == SportMode.AMERICAN_FOOTBALL) {
+            Icons.Default.SportsFootball
+        } else {
+            Icons.Default.SportsSoccer
+        }
         ParlayRiskTier.HIGH_ODDS -> Icons.Default.LocalFireDepartment
     }
 

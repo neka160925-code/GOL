@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BettingMarketOption
 import com.example.data.FootballMatch
+import com.example.data.SportMode
 import com.example.data.VenueSplitStats
 import com.example.data.probabilityFor
 import com.example.ui.theme.AmberGold
@@ -70,8 +71,13 @@ fun ExpandedMarketsCard(
     modifier: Modifier = Modifier
 ) {
     val exp = match.prediction.expandedMarkets
+    val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
     var selectedSection by remember(match.id) { mutableIntStateOf(0) }
-    val sections = listOf("Goles O/U", "1.ª Mitad", "Hándicap", "Córners")
+    val sections = if (isAmerican) {
+        listOf("Puntos O/U", "1.ª Mitad", "Spread", "Proyección")
+    } else {
+        listOf("Goles O/U", "1.ª Mitad", "Hándicap", "Córners")
+    }
 
     Surface(
         modifier = modifier
@@ -79,7 +85,7 @@ fun ExpandedMarketsCard(
             .testTag("expanded_markets_card"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -96,7 +102,7 @@ fun ExpandedMarketsCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Mercados Ampliados",
+                        text = if (isAmerican) "Mercados NFL / NCAA" else "Mercados Ampliados",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -149,70 +155,137 @@ fun ExpandedMarketsCard(
 
             Spacer(Modifier.height(12.dp))
 
-            when (selectedSection) {
-                0 -> {
-                    MarketProbRow("Más de 0.5 Goles", exp.over05Prob, TurfEmerald)
-                    MarketProbRow("Más de 1.5 Goles", exp.over15Prob, TurfEmerald)
-                    MarketProbRow("Más de 2.5 Goles", match.prediction.over25Prob, TacticalCyan)
-                    MarketProbRow("Menos de 2.5 Goles", exp.under25Prob, AmberGold)
-                    MarketProbRow("Más de 3.5 Goles", exp.over35Prob, TacticalCyan)
-                    MarketProbRow("Ambos Equipos Marcan (BTTS)", match.prediction.bttsProb, TurfEmerald)
-                }
-
-                1 -> {
-                    MarketProbRow("Gol en 1.ª Mitad (+0.5 1T)", exp.htOver05Prob, TurfEmerald)
-                    MarketProbRow("Más de 1.5 Goles en 1.ª Mitad", exp.htOver15Prob, TacticalCyan)
-                    HorizontalDivider(
-                        color = BorderSubtle.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                    MarketProbRow("Gana 1.ª Mitad: ${match.homeTeam.shortName}", exp.htHomeWinProb, TurfEmerald)
-                    MarketProbRow("Empate en 1.ª Mitad (X 1T)", exp.htDrawProb, AmberGold)
-                    MarketProbRow("Gana 1.ª Mitad: ${match.awayTeam.shortName}", exp.htAwayWinProb, TacticalCyan)
-                }
-
-                2 -> {
-                    MarketProbRow("${match.homeTeam.shortName} Sin Empate (DNB / AH 0)", exp.ahHomeDnbProb, TurfEmerald)
-                    MarketProbRow("${match.awayTeam.shortName} Sin Empate (DNB / AH 0)", exp.ahAwayDnbProb, TacticalCyan)
-                    HorizontalDivider(
-                        color = BorderSubtle.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                    MarketProbRow("${match.homeTeam.shortName} -0.5 (Gana)", exp.ahHomeMinus05Prob, TurfEmerald)
-                    MarketProbRow("${match.homeTeam.shortName} -1.5 (Gana por ≥2)", exp.ahHomeMinus15Prob, TurfEmerald)
-                    MarketProbRow("${match.homeTeam.shortName} +0.5 (1X)", exp.ahHomePlus05Prob, AmberGold)
-                    MarketProbRow("${match.awayTeam.shortName} -1.5 (Gana por ≥2)", exp.ahAwayMinus15Prob, TacticalCyan)
-                    MarketProbRow("${match.awayTeam.shortName} +0.5 (X2)", exp.ahAwayPlus05Prob, AmberGold)
-                }
-
-                else -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        MetricPill(
-                            label = "Córners ${match.homeTeam.abbreviation}",
-                            value = String.format(Locale.US, "%.1f", exp.expectedHomeCorners),
-                            accent = TurfEmerald,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricPill(
-                            label = "Total Esperado",
-                            value = String.format(Locale.US, "%.1f", exp.expectedHomeCorners + exp.expectedAwayCorners),
-                            accent = AmberGold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricPill(
-                            label = "Córners ${match.awayTeam.abbreviation}",
-                            value = String.format(Locale.US, "%.1f", exp.expectedAwayCorners),
-                            accent = TacticalCyan,
-                            modifier = Modifier.weight(1f)
-                        )
+            if (isAmerican) {
+                when (selectedSection) {
+                    0 -> {
+                        MarketProbRow("Más de 41.5 Puntos Totales", exp.nflTotalOver415Prob, TurfEmerald)
+                        MarketProbRow("Más de 44.5 Puntos Totales", exp.nflTotalOver445Prob, TacticalCyan)
+                        MarketProbRow("Menos de 44.5 Puntos Totales", exp.nflTotalUnder445Prob, AmberGold)
+                        MarketProbRow("Más de 48.5 Puntos Totales", exp.nflTotalOver485Prob, TacticalCyan)
+                        MarketProbRow("Ambos Equipos ≥ 14 Puntos", match.prediction.bttsProb, TurfEmerald)
                     }
-                    Spacer(Modifier.height(10.dp))
-                    MarketProbRow("Más de 8.5 Tiros de Esquina", exp.cornersOver85Prob, TurfEmerald)
-                    MarketProbRow("Más de 9.5 Tiros de Esquina", exp.cornersOver95Prob, TacticalCyan)
-                    MarketProbRow("Más de 10.5 Tiros de Esquina", exp.cornersOver105Prob, AmberGold)
+
+                    1 -> {
+                        MarketProbRow("Más de 21.5 Puntos en 1.ª Mitad", exp.nflFirstHalfOver215Prob, TurfEmerald)
+                        MarketProbRow("Más de 1.5 Touchdowns en 1.ª Mitad", exp.htOver15Prob, TacticalCyan)
+                        HorizontalDivider(
+                            color = BorderSubtle.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                        MarketProbRow("Lidera al Medio Tiempo: ${match.homeTeam.shortName}", exp.htHomeWinProb, TurfEmerald)
+                        MarketProbRow("Empate al Medio Tiempo", exp.htDrawProb, AmberGold)
+                        MarketProbRow("Lidera al Medio Tiempo: ${match.awayTeam.shortName}", exp.htAwayWinProb, TacticalCyan)
+                    }
+
+                    2 -> {
+                        MarketProbRow("${match.homeTeam.shortName} -3.5 Pts (Spread)", exp.nflSpreadHomeMinus35Prob, TurfEmerald)
+                        MarketProbRow("${match.homeTeam.shortName} +3.5 Pts (Cobertura)", exp.nflSpreadHomePlus35Prob, AmberGold)
+                        HorizontalDivider(
+                            color = BorderSubtle.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                        MarketProbRow("${match.awayTeam.shortName} -3.5 Pts (Spread)", exp.nflSpreadAwayMinus35Prob, TacticalCyan)
+                        MarketProbRow("${match.awayTeam.shortName} +3.5 Pts (Cobertura)", exp.nflSpreadAwayPlus35Prob, AmberGold)
+                        MarketProbRow("${match.homeTeam.shortName} Gana Directo (ML)", match.prediction.homeWinProb, TurfEmerald)
+                        MarketProbRow("${match.awayTeam.shortName} Gana Directo (ML)", match.prediction.awayWinProb, TacticalCyan)
+                    }
+
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetricPill(
+                                label = "Proy. ${match.homeTeam.abbreviation}",
+                                value = "${String.format(Locale.US, "%.1f", match.prediction.expectedHomeGoals)} pts",
+                                accent = TurfEmerald,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricPill(
+                                label = "Total Proy.",
+                                value = "${String.format(Locale.US, "%.1f", match.prediction.expectedHomeGoals + match.prediction.expectedAwayGoals)} pts",
+                                accent = AmberGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricPill(
+                                label = "Proy. ${match.awayTeam.abbreviation}",
+                                value = "${String.format(Locale.US, "%.1f", match.prediction.expectedAwayGoals)} pts",
+                                accent = TacticalCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        MarketProbRow("Prob. Victoria ${match.homeTeam.shortName}", match.prediction.homeWinProb, TurfEmerald)
+                        MarketProbRow("Prob. Victoria ${match.awayTeam.shortName}", match.prediction.awayWinProb, TacticalCyan)
+                        MarketProbRow("Posible Prórroga (Empate 60')", match.prediction.drawProb, AmberGold)
+                    }
+                }
+            } else {
+                when (selectedSection) {
+                    0 -> {
+                        MarketProbRow("Más de 0.5 Goles", exp.over05Prob, TurfEmerald)
+                        MarketProbRow("Más de 1.5 Goles", exp.over15Prob, TurfEmerald)
+                        MarketProbRow("Más de 2.5 Goles", match.prediction.over25Prob, TacticalCyan)
+                        MarketProbRow("Menos de 2.5 Goles", exp.under25Prob, AmberGold)
+                        MarketProbRow("Más de 3.5 Goles", exp.over35Prob, TacticalCyan)
+                        MarketProbRow("Ambos Equipos Marcan (BTTS)", match.prediction.bttsProb, TurfEmerald)
+                    }
+
+                    1 -> {
+                        MarketProbRow("Gol en 1.ª Mitad (+0.5 1T)", exp.htOver05Prob, TurfEmerald)
+                        MarketProbRow("Más de 1.5 Goles en 1.ª Mitad", exp.htOver15Prob, TacticalCyan)
+                        HorizontalDivider(
+                            color = BorderSubtle.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                        MarketProbRow("Gana 1.ª Mitad: ${match.homeTeam.shortName}", exp.htHomeWinProb, TurfEmerald)
+                        MarketProbRow("Empate en 1.ª Mitad (X 1T)", exp.htDrawProb, AmberGold)
+                        MarketProbRow("Gana 1.ª Mitad: ${match.awayTeam.shortName}", exp.htAwayWinProb, TacticalCyan)
+                    }
+
+                    2 -> {
+                        MarketProbRow("${match.homeTeam.shortName} Sin Empate (DNB / AH 0)", exp.ahHomeDnbProb, TurfEmerald)
+                        MarketProbRow("${match.awayTeam.shortName} Sin Empate (DNB / AH 0)", exp.ahAwayDnbProb, TacticalCyan)
+                        HorizontalDivider(
+                            color = BorderSubtle.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                        MarketProbRow("${match.homeTeam.shortName} -0.5 (Gana)", exp.ahHomeMinus05Prob, TurfEmerald)
+                        MarketProbRow("${match.homeTeam.shortName} -1.5 (Gana por ≥2)", exp.ahHomeMinus15Prob, TurfEmerald)
+                        MarketProbRow("${match.homeTeam.shortName} +0.5 (1X)", exp.ahHomePlus05Prob, AmberGold)
+                        MarketProbRow("${match.awayTeam.shortName} -1.5 (Gana por ≥2)", exp.ahAwayMinus15Prob, TacticalCyan)
+                        MarketProbRow("${match.awayTeam.shortName} +0.5 (X2)", exp.ahAwayPlus05Prob, AmberGold)
+                    }
+
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetricPill(
+                                label = "Córners ${match.homeTeam.abbreviation}",
+                                value = String.format(Locale.US, "%.1f", exp.expectedHomeCorners),
+                                accent = TurfEmerald,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricPill(
+                                label = "Total Esperado",
+                                value = String.format(Locale.US, "%.1f", exp.expectedHomeCorners + exp.expectedAwayCorners),
+                                accent = AmberGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricPill(
+                                label = "Córners ${match.awayTeam.abbreviation}",
+                                value = String.format(Locale.US, "%.1f", exp.expectedAwayCorners),
+                                accent = TacticalCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        MarketProbRow("Más de 8.5 Tiros de Esquina", exp.cornersOver85Prob, TurfEmerald)
+                        MarketProbRow("Más de 9.5 Tiros de Esquina", exp.cornersOver95Prob, TacticalCyan)
+                        MarketProbRow("Más de 10.5 Tiros de Esquina", exp.cornersOver105Prob, AmberGold)
+                    }
                 }
             }
         }
@@ -274,23 +347,28 @@ fun ValueBetCalculatorCard(
     onAddToParlay: ((BettingMarketOption, Double) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val quickMarkets = remember {
-        listOf(
-            BettingMarketOption.HOME_WIN,
-            BettingMarketOption.DRAW,
-            BettingMarketOption.AWAY_WIN,
-            BettingMarketOption.DOUBLE_1X,
-            BettingMarketOption.DOUBLE_X2,
-            BettingMarketOption.DNB_HOME,
-            BettingMarketOption.DNB_AWAY,
-            BettingMarketOption.OVER_15,
-            BettingMarketOption.OVER_25,
-            BettingMarketOption.UNDER_25,
-            BettingMarketOption.BTTS_YES,
-            BettingMarketOption.HT_OVER_05,
-            BettingMarketOption.CORNERS_OVER_85,
-            BettingMarketOption.CORNERS_OVER_95
-        )
+    val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
+    val quickMarkets = remember(match.sport) {
+        if (isAmerican) {
+            BettingMarketOption.optionsForSport(SportMode.AMERICAN_FOOTBALL)
+        } else {
+            listOf(
+                BettingMarketOption.HOME_WIN,
+                BettingMarketOption.DRAW,
+                BettingMarketOption.AWAY_WIN,
+                BettingMarketOption.DOUBLE_1X,
+                BettingMarketOption.DOUBLE_X2,
+                BettingMarketOption.DNB_HOME,
+                BettingMarketOption.DNB_AWAY,
+                BettingMarketOption.OVER_15,
+                BettingMarketOption.OVER_25,
+                BettingMarketOption.UNDER_25,
+                BettingMarketOption.BTTS_YES,
+                BettingMarketOption.HT_OVER_05,
+                BettingMarketOption.CORNERS_OVER_85,
+                BettingMarketOption.CORNERS_OVER_95
+            )
+        }
     }
 
     var selectedMarket by remember(match.id) { mutableStateOf(BettingMarketOption.HOME_WIN) }
@@ -340,7 +418,7 @@ fun ValueBetCalculatorCard(
             .testTag("value_bet_calculator_card"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.4f))
+        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.50f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -358,7 +436,11 @@ fun ValueBetCalculatorCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Compara la cuota de tu casa de apuestas contra Poisson",
+                        text = if (isAmerican) {
+                            "Compara la cuota contra el modelo cuantitativo NFL/NCAA"
+                        } else {
+                            "Compara la cuota de tu casa de apuestas contra Poisson"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -593,7 +675,7 @@ fun HomeAwayMarketTrendsSection(
             .testTag("home_away_market_trends_section"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.48f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -665,6 +747,7 @@ fun HomeAwayMarketTrendsSection(
                     venueLabel = if (!showOppositeVenue) "En Casa" else "De Visita",
                     split = leftSplit,
                     accent = TurfEmerald,
+                    isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL,
                     modifier = Modifier.weight(1f)
                 )
                 VenueSplitCard(
@@ -672,6 +755,7 @@ fun HomeAwayMarketTrendsSection(
                     venueLabel = if (!showOppositeVenue) "De Visita" else "En Casa",
                     split = rightSplit,
                     accent = TacticalCyan,
+                    isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -685,13 +769,14 @@ private fun VenueSplitCard(
     venueLabel: String,
     split: VenueSplitStats?,
     accent: Color,
+    isAmericanFootball: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
         color = CarbonElevated,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.48f))
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -735,16 +820,28 @@ private fun VenueSplitCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "Prom. GF ${split.avgGoalsFor} | GC ${split.avgGoalsAgainst}",
+                    text = if (isAmericanFootball) {
+                        "Prom. PF ${split.avgGoalsFor} | PC ${split.avgGoalsAgainst}"
+                    } else {
+                        "Prom. GF ${split.avgGoalsFor} | GC ${split.avgGoalsAgainst}"
+                    },
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(8.dp))
-                SplitRateBar("Marca ≥1 gol", split.scoredOver05RatePct, accent)
-                SplitRateBar("Más de 1.5", split.over15RatePct, accent)
-                SplitRateBar("Más de 2.5", split.over25RatePct, AmberGold)
-                SplitRateBar("Ambos Marcan", split.bttsRatePct, TacticalCyan)
-                SplitRateBar("Portería a 0", split.cleanSheetRatePct, TurfEmerald)
+                if (isAmericanFootball) {
+                    SplitRateBar("Anota ≥20 pts", split.scoredOver05RatePct, accent)
+                    SplitRateBar("+41.5 Pts Tot.", split.over15RatePct, accent)
+                    SplitRateBar("+44.5 Pts Tot.", split.over25RatePct, AmberGold)
+                    SplitRateBar("Ambos ≥14 pts", split.bttsRatePct, TacticalCyan)
+                    SplitRateBar("Def. ≤17 pts", split.cleanSheetRatePct, TurfEmerald)
+                } else {
+                    SplitRateBar("Marca ≥1 gol", split.scoredOver05RatePct, accent)
+                    SplitRateBar("Más de 1.5", split.over15RatePct, accent)
+                    SplitRateBar("Más de 2.5", split.over25RatePct, AmberGold)
+                    SplitRateBar("Ambos Marcan", split.bttsRatePct, TacticalCyan)
+                    SplitRateBar("Portería a 0", split.cleanSheetRatePct, TurfEmerald)
+                }
             }
         }
     }

@@ -46,7 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -54,8 +56,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.LeagueCategory
+import com.example.data.SportMode
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
+import com.example.ui.components.AiAnalysisShimmerSkeleton
 import com.example.ui.components.AiPredictionSection
 import com.example.ui.components.ExpandedMarketsCard
 import com.example.ui.components.HomeAwayMarketTrendsSection
@@ -68,6 +72,7 @@ import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import com.example.viewmodel.PredictorLabUiState
 
 @Composable
@@ -82,6 +87,7 @@ fun PredictorLabScreen(
     onOpenAccuracyHistory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 24.dp),
@@ -156,7 +162,7 @@ fun PredictorLabScreen(
                     .testTag("predictor_accuracy_banner"),
                 shape = RoundedCornerShape(14.dp),
                 color = CarbonSurface,
-                border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.4f))
+                border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.58f))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
@@ -248,13 +254,19 @@ fun PredictorLabScreen(
 
         if (uiState.isLoadingTeams) {
             item {
-                Box(
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 32.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 16.dp),
+                    shape = MaterialTheme.shapes.large,
+                    color = CarbonSurface,
+                    border = BorderStroke(1.dp, cyberPitchBorderBrush(0.45f))
                 ) {
-                    CircularProgressIndicator(color = TurfEmerald)
+                    AiAnalysisShimmerSkeleton(
+                        accentColor = TurfEmerald,
+                        statusLabel = "Cargando clubes y tabla de posiciones...",
+                        modifier = Modifier.padding(16.dp)
+                    )
                 }
             }
         } else if (uiState.teams.isEmpty()) {
@@ -275,7 +287,7 @@ fun PredictorLabScreen(
                         .padding(horizontal = 16.dp),
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
-                    border = BorderStroke(1.dp, BorderSubtle)
+                    border = BorderStroke(1.dp, cyberPitchBorderBrush(0.55f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -295,7 +307,10 @@ fun PredictorLabScreen(
                         )
 
                         IconButton(
-                            onClick = onSwapTeams,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSwapTeams()
+                            },
                             modifier = Modifier
                                 .padding(horizontal = 4.dp)
                                 .minimumInteractiveComponentSize()
@@ -357,7 +372,10 @@ fun PredictorLabScreen(
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         AiPredictionSection(
                             aiState = uiState.aiState,
-                            onAnalyzeClick = onAnalyzeWithAi
+                            onAnalyzeClick = onAnalyzeWithAi,
+                            isAmericanFootball = simMatch.sport == SportMode.AMERICAN_FOOTBALL,
+                            homeTeamShortName = simMatch.homeTeam.shortName,
+                            awayTeamShortName = simMatch.awayTeam.shortName
                         )
                     }
                 }
@@ -385,7 +403,7 @@ private fun TeamSelectorBox(
                 .clickable { expanded = true },
             shape = RoundedCornerShape(14.dp),
             color = CarbonElevated,
-            border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.62f))
         ) {
             Column(
                 modifier = Modifier.padding(10.dp),

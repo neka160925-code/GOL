@@ -30,11 +30,13 @@ class FavoritesPreferencesRepository(private val context: Context) {
         val FAVORITE_TEAM_IDS = stringSetPreferencesKey("favorite_team_ids")
         val FAVORITE_LEAGUE_SLUGS = stringSetPreferencesKey("favorite_league_slugs")
         val FAVORITE_TEAMS_META_JSON = stringPreferencesKey("favorite_teams_meta_json")
+        val SCHEDULED_ALERT_MATCH_IDS = stringSetPreferencesKey("scheduled_alert_match_ids")
     }
 
     val preferencesFlow: Flow<AlertPreferences> = context.favoritesDataStore.data.map { prefs ->
         val teamIds = prefs[Keys.FAVORITE_TEAM_IDS] ?: emptySet()
         val leagueSlugs = prefs[Keys.FAVORITE_LEAGUE_SLUGS] ?: emptySet()
+        val scheduledIds = prefs[Keys.SCHEDULED_ALERT_MATCH_IDS] ?: emptySet()
         val metaList = parseTeamsMetaJson(prefs[Keys.FAVORITE_TEAMS_META_JSON].orEmpty())
             .filter { it.teamId in teamIds }
 
@@ -48,7 +50,8 @@ class FavoritesPreferencesRepository(private val context: Context) {
             backgroundInstantAlerts = prefs[Keys.BACKGROUND_INSTANT_ALERTS] ?: true,
             favoriteTeamIds = teamIds,
             favoriteLeagueSlugs = leagueSlugs,
-            favoriteTeamsMeta = metaList
+            favoriteTeamsMeta = metaList,
+            scheduledAlertMatchIds = scheduledIds
         )
     }
 
@@ -109,6 +112,15 @@ class FavoritesPreferencesRepository(private val context: Context) {
         context.favoritesDataStore.edit { it[Keys.BACKGROUND_INSTANT_ALERTS] = enabled }
     }
 
+    suspend fun setMatchReminderScheduled(matchId: String, scheduled: Boolean) {
+        if (matchId.isBlank()) return
+        context.favoritesDataStore.edit { prefs ->
+            val current = prefs[Keys.SCHEDULED_ALERT_MATCH_IDS]?.toMutableSet() ?: mutableSetOf()
+            if (scheduled) current.add(matchId) else current.remove(matchId)
+            prefs[Keys.SCHEDULED_ALERT_MATCH_IDS] = current
+        }
+    }
+
     private fun parseTeamsMetaJson(raw: String): List<LeagueTeamOption> {
         if (raw.isBlank()) return emptyList()
         return runCatching {
@@ -121,7 +133,8 @@ class FavoritesPreferencesRepository(private val context: Context) {
                     name = obj.optString("name"),
                     shortName = obj.optString("shortName").ifBlank { obj.optString("name") },
                     logoUrl = obj.optString("logoUrl"),
-                    rank = obj.optInt("rank", 0)
+                    rank = obj.optInt("rank", 0),
+                    leagueSlug = obj.optString("leagueSlug", "")
                 )
             }
         }.getOrDefault(emptyList())
@@ -137,6 +150,7 @@ class FavoritesPreferencesRepository(private val context: Context) {
                     put("shortName", t.shortName)
                     put("logoUrl", t.logoUrl)
                     put("rank", t.rank)
+                    put("leagueSlug", t.leagueSlug)
                 }
             )
         }

@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,19 +35,26 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.background
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
+import com.example.data.LeagueTeamOption
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LivePulseBadge
+import com.example.ui.components.MatchesListShimmerSkeleton
 import com.example.ui.components.MetricPill
 import com.example.ui.components.ProbabilityTriBar
 import com.example.ui.components.TeamCrest
@@ -54,6 +63,7 @@ import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
@@ -65,8 +75,11 @@ fun LiveMatchesScreen(
     uiState: LiveMatchesUiState,
     onRefresh: () -> Unit,
     onMatchClick: (FootballMatch) -> Unit,
+    favoriteTeamIds: Set<String> = emptySet(),
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     Column(modifier = modifier.fillMaxSize()) {
         // Header
         Row(
@@ -109,7 +122,10 @@ fun LiveMatchesScreen(
             }
 
             IconButton(
-                onClick = onRefresh,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRefresh()
+                },
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("live_refresh_btn")
@@ -134,17 +150,7 @@ fun LiveMatchesScreen(
 
         when {
             uiState.isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = LiveCrimson)
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Buscando partidos en directo...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                MatchesListShimmerSkeleton(isLive = true)
             }
 
             uiState.errorMessage != null && uiState.matches.isEmpty() -> {
@@ -219,7 +225,15 @@ fun LiveMatchesScreen(
                     items(uiState.matches, key = { "live_${it.leagueSlug}_${it.id}" }) { match ->
                         LiveMatchCard(
                             match = match,
-                            onClick = { onMatchClick(match) }
+                            favoriteTeamIds = favoriteTeamIds,
+                            onToggleFavoriteTeam = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onToggleFavoriteTeam(it)
+                            },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMatchClick(match)
+                            }
                         )
                     }
                 }
@@ -231,6 +245,8 @@ fun LiveMatchesScreen(
 @Composable
 private fun LiveMatchCard(
     match: FootballMatch,
+    favoriteTeamIds: Set<String> = emptySet(),
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     onClick: () -> Unit
 ) {
     Surface(
@@ -241,9 +257,22 @@ private fun LiveMatchCard(
             .testTag("live_match_card_${match.id}"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.2.dp, LiveCrimson.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.68f)),
         tonalElevation = 4.dp
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            LiveCrimson.copy(alpha = 0.14f),
+                            CarbonSurface,
+                            TacticalCyan.copy(alpha = 0.08f)
+                        )
+                    )
+                )
+        ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -267,64 +296,143 @@ private fun LiveMatchCard(
                 KnockoutStageBadge(stageLabel = match.stageLabel)
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
+
+            val isHomeFav = match.homeTeam.id in favoriteTeamIds
+            val isAwayFav = match.awayTeam.id in favoriteTeamIds
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                Column(
                     modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalAlignment = Alignment.Start
                 ) {
                     TeamCrest(
                         logoUrl = match.homeTeam.logoUrl,
                         abbreviation = match.homeTeam.abbreviation,
-                        size = 40.dp,
+                        size = 38.dp,
                         accentColor = TurfEmerald
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = match.homeTeam.shortName,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = match.homeTeam.shortName,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 16.sp
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        IconButton(
+                            onClick = {
+                                onToggleFavoriteTeam(
+                                    LeagueTeamOption(
+                                        teamId = match.homeTeam.id,
+                                        name = match.homeTeam.name,
+                                        shortName = match.homeTeam.shortName,
+                                        logoUrl = match.homeTeam.logoUrl,
+                                        rank = match.homeStanding?.rank ?: 0,
+                                        leagueSlug = match.leagueSlug
+                                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("live_home_star_${match.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isHomeFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                contentDescription = if (isHomeFav) {
+                                    "Quitar ${match.homeTeam.shortName} de favoritos"
+                                } else {
+                                    "Agregar ${match.homeTeam.shortName} a favoritos"
+                                },
+                                tint = if (isHomeFav) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = CarbonElevated,
-                    border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.45f)),
-                    modifier = Modifier.padding(horizontal = 8.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    color = PitchObsidian.copy(alpha = 0.90f),
+                    border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.65f)),
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 ) {
                     Text(
                         text = "${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0}",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 23.sp,
+                            letterSpacing = 1.sp
+                        ),
                         color = LiveCrimson,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                     )
                 }
 
-                Row(
+                Column(
                     modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End
+                    horizontalAlignment = Alignment.End
                 ) {
-                    Text(
-                        text = match.awayTeam.shortName,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End
-                    )
-                    Spacer(Modifier.width(10.dp))
                     TeamCrest(
                         logoUrl = match.awayTeam.logoUrl,
                         abbreviation = match.awayTeam.abbreviation,
-                        size = 40.dp,
+                        size = 38.dp,
                         accentColor = TacticalCyan
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        IconButton(
+                            onClick = {
+                                onToggleFavoriteTeam(
+                                    LeagueTeamOption(
+                                        teamId = match.awayTeam.id,
+                                        name = match.awayTeam.name,
+                                        shortName = match.awayTeam.shortName,
+                                        logoUrl = match.awayTeam.logoUrl,
+                                        rank = match.awayStanding?.rank ?: 0,
+                                        leagueSlug = match.leagueSlug
+                                    )
+                                )
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("live_away_star_${match.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isAwayFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                contentDescription = if (isAwayFav) {
+                                    "Quitar ${match.awayTeam.shortName} de favoritos"
+                                } else {
+                                    "Agregar ${match.awayTeam.shortName} a favoritos"
+                                },
+                                tint = if (isAwayFav) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = match.awayTeam.shortName,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 16.sp
+                            ),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
                 }
             }
 
@@ -409,6 +517,7 @@ private fun LiveMatchCard(
                     )
                 }
             }
+        }
         }
     }
 }

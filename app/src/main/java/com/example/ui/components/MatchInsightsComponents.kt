@@ -41,6 +41,7 @@ import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
+import com.example.ui.theme.cyberPitchBorderBrush
 
 @Composable
 fun HeadToHeadSection(
@@ -54,7 +55,7 @@ fun HeadToHeadSection(
             .testTag("h2h_section"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.50f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -241,7 +242,7 @@ fun InjuriesAndSuspensionsSection(
             .testTag("injuries_section"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle)
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.48f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

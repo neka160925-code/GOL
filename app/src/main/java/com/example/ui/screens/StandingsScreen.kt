@@ -38,6 +38,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -47,6 +49,7 @@ import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
+import com.example.ui.components.StandingsShimmerSkeleton
 import com.example.ui.components.TeamCrest
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
@@ -56,6 +59,7 @@ import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import com.example.viewmodel.StandingsUiState
 
 @Composable
@@ -68,6 +72,7 @@ fun StandingsScreen(
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -90,7 +95,10 @@ fun StandingsScreen(
                 )
             }
             IconButton(
-                onClick = onRefresh,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRefresh()
+                },
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .testTag("standings_refresh_btn")
@@ -111,7 +119,10 @@ fun StandingsScreen(
                 val selected = uiState.selectedLeagueCategory == category
                 FilterChip(
                     selected = selected,
-                    onClick = { onSelectLeagueCategory(category) },
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectLeagueCategory(category)
+                    },
                     label = {
                         Text(
                             text = category.label,
@@ -139,7 +150,10 @@ fun StandingsScreen(
                 val selected = uiState.selectedLeagueSlug == league.slug
                 FilterChip(
                     selected = selected,
-                    onClick = { onSelectLeague(league.slug) },
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSelectLeague(league.slug)
+                    },
                     label = { Text(league.shortName, style = MaterialTheme.typography.labelLarge) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = TurfEmeraldContainer,
@@ -156,9 +170,7 @@ fun StandingsScreen(
 
         when {
             uiState.isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = TurfEmerald)
-                }
+                StandingsShimmerSkeleton()
             }
 
             uiState.errorMessage != null && uiState.rows.isEmpty() -> {
@@ -189,7 +201,7 @@ fun StandingsScreen(
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
-                    border = BorderStroke(1.dp, BorderSubtle)
+                    border = BorderStroke(1.dp, cyberPitchBorderBrush(0.55f))
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
                         // Table Header
@@ -223,13 +235,15 @@ fun StandingsScreen(
                                     totalCount = uiState.rows.size,
                                     isFavorite = isFav,
                                     onToggleFavorite = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onToggleFavoriteTeam(
                                             LeagueTeamOption(
                                                 teamId = row.teamId,
                                                 name = row.teamName,
                                                 shortName = row.shortName,
                                                 logoUrl = row.logoUrl,
-                                                rank = row.rank
+                                                rank = row.rank,
+                                                leagueSlug = uiState.selectedLeagueSlug
                                             )
                                         )
                                     }

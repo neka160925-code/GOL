@@ -12,7 +12,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.AmericanFootballRepository
 import com.example.data.FootballRepository
+import com.example.data.SupportedLeagues
 import com.example.data.local.FavoritesPreferencesRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +54,7 @@ class LiveAlertMonitorService : Service() {
     private lateinit var notifier: MatchAlertNotifier
     private lateinit var favoritesRepo: FavoritesPreferencesRepository
     private val footballRepo = FootballRepository()
+    private val americanRepo = AmericanFootballRepository()
 
     override fun onCreate() {
         super.onCreate()
@@ -97,14 +100,26 @@ class LiveAlertMonitorService : Service() {
                         stopSelf()
                         break
                     }
-                    val watched = if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
+                    val hasAmericanLeagueFav = prefs.favoriteLeagueSlugs.any { it in SupportedLeagues.AMERICAN_SLUGS }
+                    val watchedSoccer = if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
                         val favs = footballRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
                         val live = footballRepo.fetchLiveMatchesAllLeagues()
                         (favs + live).distinctBy { it.id }
                     } else {
                         footballRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
                     }
-                    notifier.evaluateLiveAlerts(watched, prefs)
+                    val watchedAmerican = when {
+                        prefs.notifyLivePressure && prefs.pressureScopeAllLive -> {
+                            val favs = americanRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val live = americanRepo.fetchLiveMatchesAllLeagues()
+                            (favs + live).distinctBy { it.id }
+                        }
+                        hasAmericanLeagueFav || prefs.favoriteTeamIds.isNotEmpty() -> {
+                            americanRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                        }
+                        else -> emptyList()
+                    }
+                    notifier.evaluateLiveAlerts((watchedSoccer + watchedAmerican).distinctBy { it.id }, prefs)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -134,7 +149,7 @@ class LiveAlertMonitorService : Service() {
 
         NotificationCompat.Builder(this, MatchAlertNotifier.MONITOR_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("GolMetrics • Alertas en Vivo Activas")
+            .setContentTitle("TactiQ AI • Alertas en Vivo Activas")
             .setContentText("Monitoreando goles, inicios y rojas al instante")
             .setOngoing(true)
             .setSilent(true)

@@ -68,6 +68,16 @@ object SuggestedParlayGenerator {
 
         if (eligible.size < 2) return emptyList()
 
+        if (eligible.all { it.sport == SportMode.AMERICAN_FOOTBALL }) {
+            return generateAmericanFootball(eligible)
+        }
+
+        val soccerOnly = eligible.filter { it.sport == SportMode.SOCCER }
+        if (soccerOnly.size < 2) {
+            val nflOnly = eligible.filter { it.sport == SportMode.AMERICAN_FOOTBALL }
+            return if (nflOnly.size >= 2) generateAmericanFootball(nflOnly) else emptyList()
+        }
+
         val tickets = mutableListOf<SuggestedParlayTicket>()
 
         // 1. Dupla Segura (2 patas de mayor probabilidad >= 64%)
@@ -76,7 +86,7 @@ object SuggestedParlayGenerator {
             title = "Dupla Segura del Día",
             tier = ParlayRiskTier.CONSERVATIVE,
             summary = "Las 2 selecciones con mayor probabilidad estadística según Poisson y tablas actuales.",
-            candidates = eligible,
+            candidates = soccerOnly,
             marketsPool = listOf(
                 BettingMarketOption.DOUBLE_1X,
                 BettingMarketOption.DOUBLE_X2,
@@ -96,7 +106,7 @@ object SuggestedParlayGenerator {
             title = "Triple Conservador",
             tier = ParlayRiskTier.CONSERVATIVE,
             summary = "Tres partidos distintos priorizando doble oportunidad y líneas seguras de goles.",
-            candidates = eligible,
+            candidates = soccerOnly,
             marketsPool = listOf(
                 BettingMarketOption.DOUBLE_1X,
                 BettingMarketOption.DOUBLE_X2,
@@ -119,7 +129,7 @@ object SuggestedParlayGenerator {
             title = "Combinada Equilibrada",
             tier = ParlayRiskTier.BALANCED,
             summary = "Selecciones directas (1X2, DNB o +2.5) buscando el mejor punto medio entre acierto y cuota.",
-            candidates = eligible,
+            candidates = soccerOnly,
             marketsPool = listOf(
                 BettingMarketOption.HOME_WIN,
                 BettingMarketOption.AWAY_WIN,
@@ -141,7 +151,7 @@ object SuggestedParlayGenerator {
             id = "suggested_multi_gana_doble",
             title = "Multi Gana / 1X / X2",
             summary = "Hasta 6 partidos distintos combinando victorias directas (1 / 2) en favoritos claros y doble oportunidad (1X / X2) en duelos cerrados.",
-            candidates = eligible,
+            candidates = soccerOnly,
             maxLegs = 6,
             allowDirectWin = true
         )?.let { tickets.add(it) }
@@ -151,13 +161,13 @@ object SuggestedParlayGenerator {
             id = "suggested_multi_solo_doble",
             title = "Multi Blindado 1X / X2",
             summary = "Hasta 7 partidos distintos cubriendo el empate únicamente con Doble Oportunidad 1X o X2.",
-            candidates = eligible,
+            candidates = soccerOnly,
             maxLegs = 7,
             allowDirectWin = false
         )?.let { tickets.add(it) }
 
         // 4. Especial Goles y Córners
-        val attackingSorted = eligible.sortedByDescending {
+        val attackingSorted = soccerOnly.sortedByDescending {
             it.prediction.expectedHomeGoals +
                 it.prediction.expectedAwayGoals +
                 (it.prediction.expandedMarkets.expectedHomeCorners + it.prediction.expandedMarkets.expectedAwayCorners) * 0.12
@@ -188,7 +198,7 @@ object SuggestedParlayGenerator {
             title = "Parley Cuota Alta",
             tier = ParlayRiskTier.HIGH_ODDS,
             summary = "Combinada de 4 mercados agresivos (hándicaps, +3.5 o victorias directas) para multiplicar retorno.",
-            candidates = eligible,
+            candidates = soccerOnly,
             marketsPool = listOf(
                 BettingMarketOption.HOME_WIN,
                 BettingMarketOption.AWAY_WIN,
@@ -199,7 +209,7 @@ object SuggestedParlayGenerator {
                 BettingMarketOption.OVER_35,
                 BettingMarketOption.CORNERS_OVER_95
             ),
-            targetLegs = if (eligible.size >= 4) 4 else 3,
+            targetLegs = if (soccerOnly.size >= 4) 4 else 3,
             minProbPct = 28,
             maxProbPct = 58,
             preferHigherProb = false,
@@ -209,6 +219,200 @@ object SuggestedParlayGenerator {
         return tickets.distinctBy { ticket ->
             ticket.legs.joinToString("|") { "${it.match.id}_${it.market.name}" }
         }
+    }
+
+    private fun generateAmericanFootball(eligible: List<FootballMatch>): List<SuggestedParlayTicket> {
+        val tickets = mutableListOf<SuggestedParlayTicket>()
+
+        buildTicket(
+            id = "nfl_dupla_segura",
+            title = "Dupla Segura NFL / NCAA",
+            tier = ParlayRiskTier.CONSERVATIVE,
+            summary = "Las 2 líneas de mayor probabilidad cubriendo spreads +3.5 o totales conservadores.",
+            candidates = eligible,
+            marketsPool = listOf(
+                BettingMarketOption.NFL_SPREAD_HOME_PLUS_35,
+                BettingMarketOption.NFL_SPREAD_AWAY_PLUS_35,
+                BettingMarketOption.NFL_TOTAL_OVER_415,
+                BettingMarketOption.HOME_WIN,
+                BettingMarketOption.AWAY_WIN
+            ),
+            targetLegs = 2,
+            minProbPct = 58,
+            maxProbPct = 95,
+            preferHigherProb = true
+        )?.let { tickets.add(it) }
+
+        buildTicket(
+            id = "nfl_conservador_3",
+            title = "Triple Conservador NFL",
+            tier = ParlayRiskTier.CONSERVATIVE,
+            summary = "Tres juegos priorizando cobertura +3.5 puntos y victorias directas sólidas.",
+            candidates = eligible,
+            marketsPool = listOf(
+                BettingMarketOption.NFL_SPREAD_HOME_PLUS_35,
+                BettingMarketOption.NFL_SPREAD_AWAY_PLUS_35,
+                BettingMarketOption.NFL_TOTAL_OVER_415,
+                BettingMarketOption.HOME_WIN,
+                BettingMarketOption.AWAY_WIN
+            ),
+            targetLegs = 3,
+            minProbPct = 55,
+            maxProbPct = 95,
+            preferHigherProb = true,
+            deprioritizeLegs = tickets.flatMap { it.legs }.map { "${it.match.id}_${it.market.name}" }.toSet()
+        )?.let { tickets.add(it) }
+
+        buildTicket(
+            id = "nfl_equilibrado",
+            title = "Combinada Equilibrada NFL",
+            tier = ParlayRiskTier.BALANCED,
+            summary = "Moneyline, Spread -3.5 y líneas de puntos +44.5 / -44.5 con equilibrio entre acierto y cuota.",
+            candidates = eligible,
+            marketsPool = listOf(
+                BettingMarketOption.HOME_WIN,
+                BettingMarketOption.AWAY_WIN,
+                BettingMarketOption.NFL_SPREAD_HOME_35,
+                BettingMarketOption.NFL_SPREAD_AWAY_35,
+                BettingMarketOption.NFL_TOTAL_OVER_445,
+                BettingMarketOption.NFL_TOTAL_UNDER_445,
+                BettingMarketOption.NFL_1H_OVER_215
+            ),
+            targetLegs = 3,
+            minProbPct = 46,
+            maxProbPct = 76,
+            preferHigherProb = false,
+            idealProbCenter = 58
+        )?.let { tickets.add(it) }
+
+        buildMultiAmericanTicket(
+            id = "nfl_multi_gana_spread",
+            title = "Multi Gana / +3.5 Pts",
+            summary = "Hasta 6 partidos combinando Moneyline en favoritos y respaldo +3.5 puntos en duelos cerrados.",
+            candidates = eligible,
+            maxLegs = 6,
+            allowMoneyline = true
+        )?.let { tickets.add(it) }
+
+        buildMultiAmericanTicket(
+            id = "nfl_multi_blindado_spread",
+            title = "Multi Blindado +3.5 Pts",
+            summary = "Hasta 7 partidos protegidos con hándicap +3.5 puntos a favor.",
+            candidates = eligible,
+            maxLegs = 7,
+            allowMoneyline = false
+        )?.let { tickets.add(it) }
+
+        val highScoringSorted = eligible.sortedByDescending {
+            it.prediction.expectedHomeGoals + it.prediction.expectedAwayGoals
+        }
+        buildTicket(
+            id = "nfl_especial_puntos",
+            title = "Especial Altas de Puntos",
+            tier = ParlayRiskTier.GOALS_CORNERS,
+            summary = "Duelos con mayor proyección ofensiva en puntos totales y primera mitad.",
+            candidates = highScoringSorted,
+            marketsPool = listOf(
+                BettingMarketOption.NFL_TOTAL_OVER_445,
+                BettingMarketOption.NFL_TOTAL_OVER_485,
+                BettingMarketOption.NFL_1H_OVER_215,
+                BettingMarketOption.NFL_TOTAL_OVER_415
+            ),
+            targetLegs = 3,
+            minProbPct = 44,
+            maxProbPct = 88,
+            preferHigherProb = true
+        )?.let { tickets.add(it) }
+
+        buildTicket(
+            id = "nfl_cuota_alta",
+            title = "Parley Cuota Alta NFL",
+            tier = ParlayRiskTier.HIGH_ODDS,
+            summary = "Combinada de spreads -3.5 y altas +48.5 puntos para maximizar el pago.",
+            candidates = eligible,
+            marketsPool = listOf(
+                BettingMarketOption.NFL_SPREAD_HOME_35,
+                BettingMarketOption.NFL_SPREAD_AWAY_35,
+                BettingMarketOption.NFL_TOTAL_OVER_485,
+                BettingMarketOption.HOME_WIN,
+                BettingMarketOption.AWAY_WIN
+            ),
+            targetLegs = if (eligible.size >= 4) 4 else 3,
+            minProbPct = 32,
+            maxProbPct = 62,
+            preferHigherProb = false,
+            idealProbCenter = 45
+        )?.let { tickets.add(it) }
+
+        return tickets.distinctBy { ticket ->
+            ticket.legs.joinToString("|") { "${it.match.id}_${it.market.name}" }
+        }
+    }
+
+    private fun buildMultiAmericanTicket(
+        id: String,
+        title: String,
+        summary: String,
+        candidates: List<FootballMatch>,
+        maxLegs: Int,
+        allowMoneyline: Boolean
+    ): SuggestedParlayTicket? {
+        val scored = candidates.mapNotNull { match ->
+            val pred = match.prediction
+            val bestMl = if (pred.homeWinProb >= pred.awayWinProb) {
+                BettingMarketOption.HOME_WIN to pred.homeWinProb
+            } else {
+                BettingMarketOption.AWAY_WIN to pred.awayWinProb
+            }
+            val bestPlus35 = if (pred.expandedMarkets.nflSpreadHomePlus35Prob >= pred.expandedMarkets.nflSpreadAwayPlus35Prob) {
+                BettingMarketOption.NFL_SPREAD_HOME_PLUS_35 to pred.expandedMarkets.nflSpreadHomePlus35Prob
+            } else {
+                BettingMarketOption.NFL_SPREAD_AWAY_PLUS_35 to pred.expandedMarkets.nflSpreadAwayPlus35Prob
+            }
+
+            val (chosenMarket, chosenProb) = if (allowMoneyline) {
+                if (bestMl.second >= 60) bestMl
+                else if (bestPlus35.second >= 58) bestPlus35
+                else bestMl
+            } else {
+                if (bestPlus35.second >= 55) bestPlus35 else return@mapNotNull null
+            }
+
+            val odd = estimateBookmakerOdd(chosenProb)
+            val leg = SuggestedParlayLeg(
+                match = match,
+                market = chosenMarket,
+                probPct = chosenProb,
+                estimatedOdd = odd,
+                rationale = buildRationale(match, chosenMarket, chosenProb)
+            )
+            leg to (chosenProb.toDouble() + if (chosenMarket == BettingMarketOption.HOME_WIN || chosenMarket == BettingMarketOption.AWAY_WIN) 3.0 else 0.0)
+        }
+
+        val chosenLegs = scored
+            .sortedByDescending { it.second }
+            .distinctBy { it.first.match.id }
+            .take(maxLegs)
+            .map { it.first }
+
+        if (chosenLegs.size < 3) return null
+
+        val combinedProb = chosenLegs.fold(1.0) { acc, l -> acc * (l.probPct / 100.0) }
+        val combinedOdd = chosenLegs.fold(1.0) { acc, l -> acc * l.estimatedOdd }
+        val combinedProbPct = ((combinedProb * 1000.0).roundToInt() / 10.0)
+        val roundedOdd = ((combinedOdd * 100.0).roundToInt() / 100.0)
+        val payout100 = ((100.0 * roundedOdd * 100.0).roundToInt() / 100.0)
+
+        return SuggestedParlayTicket(
+            id = id,
+            title = title,
+            tier = ParlayRiskTier.MULTI_RESULT,
+            summary = summary,
+            legs = chosenLegs,
+            combinedProbPct = combinedProbPct,
+            combinedOdd = roundedOdd,
+            projectedPayoutFor100 = payout100
+        )
     }
 
     private fun buildMultiResultTicket(
@@ -370,6 +574,23 @@ object SuggestedParlayGenerator {
     ): String {
         val expH = String.format(Locale.US, "%.1f", match.prediction.expectedHomeGoals)
         val expA = String.format(Locale.US, "%.1f", match.prediction.expectedAwayGoals)
+        if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+            val expTotal = String.format(
+                Locale.US,
+                "%.1f",
+                match.prediction.expectedHomeGoals + match.prediction.expectedAwayGoals
+            )
+            return when (market) {
+                BettingMarketOption.NFL_TOTAL_OVER_415,
+                BettingMarketOption.NFL_TOTAL_OVER_445,
+                BettingMarketOption.NFL_TOTAL_UNDER_445,
+                BettingMarketOption.NFL_TOTAL_OVER_485,
+                BettingMarketOption.NFL_1H_OVER_215 ->
+                    "Total proyectado $expTotal pts ($expH vs $expA) • $probPct%"
+                else ->
+                    "Proy. $expH - $expA pts • ${match.prediction.confidenceLabel} ($probPct%)"
+            }
+        }
         val expC = String.format(
             Locale.US,
             "%.1f",

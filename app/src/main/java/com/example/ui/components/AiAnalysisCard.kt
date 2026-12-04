@@ -29,9 +29,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.AmberGoldContainer
 import com.example.ui.theme.BorderSubtle
@@ -41,21 +50,28 @@ import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.LiveCrimsonContainer
 import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
+import com.example.ui.theme.TacticalCyanContainer
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import com.example.viewmodel.AiAnalysisUiState
 
 @Composable
 fun AiPredictionSection(
     aiState: AiAnalysisUiState,
     onAnalyzeClick: () -> Unit,
+    isAmericanFootball: Boolean = false,
+    homeTeamShortName: String = "Local",
+    awayTeamShortName: String = "Visita",
+    onShareForecast: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.58f))
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -79,7 +95,10 @@ fun AiPredictionSection(
                 }
                 if (aiState is AiAnalysisUiState.Success) {
                     OutlinedButton(
-                        onClick = onAnalyzeClick,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onAnalyzeClick()
+                        },
                         shape = RoundedCornerShape(999.dp),
                         border = BorderStroke(1.dp, BorderSubtle),
                         modifier = Modifier.testTag("ai_reanalyze_button")
@@ -100,13 +119,20 @@ fun AiPredictionSection(
             when (aiState) {
                 is AiAnalysisUiState.Idle -> {
                     Text(
-                        text = "Combina la tabla de posiciones, goles esperados (xG), forma reciente y estadísticas en vivo para obtener una predicción táctica con proyección aproximada de córners y faltas.",
+                        text = if (isAmericanFootball) {
+                            "Evalúa diferencial Local/Visita, bajas confirmadas, historial directo (H2H) y tendencias de yardas/puntos para calibrar probabilidades con confianza justificada."
+                        } else {
+                            "Evalúa Local vs. Visita (goles y tiros al arco), bajas confirmadas, historial H2H y posición en tabla para calibrar porcentajes 1X2, +2.5 goles y Ambos Marcan."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(14.dp))
                     Button(
-                        onClick = onAnalyzeClick,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onAnalyzeClick()
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -131,25 +157,10 @@ fun AiPredictionSection(
                 }
 
                 is AiAnalysisUiState.Loading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            color = AmberGold,
-                            strokeWidth = 2.5.dp
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "Procesando métricas y probabilidades...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    AiAnalysisShimmerSkeleton(
+                        accentColor = AmberGold,
+                        statusLabel = "Recopilando splits, bajas, H2H y calibrando IA..."
+                    )
                 }
 
                 is AiAnalysisUiState.Error -> {
@@ -178,11 +189,43 @@ fun AiPredictionSection(
 
                 is AiAnalysisUiState.Success -> {
                     val data = aiState.analysis
-                    Text(
-                        text = data.headline,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    val confidenceColor = when {
+                        data.confidenceLevel.contains("Alto", ignoreCase = true) -> TurfEmerald
+                        data.confidenceLevel.contains("Bajo", ignoreCase = true) -> LiveCrimson
+                        else -> AmberGold
+                    }
+                    val confidenceBg = when {
+                        data.confidenceLevel.contains("Alto", ignoreCase = true) -> TurfEmeraldContainer
+                        data.confidenceLevel.contains("Bajo", ignoreCase = true) -> LiveCrimsonContainer
+                        else -> AmberGoldContainer
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = data.headline,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = confidenceBg,
+                            border = BorderStroke(1.dp, confidenceColor.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "Confianza ${data.confidenceLevel}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = confidenceColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
                     Spacer(Modifier.height(10.dp))
 
                     // Primary Pick & Projected Score
@@ -198,7 +241,7 @@ fun AiPredictionSection(
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 Text(
-                                    text = "PICK PRINCIPAL (${data.confidenceLevel})",
+                                    text = "PICK PRINCIPAL",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TurfEmerald
                                 )
@@ -236,6 +279,131 @@ fun AiPredictionSection(
                         }
                     }
 
+                    // Calibrated Percentages (1X2, Over/Under 2.5, BTTS)
+                    val hasCalibratedProbs = (data.calibratedHomeWinProb + data.calibratedDrawProb + data.calibratedAwayWinProb) > 0 ||
+                        data.calibratedOver25Prob > 0 || data.calibratedBttsProb > 0
+                    if (hasCalibratedProbs) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = CarbonElevated,
+                            border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.35f))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = "PORCENTAJES CALIBRADOS IA",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TurfEmerald
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                if (data.calibratedHomeWinProb + data.calibratedDrawProb + data.calibratedAwayWinProb > 0) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        CalibratedProbPill(
+                                            label = homeTeamShortName,
+                                            pct = data.calibratedHomeWinProb,
+                                            accent = TurfEmerald,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (!isAmericanFootball || data.calibratedDrawProb > 0) {
+                                            CalibratedProbPill(
+                                                label = "Empate",
+                                                pct = data.calibratedDrawProb,
+                                                accent = AmberGold,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        CalibratedProbPill(
+                                            label = awayTeamShortName,
+                                            pct = data.calibratedAwayWinProb,
+                                            accent = TacticalCyan,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (data.calibratedOver25Prob > 0) {
+                                        val underPct = if (data.calibratedUnder25Prob > 0) {
+                                            data.calibratedUnder25Prob
+                                        } else {
+                                            (100 - data.calibratedOver25Prob).coerceIn(0, 100)
+                                        }
+                                        Surface(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = PitchObsidian,
+                                            border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.35f))
+                                        ) {
+                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                                Text(
+                                                    text = if (isAmericanFootball) "ALTAS / BAJAS PTS" else "MÁS / MENOS 2.5 GOLES",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TacticalCyan,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = "+ ${data.calibratedOver25Prob}%  ·  - $underPct%",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (data.calibratedBttsProb > 0) {
+                                        Surface(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = PitchObsidian,
+                                            border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.35f))
+                                        ) {
+                                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                                Text(
+                                                    text = if (isAmericanFootball) "AMBOS +14 PTS" else "AMBOS MARCAN",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TurfEmerald,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    text = "Sí ${data.calibratedBttsProb}%  ·  No ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (data.confidenceJustification.isNotBlank()) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = confidenceBg,
+                            border = BorderStroke(1.dp, confidenceColor.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "Sustento de Confianza (${data.confidenceLevel}): ${data.confidenceJustification}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     if (data.expectedCorners.isNotBlank() || data.expectedFouls.isNotBlank()) {
                         Spacer(Modifier.height(10.dp))
                         Row(
@@ -259,7 +427,7 @@ fun AiPredictionSection(
                                             )
                                             Spacer(Modifier.width(5.dp))
                                             Text(
-                                                text = "TIROS DE ESQUINA (APROX.)",
+                                                text = if (isAmericanFootball) "CASTIGOS / YARDAS" else "TIROS DE ESQUINA (APROX.)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = TacticalCyan
                                             )
@@ -290,7 +458,7 @@ fun AiPredictionSection(
                                             )
                                             Spacer(Modifier.width(5.dp))
                                             Text(
-                                                text = "FALTAS (APROX.)",
+                                                text = if (isAmericanFootball) "TURNOVERS (APROX.)" else "FALTAS (APROX.)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = AmberGold
                                             )
@@ -303,6 +471,47 @@ fun AiPredictionSection(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    // Systematic 3-step Tactical Breakdown
+                    if (
+                        data.offensiveDefensiveDiff.isNotBlank() ||
+                        data.injuriesImpactNote.isNotBlank() ||
+                        data.goalsCornersTrendNote.isNotBlank()
+                    ) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(
+                            text = "Metodología Táctica",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (data.offensiveDefensiveDiff.isNotBlank()) {
+                                TacticalPillarCard(
+                                    icon = Icons.Default.Balance,
+                                    title = "(a) Diferencial Ofensivo / Defensivo (Local vs. Visita)",
+                                    body = data.offensiveDefensiveDiff,
+                                    accent = TurfEmerald
+                                )
+                            }
+                            if (data.injuriesImpactNote.isNotBlank()) {
+                                TacticalPillarCard(
+                                    icon = Icons.Default.MedicalServices,
+                                    title = "(b) Peso Táctico de Bajas Confirmadas",
+                                    body = data.injuriesImpactNote,
+                                    accent = AmberGold
+                                )
+                            }
+                            if (data.goalsCornersTrendNote.isNotBlank()) {
+                                TacticalPillarCard(
+                                    icon = Icons.Default.ShowChart,
+                                    title = if (isAmericanFootball) "(c) Tendencia de Puntos y Yardas" else "(c) Tendencia de Goles y Córners",
+                                    body = data.goalsCornersTrendNote,
+                                    accent = TacticalCyan
+                                )
                             }
                         }
                     }
@@ -414,8 +623,108 @@ fun AiPredictionSection(
                             )
                         }
                     }
+
+                    if (onShareForecast != null) {
+                        Spacer(Modifier.height(14.dp))
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onShareForecast()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TurfEmerald),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("ai_share_forecast_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Compartir Pronóstico",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CalibratedProbPill(
+    label: String,
+    pct: Int,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = PitchObsidian,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "$pct%",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = accent
+            )
+        }
+    }
+}
+
+@Composable
+private fun TacticalPillarCard(
+    icon: ImageVector,
+    title: String,
+    body: String,
+    accent: Color
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = CarbonElevated,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = accent
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }

@@ -21,7 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.SportsFootball
+import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -34,6 +39,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,14 +48,106 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.example.data.MatchPrediction
 import com.example.data.MatchStatItem
+import com.example.data.SportMode
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonHighlight
+import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.LiveCrimsonContainer
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
+import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
+
+@Composable
+fun SportSwitcherBar(
+    selectedSport: SportMode,
+    onSelectSport: (SportMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = CarbonSurface,
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.48f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SportSwitcherOption(
+                label = "⚽ Fútbol",
+                icon = Icons.Default.SportsSoccer,
+                selected = selectedSport == SportMode.SOCCER,
+                accent = TurfEmerald,
+                containerAccent = TurfEmeraldContainer,
+                onClick = { onSelectSport(SportMode.SOCCER) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("sport_switch_soccer")
+            )
+            SportSwitcherOption(
+                label = "🏈 Americano",
+                icon = Icons.Default.SportsFootball,
+                selected = selectedSport == SportMode.AMERICAN_FOOTBALL,
+                accent = AmberGold,
+                containerAccent = AmberGold.copy(alpha = 0.2f),
+                onClick = { onSelectSport(SportMode.AMERICAN_FOOTBALL) },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("sport_switch_american")
+            )
+        }
+    }
+}
+
+@Composable
+private fun SportSwitcherOption(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    accent: Color,
+    containerAccent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        color = if (selected) containerAccent else Color.Transparent,
+        border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else null
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                color = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 @Composable
 fun TeamCrest(
@@ -147,11 +245,17 @@ fun ProbabilityTriBar(
     prediction: MatchPrediction,
     homeShortName: String,
     awayShortName: String,
-    compact: Boolean = false
+    compact: Boolean = false,
+    isAmericanFootball: Boolean = false
 ) {
-    val total = (prediction.homeWinProb + prediction.drawProb + prediction.awayWinProb).coerceAtLeast(1)
+    val showMiddleTie = !isAmericanFootball || prediction.drawProb > 1
+    val total = if (showMiddleTie) {
+        (prediction.homeWinProb + prediction.drawProb + prediction.awayWinProb).coerceAtLeast(1)
+    } else {
+        (prediction.homeWinProb + prediction.awayWinProb).coerceAtLeast(1)
+    }
     val hWeight = (prediction.homeWinProb.toFloat() / total).coerceAtLeast(0.08f)
-    val dWeight = (prediction.drawProb.toFloat() / total).coerceAtLeast(0.08f)
+    val dWeight = (prediction.drawProb.toFloat() / total).coerceAtLeast(0.05f)
     val aWeight = (prediction.awayWinProb.toFloat() / total).coerceAtLeast(0.08f)
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -166,11 +270,13 @@ fun ProbabilityTriBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = "Empate ${prediction.drawProb}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = AmberGold
-            )
+            if (showMiddleTie) {
+                Text(
+                    text = if (isAmericanFootball) "TE ${prediction.drawProb}%" else "Empate ${prediction.drawProb}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AmberGold
+                )
+            }
             Text(
                 text = "$awayShortName ${prediction.awayWinProb}%",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -194,12 +300,14 @@ fun ProbabilityTriBar(
                     .fillMaxHeight()
                     .background(TurfEmerald)
             )
-            Box(
-                modifier = Modifier
-                    .weight(dWeight)
-                    .fillMaxHeight()
-                    .background(AmberGold)
-            )
+            if (showMiddleTie) {
+                Box(
+                    modifier = Modifier
+                        .weight(dWeight)
+                        .fillMaxHeight()
+                        .background(AmberGold)
+                )
+            }
             Box(
                 modifier = Modifier
                     .weight(aWeight)

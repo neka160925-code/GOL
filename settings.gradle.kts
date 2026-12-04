@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "GolMetrics"
+rootProject.name = "TactiQ AI"
 
 include(":app")

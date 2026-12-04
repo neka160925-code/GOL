@@ -22,6 +22,11 @@ enum class EventKind {
     OTHER
 }
 
+enum class SportMode(val label: String, val shortLabel: String) {
+    SOCCER("Fútbol", "Fútbol"),
+    AMERICAN_FOOTBALL("Fútbol Americano", "NFL / NCAA")
+}
+
 enum class LeagueCategory(val label: String) {
     ALL("Todas"),
     NATIONAL("Nacionales"),
@@ -34,11 +39,13 @@ data class LeagueInfo(
     val name: String,
     val shortName: String,
     val region: String,
-    val category: LeagueCategory = LeagueCategory.NATIONAL
+    val category: LeagueCategory = LeagueCategory.NATIONAL,
+    val sport: SportMode = SportMode.SOCCER
 )
 
 object SupportedLeagues {
     val ALL = LeagueInfo("all", "Todas las Ligas", "Todas", "Global", LeagueCategory.ALL)
+    val ALL_AMERICAN = LeagueInfo("all_american", "Todas (NFL y NCAAF)", "Todas", "EE. UU.", LeagueCategory.ALL, SportMode.AMERICAN_FOOTBALL)
 
     val LEAGUES = listOf(
         // Ligas Nacionales y Copas Locales (Europa, América y Mundo)
@@ -103,11 +110,17 @@ object SupportedLeagues {
         LeagueInfo("fifa.wwc", "Mundial Femenino FIFA", "Mundial Fem.", "Selecciones", LeagueCategory.NATIONAL_TEAMS)
     )
 
+    val AMERICAN_LEAGUES = listOf(
+        LeagueInfo("nfl", "NFL", "NFL", "EE. UU.", LeagueCategory.NATIONAL, SportMode.AMERICAN_FOOTBALL),
+        LeagueInfo("college-football", "NCAA College Football", "NCAA Football", "EE. UU.", LeagueCategory.NATIONAL, SportMode.AMERICAN_FOOTBALL)
+    )
+
     val TOP_GLOBAL_SLUGS = listOf(
         "esp.1",
         "eng.1",
         "uefa.champions",
         "uefa.europa",
+        "uefa.europa.conf",
         "ita.1",
         "ger.1",
         "fra.1",
@@ -118,7 +131,10 @@ object SupportedLeagues {
         "usa.1",
         "conmebol.libertadores",
         "conmebol.sudamericana",
+        "concacaf.champions",
+        "concacaf.leagues.cup",
         "fifa.intercontinental",
+        "fifa.derby_americas",
         "fifa.cwc",
         "fifa.world",
         "fifa.friendly",
@@ -126,11 +142,39 @@ object SupportedLeagues {
         "uefa.nations"
     )
 
+    val AMERICAN_SLUGS = AMERICAN_LEAGUES.map { it.slug }
+
+    fun allLeaguesFor(sport: SportMode): List<LeagueInfo> = when (sport) {
+        SportMode.SOCCER -> LEAGUES
+        SportMode.AMERICAN_FOOTBALL -> AMERICAN_LEAGUES
+    }
+
+    fun leaguesFor(sport: SportMode, category: LeagueCategory): List<LeagueInfo> {
+        val base = allLeaguesFor(sport)
+        return if (category == LeagueCategory.ALL || sport == SportMode.AMERICAN_FOOTBALL) {
+            base
+        } else {
+            base.filter { it.category == category }
+        }
+    }
+
+    fun allChipFor(sport: SportMode): LeagueInfo = when (sport) {
+        SportMode.SOCCER -> ALL
+        SportMode.AMERICAN_FOOTBALL -> ALL_AMERICAN
+    }
+
+    fun sportOf(slug: String): SportMode =
+        if (slug == "nfl" || slug == "college-football" || slug == "all_american") {
+            SportMode.AMERICAN_FOOTBALL
+        } else {
+            SportMode.SOCCER
+        }
+
     fun byCategory(category: LeagueCategory): List<LeagueInfo> =
         if (category == LeagueCategory.ALL) LEAGUES else LEAGUES.filter { it.category == category }
 
     fun categoryOf(slug: String): LeagueCategory =
-        LEAGUES.firstOrNull { it.slug == slug }?.category ?: when {
+        (LEAGUES + AMERICAN_LEAGUES).firstOrNull { it.slug == slug }?.category ?: when {
             "intercontinental" in slug || "cwc" in slug || "derby_americas" in slug -> LeagueCategory.INTERNATIONAL
             slug.startsWith("fifa.") || slug.startsWith("conmebol.america") ||
                 slug.startsWith("uefa.euro") || slug.startsWith("uefa.nations") ||
@@ -142,8 +186,12 @@ object SupportedLeagues {
         }
 
     fun bySlug(slug: String): LeagueInfo =
-        if (slug == "all") ALL else LEAGUES.firstOrNull { it.slug == slug }
-            ?: LeagueInfo(slug, slug.uppercase(), slug.uppercase(), "", categoryOf(slug))
+        when (slug) {
+            "all" -> ALL
+            "all_american" -> ALL_AMERICAN
+            else -> (LEAGUES + AMERICAN_LEAGUES).firstOrNull { it.slug == slug }
+                ?: LeagueInfo(slug, slug.uppercase(), slug.uppercase(), "", categoryOf(slug), sportOf(slug))
+        }
 }
 
 data class TeamSummary(
@@ -214,7 +262,29 @@ data class ExpandedMarkets(
     val expectedAwayCorners: Double = 4.3,
     val cornersOver85Prob: Int = 58,
     val cornersOver95Prob: Int = 46,
-    val cornersOver105Prob: Int = 34
+    val cornersOver105Prob: Int = 34,
+    // American Football (NFL & NCAAF) expanded markets
+    val nflSpreadHomeMinus35Prob: Int = 42,
+    val nflSpreadAwayMinus35Prob: Int = 36,
+    val nflSpreadHomePlus35Prob: Int = 64,
+    val nflSpreadAwayPlus35Prob: Int = 58,
+    val nflTotalOver415Prob: Int = 58,
+    val nflTotalOver445Prob: Int = 49,
+    val nflTotalUnder445Prob: Int = 51,
+    val nflTotalOver485Prob: Int = 37,
+    val nflFirstHalfOver215Prob: Int = 52
+)
+
+data class GridironSituation(
+    val quarter: Int = 1,
+    val down: Int = 0,
+    val distance: Int = 10,
+    val yardLineFromHomeGoal: Int = 50, // 0..100 scale (0 = home end zone, 100 = away end zone)
+    val possessionTeamId: String = "",
+    val possessionIsHome: Boolean = true,
+    val isRedZone: Boolean = false,
+    val downDistanceText: String = "",
+    val lastPlayText: String = ""
 )
 
 data class MatchPrediction(
@@ -266,7 +336,11 @@ data class RecentTeamMatch(
     val teamGoals: Int,
     val opponentGoals: Int,
     val resultLetter: String,
-    val competitionName: String
+    val competitionName: String,
+    val dateIso: String = "",
+    val shotsOnTargetFor: Int? = null,
+    val shotsOnTargetAgainst: Int? = null,
+    val cornersFor: Int? = null
 )
 
 data class VenueSplitStats(
@@ -280,7 +354,10 @@ data class VenueSplitStats(
     val over25RatePct: Int,
     val bttsRatePct: Int,
     val cleanSheetRatePct: Int,
-    val scoredOver05RatePct: Int
+    val scoredOver05RatePct: Int,
+    val avgShotsOnTargetFor: Double? = null,
+    val avgShotsOnTargetAgainst: Double? = null,
+    val avgCornersFor: Double? = null
 )
 
 data class TeamRecentFormSummary(
@@ -296,7 +373,12 @@ data class TeamRecentFormSummary(
     val formString: String,
     val cleanSheetRatePct: Int = 0,
     val homeSplit: VenueSplitStats? = null,
-    val awaySplit: VenueSplitStats? = null
+    val awaySplit: VenueSplitStats? = null,
+    val avgShotsOnTargetFor: Double? = null,
+    val avgShotsOnTargetAgainst: Double? = null,
+    val avgCornersFor: Double? = null,
+    val recentHomeMatches: List<RecentTeamMatch> = emptyList(),
+    val recentAwayMatches: List<RecentTeamMatch> = emptyList()
 )
 
 data class PlayerMatchStatLine(
@@ -318,19 +400,107 @@ data class PlayerMatchStatLine(
     val yellowCards: Int = 0,
     val redCards: Int = 0,
     val saves: Int = 0,
-    val goalsConceded: Int = 0
+    val goalsConceded: Int = 0,
+    val passingYards: Int = 0,
+    val rushingYards: Int = 0,
+    val receivingYards: Int = 0,
+    val touchdowns: Int = 0,
+    val interceptions: Int = 0,
+    val sacks: Double = 0.0,
+    val receptions: Int = 0,
+    val sport: SportMode = SportMode.SOCCER,
+    val minutesPlayed: Int = 0,
+    val expectedGoals: Double? = null,
+    val matchRating: Double? = null,
+    val savesInsideBox: Int = 0,
+    val shotsFacedInsideBox: Int = 0,
+    val crossesOrCorners: Int = 0,
+    val penaltyGoals: Int = 0
 ) {
+    val effectiveMinutes: Int
+        get() = when {
+            minutesPlayed > 0 -> minutesPlayed.coerceIn(1, 120)
+            starter -> 84
+            subbedIn -> 26
+            goals > 0 || assists > 0 || shots > 0 || saves > 0 || totalPasses > 0 -> 45
+            else -> 0
+        }
+
+    val effectiveXg: Double
+        get() {
+            expectedGoals?.let { if (it >= 0.0) return it }
+            if (sport == SportMode.AMERICAN_FOOTBALL) {
+                val raw = touchdowns * 0.85 + rushingYards * 0.005 + receivingYards * 0.005
+                return (raw * 100.0).toInt() / 100.0
+            }
+            val offTarget = (shots - shotsOnTarget).coerceAtLeast(0)
+            val penBonus = penaltyGoals * 0.48
+            val nonPenSot = (shotsOnTarget - penaltyGoals).coerceAtLeast(0)
+            val raw = penBonus + nonPenSot * 0.29 + offTarget * 0.06
+            return (raw * 100.0).toInt() / 100.0
+        }
+
+    val computedRating: Double
+        get() {
+            matchRating?.let { if (it in 4.0..10.0) return (it * 10.0).toInt() / 10.0 }
+            if (sport == SportMode.AMERICAN_FOOTBALL) {
+                val raw = 6.2 + touchdowns * 0.75 + passingYards * 0.003 +
+                    (rushingYards + receivingYards) * 0.009 + tackles * 0.14 +
+                    sacks * 0.45 - interceptions * 0.65
+                return ((raw.coerceIn(4.8, 9.8)) * 10.0).toInt() / 10.0
+            }
+            val isGk = saves > 0 && shots == 0
+            val raw = if (isGk) {
+                6.3 + saves * 0.32 + (if (isCleanSheet) 0.75 else -goalsConceded * 0.28) -
+                    yellowCards * 0.25 - redCards * 1.4
+            } else {
+                6.1 +
+                    goals * 1.05 +
+                    assists * 0.75 +
+                    shotsOnTarget * 0.24 +
+                    (shots - shotsOnTarget).coerceAtLeast(0) * 0.07 +
+                    accuratePasses * 0.009 +
+                    tackles * 0.14 +
+                    (if (starter) 0.25 else if (subbedIn) 0.1 else 0.0) -
+                    foulsCommitted * 0.06 -
+                    yellowCards * 0.3 -
+                    redCards * 1.4
+            }
+            return ((raw.coerceIn(4.8, 9.8)) * 10.0).toInt() / 10.0
+        }
+
     val impactScore: Double
-        get() = goals * 6.0 +
-            assists * 4.0 +
-            shotsOnTarget * 1.5 +
-            shots * 0.5 +
-            saves * 1.2 +
-            accuratePasses * 0.04 +
-            tackles * 0.6 -
-            yellowCards * 1.0 -
-            redCards * 4.0 +
-            if (starter) 1.5 else if (subbedIn) 0.5 else 0.0
+        get() = if (sport == SportMode.AMERICAN_FOOTBALL) {
+            touchdowns * 6.0 +
+                passingYards * 0.04 +
+                rushingYards * 0.1 +
+                receivingYards * 0.1 +
+                receptions * 0.5 +
+                tackles * 1.0 +
+                sacks * 2.5 -
+                interceptions * 2.0 +
+                if (starter) 1.0 else 0.0
+        } else {
+            goals * 6.0 +
+                assists * 4.0 +
+                shotsOnTarget * 1.5 +
+                shots * 0.5 +
+                saves * 1.2 +
+                accuratePasses * 0.04 +
+                tackles * 0.6 -
+                yellowCards * 1.0 -
+                redCards * 4.0 +
+                if (starter) 1.5 else if (subbedIn) 0.5 else 0.0
+        }
+    val isCleanSheet: Boolean
+        get() {
+            if (goalsConceded > 0) return false
+            val parts = matchScoreDisplay.split("-").mapNotNull { it.trim().toIntOrNull() }
+            if (parts.size == 2) {
+                return parts[1] == 0
+            }
+            return goalsConceded == 0 && (starter || saves > 0)
+        }
 }
 
 data class FeaturedPlayerSummary(
@@ -357,7 +527,23 @@ data class FeaturedPlayerSummary(
     val currentMatchStats: PlayerMatchStatLine? = null,
     val recentMatches: List<PlayerMatchStatLine> = emptyList(),
     val highlightTag: String = "",
-    val impactRankScore: Double = 0.0
+    val impactRankScore: Double = 0.0,
+    val sport: SportMode = SportMode.SOCCER,
+    val seasonPassingYards: Int = 0,
+    val seasonRushingYards: Int = 0,
+    val seasonReceivingYards: Int = 0,
+    val seasonTouchdowns: Int = 0,
+    val seasonTackles: Int = 0,
+    val seasonSacks: Double = 0.0,
+    val avgMinutesPerGame: Int = 0,
+    val recentExpectedGoals: Double = 0.0,
+    val seasonExpectedGoals: Double = 0.0,
+    val goalkeeperInsideBoxSavePct: Int = 0,
+    val penaltyTakerBadge: Boolean = false,
+    val cornerTakerBadge: Boolean = false,
+    val suspensionRiskBadge: Boolean = false,
+    val fitnessDoubtLabel: String = "",
+    val heatmapZoneLabel: String = ""
 )
 
 data class LeagueTeamOption(
@@ -365,7 +551,8 @@ data class LeagueTeamOption(
     val name: String,
     val shortName: String,
     val logoUrl: String,
-    val rank: Int = 0
+    val rank: Int = 0,
+    val leagueSlug: String = ""
 )
 
 data class TeamPlayersOverview(
@@ -429,7 +616,8 @@ data class AlertPreferences(
     val backgroundInstantAlerts: Boolean = true,
     val favoriteTeamIds: Set<String> = emptySet(),
     val favoriteLeagueSlugs: Set<String> = emptySet(),
-    val favoriteTeamsMeta: List<LeagueTeamOption> = emptyList()
+    val favoriteTeamsMeta: List<LeagueTeamOption> = emptyList(),
+    val scheduledAlertMatchIds: Set<String> = emptySet()
 )
 
 enum class PredictionSource(val label: String) {
@@ -441,7 +629,15 @@ data class LeagueAccuracyStat(
     val leagueName: String,
     val evaluatedCount: Int,
     val hitsCount: Int,
-    val hitRatePct: Int
+    val hitRatePct: Int,
+    val poissonEvaluated: Int = 0,
+    val poissonHits: Int = 0,
+    val poissonHitRatePct: Int = 0,
+    val aiEvaluated: Int = 0,
+    val aiHits: Int = 0,
+    val aiHitRatePct: Int = 0,
+    val over25HitRatePct: Int = 0,
+    val bttsHitRatePct: Int = 0
 )
 
 data class AccuracySummaryStats(
@@ -499,13 +695,25 @@ data class FootballMatch(
     val espnAwayProjection: Double? = null,
     val oddsDetails: String = "",
     val stageLabel: String = "",
-    val isKnockoutStage: Boolean = false
+    val isKnockoutStage: Boolean = false,
+    val sport: SportMode = SportMode.SOCCER,
+    val gridironSituation: GridironSituation? = null
 )
 
 data class AiMatchAnalysis(
     val headline: String,
     val recommendedPick: String,
     val confidenceLevel: String,
+    val confidenceJustification: String = "",
+    val calibratedHomeWinProb: Int = 0,
+    val calibratedDrawProb: Int = 0,
+    val calibratedAwayWinProb: Int = 0,
+    val calibratedOver25Prob: Int = 0,
+    val calibratedUnder25Prob: Int = 0,
+    val calibratedBttsProb: Int = 0,
+    val offensiveDefensiveDiff: String = "",
+    val injuriesImpactNote: String = "",
+    val goalsCornersTrendNote: String = "",
     val projectedScore: String,
     val expectedCorners: String = "",
     val expectedFouls: String = "",
@@ -516,24 +724,52 @@ data class AiMatchAnalysis(
     val liveMomentumNote: String
 )
 
-enum class BettingMarketOption(val label: String, val shortLabel: String) {
+data class AiPlayerProjection(
+    val headline: String,
+    val projectedStatLine: String,
+    val propSuggestion: String,
+    val confidenceLevel: String,
+    val analysisSummary: String,
+    val keySignals: List<String>,
+    val riskNote: String
+)
+
+enum class BettingMarketOption(
+    val label: String,
+    val shortLabel: String,
+    val sportScope: SportMode? = null
+) {
     HOME_WIN("Gana Local (1)", "1 (Local)"),
-    DRAW("Empate (X)", "X (Empate)"),
+    DRAW("Empate (X)", "X (Empate)", SportMode.SOCCER),
     AWAY_WIN("Gana Visita (2)", "2 (Visita)"),
-    DOUBLE_1X("Doble Oportunidad 1X", "1X"),
-    DOUBLE_X2("Doble Oportunidad X2", "X2"),
-    DNB_HOME("Local Sin Empate (DNB)", "DNB Local"),
-    DNB_AWAY("Visita Sin Empate (DNB)", "DNB Visita"),
-    OVER_15("Más de 1.5 Goles", "+1.5 Goles"),
-    OVER_25("Más de 2.5 Goles", "+2.5 Goles"),
-    UNDER_25("Menos de 2.5 Goles", "-2.5 Goles"),
-    OVER_35("Más de 3.5 Goles", "+3.5 Goles"),
-    BTTS_YES("Ambos Equipos Marcan (Sí)", "BTTS Sí"),
-    HT_OVER_05("1.ª Mitad +0.5 Goles", "1T +0.5"),
-    AH_HOME_MINUS_15("Hándicap Local -1.5", "AH Loc -1.5"),
-    AH_AWAY_MINUS_15("Hándicap Visita -1.5", "AH Vis -1.5"),
-    CORNERS_OVER_85("Más de 8.5 Córners", "+8.5 Córners"),
-    CORNERS_OVER_95("Más de 9.5 Córners", "+9.5 Córners")
+    DOUBLE_1X("Doble Oportunidad 1X", "1X", SportMode.SOCCER),
+    DOUBLE_X2("Doble Oportunidad X2", "X2", SportMode.SOCCER),
+    DNB_HOME("Local Sin Empate (DNB)", "DNB Local", SportMode.SOCCER),
+    DNB_AWAY("Visita Sin Empate (DNB)", "DNB Visita", SportMode.SOCCER),
+    OVER_15("Más de 1.5 Goles", "+1.5 Goles", SportMode.SOCCER),
+    OVER_25("Más de 2.5 Goles", "+2.5 Goles", SportMode.SOCCER),
+    UNDER_25("Menos de 2.5 Goles", "-2.5 Goles", SportMode.SOCCER),
+    OVER_35("Más de 3.5 Goles", "+3.5 Goles", SportMode.SOCCER),
+    BTTS_YES("Ambos Equipos Marcan (Sí)", "BTTS Sí", SportMode.SOCCER),
+    HT_OVER_05("1.ª Mitad +0.5 Goles", "1T +0.5", SportMode.SOCCER),
+    AH_HOME_MINUS_15("Hándicap Local -1.5", "AH Loc -1.5", SportMode.SOCCER),
+    AH_AWAY_MINUS_15("Hándicap Visita -1.5", "AH Vis -1.5", SportMode.SOCCER),
+    CORNERS_OVER_85("Más de 8.5 Córners", "+8.5 Córners", SportMode.SOCCER),
+    CORNERS_OVER_95("Más de 9.5 Córners", "+9.5 Córners", SportMode.SOCCER),
+    NFL_SPREAD_HOME_35("Spread Local -3.5 Pts", "Loc -3.5", SportMode.AMERICAN_FOOTBALL),
+    NFL_SPREAD_AWAY_35("Spread Visita -3.5 Pts", "Vis -3.5", SportMode.AMERICAN_FOOTBALL),
+    NFL_SPREAD_HOME_PLUS_35("Hándicap Local +3.5 Pts", "Loc +3.5", SportMode.AMERICAN_FOOTBALL),
+    NFL_SPREAD_AWAY_PLUS_35("Hándicap Visita +3.5 Pts", "Vis +3.5", SportMode.AMERICAN_FOOTBALL),
+    NFL_TOTAL_OVER_415("Más de 41.5 Puntos", "+41.5 Pts", SportMode.AMERICAN_FOOTBALL),
+    NFL_TOTAL_OVER_445("Más de 44.5 Puntos", "+44.5 Pts", SportMode.AMERICAN_FOOTBALL),
+    NFL_TOTAL_UNDER_445("Menos de 44.5 Puntos", "-44.5 Pts", SportMode.AMERICAN_FOOTBALL),
+    NFL_TOTAL_OVER_485("Más de 48.5 Puntos", "+48.5 Pts", SportMode.AMERICAN_FOOTBALL),
+    NFL_1H_OVER_215("1.ª Mitad +21.5 Puntos", "1T +21.5", SportMode.AMERICAN_FOOTBALL);
+
+    companion object {
+        fun optionsForSport(sport: SportMode): List<BettingMarketOption> =
+            entries.filter { it.sportScope == null || it.sportScope == sport }
+    }
 }
 
 fun MatchPrediction.probabilityFor(market: BettingMarketOption): Int = when (market) {
@@ -554,6 +790,15 @@ fun MatchPrediction.probabilityFor(market: BettingMarketOption): Int = when (mar
     BettingMarketOption.AH_AWAY_MINUS_15 -> expandedMarkets.ahAwayMinus15Prob
     BettingMarketOption.CORNERS_OVER_85 -> expandedMarkets.cornersOver85Prob
     BettingMarketOption.CORNERS_OVER_95 -> expandedMarkets.cornersOver95Prob
+    BettingMarketOption.NFL_SPREAD_HOME_35 -> expandedMarkets.nflSpreadHomeMinus35Prob
+    BettingMarketOption.NFL_SPREAD_AWAY_35 -> expandedMarkets.nflSpreadAwayMinus35Prob
+    BettingMarketOption.NFL_SPREAD_HOME_PLUS_35 -> expandedMarkets.nflSpreadHomePlus35Prob
+    BettingMarketOption.NFL_SPREAD_AWAY_PLUS_35 -> expandedMarkets.nflSpreadAwayPlus35Prob
+    BettingMarketOption.NFL_TOTAL_OVER_415 -> expandedMarkets.nflTotalOver415Prob
+    BettingMarketOption.NFL_TOTAL_OVER_445 -> expandedMarkets.nflTotalOver445Prob
+    BettingMarketOption.NFL_TOTAL_UNDER_445 -> expandedMarkets.nflTotalUnder445Prob
+    BettingMarketOption.NFL_TOTAL_OVER_485 -> expandedMarkets.nflTotalOver485Prob
+    BettingMarketOption.NFL_1H_OVER_215 -> expandedMarkets.nflFirstHalfOver215Prob
 }
 
 data class ParlayLeg(
@@ -568,3 +813,69 @@ data class ParlayLeg(
     val modelProbPct: Int,
     val bookmakerOdd: Double
 )
+
+data class MatchChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val timestampDisplay: String = "",
+    val isStreaming: Boolean = false
+)
+
+data class WhatIfSimulationResult(
+    val scenarioTitle: String,
+    val scenarioDescription: String,
+    val homeWinProb: Int,
+    val drawProb: Int,
+    val awayWinProb: Int,
+    val expectedHomeScore: Double,
+    val expectedAwayScore: Double,
+    val overProb: Int,
+    val secondaryMarketProb: Int,
+    val adjustedScoreline: String,
+    val adjustedPick: String,
+    val confidenceLabel: String,
+    val impactSummary: String,
+    val keyShifts: List<String>
+)
+
+data class TeamScheduledFixture(
+    val eventId: String,
+    val leagueSlug: String,
+    val leagueName: String,
+    val dateIso: String,
+    val dateEpochMs: Long,
+    val localDateDisplay: String,
+    val localTimeDisplay: String,
+    val homeTeamId: String,
+    val homeTeamName: String,
+    val homeTeamLogo: String,
+    val awayTeamId: String,
+    val awayTeamName: String,
+    val awayTeamLogo: String,
+    val isHome: Boolean,
+    val isLive: Boolean = false,
+    val liveScoreDisplay: String = "",
+    val stageLabel: String = "",
+    val matchRef: FootballMatch? = null
+)
+
+data class FavoriteTeamCalendarData(
+    val team: LeagueTeamOption,
+    val upcomingMatches: List<TeamScheduledFixture> = emptyList(),
+    val recentMatches: List<RecentTeamMatch> = emptyList(),
+    val streakDisplay: String = "",
+    val avgGoalsFor: Double = 0.0,
+    val avgGoalsAgainst: Double = 0.0,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class FavoriteTeamAiSummary(
+    val headline: String,
+    val formMomentumBadge: String,
+    val summary: String,
+    val nextMatchOutlook: String,
+    val keyDataPoint: String
+)
+

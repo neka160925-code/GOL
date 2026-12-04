@@ -1,6 +1,6 @@
 {
-  "name": "GolMetrics",
-  "description": "Predicciones de partidos de fútbol con estadísticas completas en vivo, historial de forma y análisis táctico.",
+  "name": "TactiQ AI",
+  "description": "Predicciones deportivas TactiQ AI con estadísticas en vivo, historial de forma y análisis táctico.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

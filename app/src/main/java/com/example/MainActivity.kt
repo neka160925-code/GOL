@@ -4,24 +4,42 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Leaderboard
 import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.SportsSoccer
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -36,12 +54,30 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -50,7 +86,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.ui.components.ShimmerBlock
 import com.example.ui.screens.AccuracyHistoryScreen
+import com.example.ui.screens.FavoritosCalendarScreen
 import com.example.ui.screens.FavoritesAlertsScreen
 import com.example.ui.screens.LiveMatchesScreen
 import com.example.ui.screens.MatchDetailScreen
@@ -59,17 +97,22 @@ import com.example.ui.screens.ParlayBuilderScreen
 import com.example.ui.screens.PlayersScreen
 import com.example.ui.screens.PredictorLabScreen
 import com.example.ui.screens.StandingsScreen
+import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.GolMetricsTheme
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.PitchObsidian
+import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import com.example.viewmodel.FootballViewModel
 import com.google.firebase.FirebaseApp
+import kotlinx.coroutines.delay
 
 private const val ROUTE_MATCHES = "matches"
 private const val ROUTE_LIVE = "live"
+private const val ROUTE_FAVORITES_CALENDAR = "favorites_calendar"
 private const val ROUTE_PREDICTOR = "predictor"
 private const val ROUTE_PLAYERS = "players"
 private const val ROUTE_STANDINGS = "standings"
@@ -100,6 +143,13 @@ private val TopDestinations = listOf(
         selectedIcon = Icons.Filled.LiveTv,
         unselectedIcon = Icons.Outlined.LiveTv,
         testTag = "nav_live"
+    ),
+    NavDestinationItem(
+        route = ROUTE_FAVORITES_CALENDAR,
+        label = "Favoritos",
+        selectedIcon = Icons.Filled.Star,
+        unselectedIcon = Icons.Outlined.StarOutline,
+        testTag = "nav_favorites"
     ),
     NavDestinationItem(
         route = ROUTE_PREDICTOR,
@@ -162,10 +212,18 @@ fun GolMetricsApp(
     val predictorState by viewModel.predictorState.collectAsStateWithLifecycle()
     val playersState by viewModel.playersState.collectAsStateWithLifecycle()
     val alertPreferences by viewModel.alertPreferences.collectAsStateWithLifecycle()
+    val favoritesCalendarState by viewModel.favoritesCalendarState.collectAsStateWithLifecycle()
     val accuracyState by viewModel.accuracyState.collectAsStateWithLifecycle()
     val parlayLegs by viewModel.parlayLegs.collectAsStateWithLifecycle()
     val parlayCandidatePool by viewModel.parlayCandidatePool.collectAsStateWithLifecycle()
     val isLoadingParlayCandidates by viewModel.isLoadingParlayCandidates.collectAsStateWithLifecycle()
+
+    val haptics = LocalHapticFeedback.current
+    var showSplash by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        delay(1050L)
+        showSplash = false
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
@@ -176,15 +234,35 @@ fun GolMetricsApp(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 if (showTopLevelNav && !useNavRail) {
-                    NavigationBar(
-                        containerColor = CarbonSurface,
-                        tonalElevation = 4.dp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        CarbonSurface.copy(alpha = 0.88f),
+                                        PitchObsidian.copy(alpha = 0.96f)
+                                    )
+                                )
+                            )
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .align(Alignment.TopCenter)
+                                .background(cyberPitchBorderBrush(0.68f))
+                        )
+                        NavigationBar(
+                            containerColor = Color.Transparent,
+                            tonalElevation = 0.dp
+                        ) {
                         TopDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     navController.navigate(dest.route) {
                                         popUpTo(navController.graph.findStartDestination().id) {
                                             saveState = true
@@ -195,41 +273,81 @@ fun GolMetricsApp(
                                 },
                                 icon = {
                                     val liveCount = liveMatchesState.matches.size
-                                    if (dest.route == ROUTE_LIVE && liveCount > 0) {
-                                        BadgedBox(
-                                            badge = {
-                                                Badge(containerColor = LiveCrimson) {
-                                                    Text("$liveCount")
+                                    val favCount = alertPreferences.favoriteTeamIds.size
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = if (selected) {
+                                            Modifier.background(
+                                                Brush.radialGradient(
+                                                    colors = listOf(
+                                                        TurfEmerald.copy(alpha = 0.42f),
+                                                        TacticalCyan.copy(alpha = 0.14f),
+                                                        Color.Transparent
+                                                    )
+                                                )
+                                            )
+                                        } else Modifier
+                                    ) {
+                                        when {
+                                            dest.route == ROUTE_LIVE && liveCount > 0 -> {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge(containerColor = LiveCrimson) {
+                                                            Text("$liveCount")
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                        contentDescription = dest.label
+                                                    )
                                                 }
                                             }
-                                        ) {
-                                            Icon(
-                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                contentDescription = dest.label
-                                            )
+                                            dest.route == ROUTE_FAVORITES_CALENDAR && favCount > 0 -> {
+                                                BadgedBox(
+                                                    badge = {
+                                                        Badge(containerColor = AmberGold) {
+                                                            Text("$favCount", color = PitchObsidian)
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                        contentDescription = dest.label
+                                                    )
+                                                }
+                                            }
+                                            else -> {
+                                                Icon(
+                                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                    contentDescription = dest.label
+                                                )
+                                            }
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label
-                                        )
                                     }
                                 },
                                 label = {
                                     Text(
                                         text = dest.label,
-                                        style = MaterialTheme.typography.labelMedium
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = TurfEmerald,
                                     selectedTextColor = TurfEmerald,
-                                    indicatorColor = TurfEmeraldContainer,
+                                    indicatorColor = TurfEmeraldContainer.copy(alpha = 0.88f),
                                     unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                                 ),
                                 modifier = Modifier.testTag(dest.testTag)
                             )
+                        }
                         }
                     }
                 }
@@ -241,12 +359,13 @@ fun GolMetricsApp(
                     .padding(innerPadding)
             ) {
                 if (showTopLevelNav && useNavRail) {
-                    NavigationRail(containerColor = CarbonSurface) {
+                    NavigationRail(containerColor = CarbonSurface.copy(alpha = 0.92f)) {
                         TopDestinations.forEach { dest ->
                             val selected = currentRoute == dest.route
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     navController.navigate(dest.route) {
                                         popUpTo(navController.graph.findStartDestination().id) {
                                             saveState = true
@@ -306,7 +425,9 @@ fun GolMetricsApp(
                                 parlayCount = parlayLegs.size,
                                 onOpenParlayBuilder = {
                                     navController.navigate(ROUTE_PARLAY)
-                                }
+                                },
+                                onToggleMatchPreAlert = viewModel::toggleMatchPreAlert,
+                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam
                             )
                         }
 
@@ -317,6 +438,27 @@ fun GolMetricsApp(
                                 onMatchClick = { match ->
                                     viewModel.openMatchDetail(match)
                                     navController.navigate(ROUTE_MATCH_DETAIL)
+                                },
+                                favoriteTeamIds = alertPreferences.favoriteTeamIds,
+                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam
+                            )
+                        }
+
+                        composable(ROUTE_FAVORITES_CALENDAR) {
+                            FavoritosCalendarScreen(
+                                uiState = favoritesCalendarState,
+                                favoriteTeamIds = alertPreferences.favoriteTeamIds,
+                                onSearchChange = viewModel::updateFavoritesClubSearch,
+                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
+                                onRefreshAll = viewModel::refreshAllFavoriteCalendars,
+                                onRefreshTeam = { team -> viewModel.loadFavoriteTeamCalendar(team, forceRefresh = true) },
+                                onGenerateTeamAiSummary = viewModel::generateFavoriteTeamAiSummary,
+                                onFixtureClick = { fixture ->
+                                    viewModel.openMatchDetail(viewModel.buildMatchSeedFromFixture(fixture))
+                                    navController.navigate(ROUTE_MATCH_DETAIL)
+                                },
+                                onOpenAlertSettings = {
+                                    navController.navigate(ROUTE_FAVORITES_ALERTS)
                                 }
                             )
                         }
@@ -373,8 +515,15 @@ fun GolMetricsApp(
                                 },
                                 onRefreshNow = viewModel::refreshMatchDetailNow,
                                 onAnalyzeWithAi = viewModel::analyzeCurrentMatchWithAi,
+                                onAnalyzePlayerWithAi = viewModel::analyzePlayerWithAi,
+                                onSendChatQuestion = viewModel::sendMatchChatQuestion,
+                                onClearChat = viewModel::clearMatchChat,
+                                onRunWhatIfSimulation = viewModel::runWhatIfSimulation,
+                                onClearWhatIfSimulation = viewModel::clearWhatIfSimulation,
                                 favoriteTeamIds = alertPreferences.favoriteTeamIds,
                                 onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
+                                scheduledAlertMatchIds = alertPreferences.scheduledAlertMatchIds,
+                                onToggleMatchPreAlert = viewModel::toggleMatchPreAlert,
                                 onSavePoissonPrediction = viewModel::saveCurrentPoissonPrediction,
                                 onOpenAccuracyHistory = {
                                     navController.navigate(ROUTE_ACCURACY)
@@ -428,6 +577,97 @@ fun GolMetricsApp(
                         }
                     }
                 }
+            }
+        }
+
+        TactiQSplashOverlay(visible = showSplash)
+    }
+}
+
+@Composable
+private fun TactiQSplashOverlay(visible: Boolean) {
+    val logoScale = remember { Animatable(0.84f) }
+    LaunchedEffect(Unit) {
+        logoScale.animateTo(
+            targetValue = 1.0f,
+            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+        )
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(420))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(PitchObsidian)
+                .testTag("tactiq_splash_screen"),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(300.dp)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                TurfEmerald.copy(alpha = 0.22f),
+                                TacticalCyan.copy(alpha = 0.12f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 32.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_tactiq_logo),
+                    contentDescription = "Logo oficial TactiQ AI",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .size(168.dp)
+                        .scale(logoScale.value)
+                        .clip(RoundedCornerShape(32.dp))
+                )
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = buildAnnotatedString {
+                        append("TactiQ ")
+                        withStyle(
+                            SpanStyle(
+                                color = TurfEmerald,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        ) {
+                            append("AI")
+                        }
+                    },
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "ANALÍTICA TÁCTICA & PREDICCIONES",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        letterSpacing = 1.6.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = TacticalCyan
+                )
+                Spacer(Modifier.height(22.dp))
+                ShimmerBlock(
+                    modifier = Modifier
+                        .width(136.dp)
+                        .height(4.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    accentColor = TurfEmerald
+                )
             }
         }
     }

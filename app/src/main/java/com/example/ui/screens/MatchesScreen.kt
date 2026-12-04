@@ -19,6 +19,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
@@ -30,9 +35,10 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -42,40 +48,65 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.background
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.data.DateFilterOption
 import com.example.data.EventKind
 import com.example.data.FootballMatch
 import com.example.data.LeagueCategory
+import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SupportedLeagues
+import com.example.notifications.ReminderActionResult
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LivePulseBadge
+import com.example.ui.components.MatchesListShimmerSkeleton
 import com.example.ui.components.ProbabilityTriBar
+import com.example.ui.components.ShimmerBlock
 import com.example.ui.components.TeamCrest
+import com.example.ui.components.TopDailyOpportunitiesCard
+import com.example.ui.components.computeTopDailyOpportunities
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
+import com.example.ui.theme.cyberPitchBorderBrush
 import com.example.viewmodel.MatchStatusFilter
 import com.example.viewmodel.MatchesUiState
+import kotlinx.coroutines.launch
 
 @Composable
 fun MatchesScreen(
@@ -91,12 +122,74 @@ fun MatchesScreen(
     onOpenAccuracyHistory: () -> Unit = {},
     parlayCount: Int = 0,
     onOpenParlayBuilder: () -> Unit = {},
+    onToggleMatchPreAlert: (FootballMatch) -> ReminderActionResult = { ReminderActionResult(false, "") },
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var pendingBellMatch by remember { mutableStateOf<FootballMatch?>(null) }
+
+    fun toggleFavoriteWithHaptic(team: LeagueTeamOption) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        onToggleFavoriteTeam(team)
+    }
+
+    fun executeBellToggle(match: FootballMatch) {
+        val result = onToggleMatchPreAlert(match)
+        if (result.message.isNotBlank()) {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(result.message)
+            }
+        }
+    }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val match = pendingBellMatch
+        pendingBellMatch = null
+        if (granted && match != null) {
+            executeBellToggle(match)
+        } else if (!granted) {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar("Activa el permiso de notificaciones para programar alertas de partidos.")
+            }
+        }
+    }
+
+    fun handleBellClick(match: FootballMatch) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (match.status != MatchStatus.PRE) {
+            executeBellToggle(match)
+            return
+        }
+        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else true
+
+        if (hasPerm) {
+            executeBellToggle(match)
+        } else {
+            pendingBellMatch = match
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     val leagues = listOf(SupportedLeagues.ALL) + SupportedLeagues.byCategory(uiState.selectedLeagueCategory)
     val totalFavCount = uiState.favoriteTeamIds.size + uiState.favoriteLeagueSlugs.size
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize()) {
         // Top Header: Title + action buttons on row 1; Live pulse badge + status on row 2 so nothing is ever squished
         Column(
             modifier = Modifier
@@ -110,7 +203,17 @@ fun MatchesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "GolMetrics",
+                    text = buildAnnotatedString {
+                        append("TactiQ ")
+                        withStyle(
+                            SpanStyle(
+                                color = TurfEmerald,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        ) {
+                            append("AI")
+                        }
+                    },
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
@@ -189,7 +292,10 @@ fun MatchesScreen(
                         }
                     }
                     IconButton(
-                        onClick = onRefresh,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRefresh()
+                        },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("matches_refresh_btn")
@@ -271,7 +377,7 @@ fun MatchesScreen(
                 focusedContainerColor = CarbonSurface,
                 unfocusedContainerColor = CarbonSurface,
                 focusedBorderColor = TurfEmerald,
-                unfocusedBorderColor = BorderSubtle
+                unfocusedBorderColor = TacticalCyan.copy(alpha = 0.42f)
             ),
             modifier = Modifier
                 .fillMaxWidth()
@@ -407,20 +513,17 @@ fun MatchesScreen(
 
         Spacer(Modifier.height(4.dp))
 
+        val isSearchActive = uiState.searchQuery.trim().length >= 2
+        val hasSearchExtras = isSearchActive && (
+            uiState.searchMatchedTeams.isNotEmpty() ||
+                uiState.extraSearchUpcomingMatches.isNotEmpty() ||
+                uiState.isSearchingMatchesAndTeams
+            )
+
         // Match list / Loading / Empty
         when {
             uiState.isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = TurfEmerald)
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = "Cargando partidos y estadísticas...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                MatchesListShimmerSkeleton(isLive = false)
             }
 
             uiState.errorMessage != null && uiState.matches.isEmpty() -> {
@@ -447,7 +550,7 @@ fun MatchesScreen(
                 }
             }
 
-            uiState.filteredMatches.isEmpty() -> {
+            uiState.filteredMatches.isEmpty() && !hasSearchExtras -> {
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -469,9 +572,9 @@ fun MatchesScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = when (uiState.selectedStatusFilter) {
-                                MatchStatusFilter.KNOCKOUT -> "No se detectaron partidos de octavos, cuartos, semifinal o final en estas fechas. Prueba 'Próx. 5 días' o 'Todas las Ligas'."
-                                MatchStatusFilter.FAVORITES -> "Toca la campana/estrella arriba para elegir ligas favoritas o sigue equipos en Tablas o Detalle del Partido."
-                                else -> "Prueba seleccionar 'Próx. 5 días' o cambiar a 'Todas las Ligas'."
+                                MatchStatusFilter.KNOCKOUT -> "No se detectaron partidos de octavos, cuartos, semifinal o final en estas fechas. Prueba 'Próx. 14 días' o 'Todas las Ligas'."
+                                MatchStatusFilter.FAVORITES -> "Toca la estrella ⭐ junto a cualquier equipo o configura ligas favoritas en Favoritos."
+                                else -> "Prueba seleccionar 'Próx. 14 días' o cambiar a 'Todas las Ligas'."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center,
@@ -482,11 +585,34 @@ fun MatchesScreen(
             }
 
             else -> {
+                val topOpportunities = remember(uiState.filteredMatches) {
+                    computeTopDailyOpportunities(uiState.filteredMatches, limit = 3)
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (isSearchActive && (uiState.isSearchingMatchesAndTeams || uiState.searchMatchedTeams.isNotEmpty())) {
+                        item(key = "search_clubs_strip") {
+                            SearchClubsFavoriteStrip(
+                                query = uiState.searchQuery.trim(),
+                                clubs = uiState.searchMatchedTeams,
+                                favoriteTeamIds = uiState.favoriteTeamIds,
+                                isSearching = uiState.isSearchingMatchesAndTeams,
+                                onToggleFavoriteTeam = ::toggleFavoriteWithHaptic
+                            )
+                        }
+                    }
+
+                    if (!isSearchActive && topOpportunities.isNotEmpty()) {
+                        item(key = "top_daily_opportunities") {
+                            TopDailyOpportunitiesCard(
+                                opportunities = topOpportunities,
+                                onMatchClick = onMatchClick
+                            )
+                        }
+                    }
                     val isMultiDay = uiState.selectedDateOption == DateFilterOption.NEXT_DAYS ||
                         uiState.selectedDateOption == DateFilterOption.PAST_WEEK
                     if (isMultiDay) {
@@ -508,7 +634,14 @@ fun MatchesScreen(
                                 MatchCard(
                                     match = match,
                                     isFavorite = isFav,
-                                    onClick = { onMatchClick(match) }
+                                    favoriteTeamIds = uiState.favoriteTeamIds,
+                                    isReminderScheduled = match.id in uiState.scheduledAlertMatchIds,
+                                    onBellClick = { handleBellClick(match) },
+                                    onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onMatchClick(match)
+                                    }
                                 )
                             }
                         }
@@ -537,7 +670,14 @@ fun MatchesScreen(
                                 MatchCard(
                                     match = match,
                                     isFavorite = isFav,
-                                    onClick = { onMatchClick(match) }
+                                    favoriteTeamIds = uiState.favoriteTeamIds,
+                                    isReminderScheduled = match.id in uiState.scheduledAlertMatchIds,
+                                    onBellClick = { handleBellClick(match) },
+                                    onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onMatchClick(match)
+                                    }
                                 )
                             }
                         }
@@ -548,7 +688,7 @@ fun MatchesScreen(
                             DateFilterOption.TOMORROW -> if (firstDate.isNotBlank()) "MAÑANA • ${firstDate.uppercase()}" else "MAÑANA"
                             else -> firstDate.uppercase()
                         }
-                        if (headerTitle.isNotBlank()) {
+                        if (headerTitle.isNotBlank() && uiState.filteredMatches.isNotEmpty()) {
                             item(key = "single_day_hdr") {
                                 MatchListSectionHeader(
                                     title = headerTitle,
@@ -564,6 +704,37 @@ fun MatchesScreen(
                             MatchCard(
                                 match = match,
                                 isFavorite = isFav,
+                                favoriteTeamIds = uiState.favoriteTeamIds,
+                                isReminderScheduled = match.id in uiState.scheduledAlertMatchIds,
+                                onBellClick = { handleBellClick(match) },
+                                onToggleFavoriteTeam = onToggleFavoriteTeam,
+                                onClick = { onMatchClick(match) }
+                            )
+                        }
+                    }
+
+                    if (isSearchActive && uiState.extraSearchUpcomingMatches.isNotEmpty()) {
+                        item(key = "search_upcoming_hdr") {
+                            MatchListSectionHeader(
+                                title = "PRÓXIMOS PARTIDOS ENCONTRADOS (14 DÍAS E INT.)",
+                                count = uiState.extraSearchUpcomingMatches.size,
+                                accent = TacticalCyan
+                            )
+                        }
+                        items(
+                            uiState.extraSearchUpcomingMatches,
+                            key = { "search_up_${it.leagueSlug}_${it.id}" }
+                        ) { match ->
+                            val isFav = match.homeTeam.id in uiState.favoriteTeamIds ||
+                                match.awayTeam.id in uiState.favoriteTeamIds ||
+                                match.leagueSlug in uiState.favoriteLeagueSlugs
+                            MatchCard(
+                                match = match,
+                                isFavorite = isFav,
+                                favoriteTeamIds = uiState.favoriteTeamIds,
+                                isReminderScheduled = match.id in uiState.scheduledAlertMatchIds,
+                                onBellClick = { handleBellClick(match) },
+                                onToggleFavoriteTeam = onToggleFavoriteTeam,
                                 onClick = { onMatchClick(match) }
                             )
                         }
@@ -571,6 +742,13 @@ fun MatchesScreen(
                 }
             }
         }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    )
     }
 }
 
@@ -582,8 +760,8 @@ private fun MatchListSectionHeader(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = CarbonElevated.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        color = CarbonElevated.copy(alpha = 0.80f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -621,16 +799,160 @@ private fun MatchListSectionHeader(
 }
 
 @Composable
+private fun SearchClubsFavoriteStrip(
+    query: String,
+    clubs: List<LeagueTeamOption>,
+    favoriteTeamIds: Set<String>,
+    isSearching: Boolean,
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = CarbonSurface,
+        border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.50f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Star,
+                        contentDescription = null,
+                        tint = AmberGold,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Clubes para \"$query\" (toca ⭐ para seguir)",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = AmberGold
+                    )
+                }
+                if (isSearching) {
+                    ShimmerBlock(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(14.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        accentColor = TurfEmerald
+                    )
+                }
+            }
+            if (clubs.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(clubs, key = { "search_club_${it.teamId}" }) { team ->
+                        val isFav = team.teamId in favoriteTeamIds
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isFav) AmberGold.copy(alpha = 0.14f) else CarbonElevated,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isFav) AmberGold.copy(alpha = 0.70f) else BorderSubtle
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TeamCrest(
+                                    logoUrl = team.logoUrl,
+                                    abbreviation = team.shortName.take(3).uppercase(),
+                                    size = 28.dp,
+                                    accentColor = if (isFav) AmberGold else TurfEmerald
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.width(108.dp)) {
+                                    Text(
+                                        text = team.shortName,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val leagueLabel = team.leagueSlug.takeIf { it.isNotBlank() && it != "all" }
+                                        ?.let { SupportedLeagues.bySlug(it).shortName }
+                                        ?: "Club"
+                                    Text(
+                                        text = leagueLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onToggleFavoriteTeam(team) },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("search_club_star_${team.teamId}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                        contentDescription = if (isFav) {
+                                            "Quitar ${team.shortName} de favoritos"
+                                        } else {
+                                            "Guardar ${team.shortName} en favoritos"
+                                        },
+                                        tint = if (isFav) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MatchCard(
     match: FootballMatch,
     isFavorite: Boolean = false,
+    favoriteTeamIds: Set<String> = emptySet(),
+    isReminderScheduled: Boolean = false,
+    onBellClick: () -> Unit = {},
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     onClick: () -> Unit
 ) {
     val isLive = match.status == MatchStatus.LIVE
-    val borderColor = when {
-        isLive -> LiveCrimson.copy(alpha = 0.6f)
-        isFavorite -> AmberGold.copy(alpha = 0.55f)
-        else -> BorderSubtle
+    val cardBorder = when {
+        isLive -> BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.70f))
+        isFavorite -> BorderStroke(1.dp, AmberGold.copy(alpha = 0.65f))
+        else -> BorderStroke(1.dp, cyberPitchBorderBrush(0.48f))
+    }
+
+    val cardBgBrush = when {
+        isLive -> Brush.linearGradient(
+            colors = listOf(
+                LiveCrimson.copy(alpha = 0.14f),
+                CarbonSurface,
+                TacticalCyan.copy(alpha = 0.06f)
+            )
+        )
+        isFavorite -> Brush.linearGradient(
+            colors = listOf(
+                AmberGold.copy(alpha = 0.10f),
+                CarbonSurface,
+                TurfEmerald.copy(alpha = 0.07f)
+            )
+        )
+        else -> Brush.linearGradient(
+            colors = listOf(
+                TurfEmerald.copy(alpha = 0.09f),
+                CarbonSurface,
+                TacticalCyan.copy(alpha = 0.08f)
+            )
+        )
     }
 
     Surface(
@@ -641,242 +963,404 @@ private fun MatchCard(
             .testTag("match_card_${match.id}"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = if (isLive) 4.dp else 1.dp
+        border = cardBorder,
+        tonalElevation = if (isLive) 4.dp else 2.dp
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            // Card Header: League + Status / Time
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(cardBgBrush)
+                .padding(14.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Card Header: League + Status / Time + 15-min Bell Button
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    if (isFavorite) {
-                        Icon(
-                            imageVector = Icons.Default.Star,
-                            contentDescription = "Partido favorito",
-                            tint = AmberGold,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                    }
-                    Text(
-                        text = match.leagueName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                when (match.status) {
-                    MatchStatus.LIVE -> LivePulseBadge(label = "EN VIVO • ${match.statusDetail}")
-                    MatchStatus.POST -> Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = CarbonElevated
-                    ) {
-                        val datePrefix = if (match.localDateDisplay.isNotBlank()) "${match.localDateDisplay} • " else ""
-                        Text(
-                            text = "$datePrefix${match.statusDetail}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TurfEmerald,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                    MatchStatus.PRE -> Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = CarbonElevated
-                    ) {
-                        Text(
-                            text = "${match.localDateDisplay} • ${match.localTimeDisplay}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TacticalCyan,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
-
-            if (match.isKnockoutStage && match.stageLabel.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                KnockoutStageBadge(stageLabel = match.stageLabel)
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            val isPost = match.status == MatchStatus.POST
-            val hScore = match.homeTeam.score ?: 0
-            val aScore = match.awayTeam.score ?: 0
-            val homeWon = isPost && hScore > aScore
-            val awayWon = isPost && aScore > hScore
-
-            // Teams & Score Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Home Team
-                Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TeamCrest(
-                        logoUrl = match.homeTeam.logoUrl,
-                        abbreviation = match.homeTeam.abbreviation,
-                        size = 38.dp,
-                        accentColor = TurfEmerald
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        if (isFavorite) {
+                            Icon(
+                                imageVector = Icons.Default.Star,
+                                contentDescription = "Partido favorito",
+                                tint = AmberGold,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                        }
                         Text(
-                            text = match.homeTeam.shortName,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (homeWon) TurfEmerald else if (awayWon) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                            text = match.leagueName,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val rankTxt = match.homeStanding?.let { "#${it.rank}" }
-                            ?: match.homeTeam.recordSummary
-                        if (rankTxt.isNotBlank()) {
-                            Text(
-                                text = rankTxt,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        when (match.status) {
+                            MatchStatus.LIVE -> LivePulseBadge(label = "EN VIVO • ${match.statusDetail}")
+                            MatchStatus.POST -> Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = CarbonElevated,
+                                border = BorderStroke(0.75.dp, TurfEmerald.copy(alpha = 0.35f))
+                            ) {
+                                val datePrefix = if (match.localDateDisplay.isNotBlank()) "${match.localDateDisplay} • " else ""
+                                Text(
+                                    text = "$datePrefix${match.statusDetail}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TurfEmerald,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            MatchStatus.PRE -> Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = CarbonElevated,
+                                border = BorderStroke(0.75.dp, TacticalCyan.copy(alpha = 0.38f))
+                            ) {
+                                Text(
+                                    text = "${match.localDateDisplay} • ${match.localTimeDisplay}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TacticalCyan,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onBellClick,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("match_bell_${match.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (isReminderScheduled) {
+                                    Icons.Filled.NotificationsActive
+                                } else {
+                                    Icons.Outlined.NotificationsNone
+                                },
+                                contentDescription = if (isReminderScheduled) {
+                                    "Cancelar alerta 15 minutos antes"
+                                } else {
+                                    "Programar alerta 15 minutos antes"
+                                },
+                                tint = when {
+                                    isReminderScheduled -> AmberGold
+                                    match.status == MatchStatus.PRE -> TacticalCyan
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                },
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }
                 }
 
-                // Score / VS Box
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = CarbonElevated,
-                    border = BorderStroke(
-                        1.dp,
-                        when {
-                            isLive -> LiveCrimson.copy(alpha = 0.4f)
-                            isPost -> TurfEmerald.copy(alpha = 0.35f)
-                            else -> BorderSubtle
-                        }
-                    ),
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                ) {
-                    val centerText = if (match.status == MatchStatus.PRE) {
-                        "VS"
-                    } else {
-                        "$hScore - $aScore"
-                    }
-                    Text(
-                        text = centerText,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = when {
-                            isLive -> LiveCrimson
-                            isPost -> TurfEmerald
-                            else -> MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                if (match.isKnockoutStage && match.stageLabel.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    KnockoutStageBadge(stageLabel = match.stageLabel)
                 }
 
-                // Away Team
+                Spacer(Modifier.height(14.dp))
+
+                val isPost = match.status == MatchStatus.POST
+                val hScore = match.homeTeam.score ?: 0
+                val aScore = match.awayTeam.score ?: 0
+                val homeWon = isPost && hScore > aScore
+                val awayWon = isPost && aScore > hScore
+
+                val isHomeFav = match.homeTeam.id in favoriteTeamIds
+                val isAwayFav = match.awayTeam.id in favoriteTeamIds
+
+                // Teams & Prominent Scoreboard Row with interactive ⭐ next to each team's name
                 Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.End
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = match.awayTeam.shortName,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (awayWon) TacticalCyan else if (homeWon) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.End
-                        )
-                        val rankTxt = match.awayStanding?.let { "#${it.rank}" }
-                            ?: match.awayTeam.recordSummary
-                        if (rankTxt.isNotBlank()) {
+                    // Home Team
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TeamCrest(
+                                logoUrl = match.homeTeam.logoUrl,
+                                abbreviation = match.homeTeam.abbreviation,
+                                size = 38.dp,
+                                accentColor = TurfEmerald
+                            )
+                            val rankTxt = match.homeStanding?.let { "#${it.rank}" }
+                                ?: match.homeTeam.recordSummary
+                            if (rankTxt.isNotBlank()) {
+                                Text(
+                                    text = rankTxt,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Text(
-                                text = rankTxt,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = match.homeTeam.shortName,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 16.sp
+                                ),
+                                color = if (homeWon) TurfEmerald else if (awayWon) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            IconButton(
+                                onClick = {
+                                    onToggleFavoriteTeam(
+                                        LeagueTeamOption(
+                                            teamId = match.homeTeam.id,
+                                            name = match.homeTeam.name,
+                                            shortName = match.homeTeam.shortName,
+                                            logoUrl = match.homeTeam.logoUrl,
+                                            rank = match.homeStanding?.rank ?: 0,
+                                            leagueSlug = match.leagueSlug
+                                        )
+                                    )
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("match_home_star_${match.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (isHomeFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                    contentDescription = if (isHomeFav) {
+                                        "Quitar ${match.homeTeam.shortName} de favoritos"
+                                    } else {
+                                        "Agregar ${match.homeTeam.shortName} a favoritos"
+                                    },
+                                    tint = if (isHomeFav) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Prominent Score / VS Box
+                    val scoreAccent = when {
+                        isLive -> LiveCrimson
+                        isPost -> TurfEmerald
+                        else -> TacticalCyan
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = PitchObsidian.copy(alpha = 0.90f),
+                        border = BorderStroke(1.dp, scoreAccent.copy(alpha = 0.65f)),
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            scoreAccent.copy(alpha = 0.14f),
+                                            PitchObsidian.copy(alpha = 0.94f)
+                                        )
+                                    )
+                                )
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (match.status == MatchStatus.PRE) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "VS",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 17.sp,
+                                            letterSpacing = 1.2.sp
+                                        ),
+                                        color = TacticalCyan
+                                    )
+                                    if (match.localTimeDisplay.isNotBlank()) {
+                                        Text(
+                                            text = match.localTimeDisplay,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 10.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "$hScore - $aScore",
+                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 23.sp,
+                                        letterSpacing = 1.sp
+                                    ),
+                                    color = if (isLive) LiveCrimson else TurfEmerald
+                                )
+                            }
+                        }
+                    }
+
+                    // Away Team
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val rankTxt = match.awayStanding?.let { "#${it.rank}" }
+                                ?: match.awayTeam.recordSummary
+                            if (rankTxt.isNotBlank()) {
+                                Text(
+                                    text = rankTxt,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TeamCrest(
+                                logoUrl = match.awayTeam.logoUrl,
+                                abbreviation = match.awayTeam.abbreviation,
+                                size = 38.dp,
+                                accentColor = TacticalCyan
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    onToggleFavoriteTeam(
+                                        LeagueTeamOption(
+                                            teamId = match.awayTeam.id,
+                                            name = match.awayTeam.name,
+                                            shortName = match.awayTeam.shortName,
+                                            logoUrl = match.awayTeam.logoUrl,
+                                            rank = match.awayStanding?.rank ?: 0,
+                                            leagueSlug = match.leagueSlug
+                                        )
+                                    )
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("match_away_star_${match.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (isAwayFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                    contentDescription = if (isAwayFav) {
+                                        "Quitar ${match.awayTeam.shortName} de favoritos"
+                                    } else {
+                                        "Agregar ${match.awayTeam.shortName} a favoritos"
+                                    },
+                                    tint = if (isAwayFav) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text(
+                                text = match.awayTeam.shortName,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 16.sp
+                                ),
+                                color = if (awayWon) TacticalCyan else if (homeWon) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.End,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    TeamCrest(
-                        logoUrl = match.awayTeam.logoUrl,
-                        abbreviation = match.awayTeam.abbreviation,
-                        size = 38.dp,
-                        accentColor = TacticalCyan
-                    )
                 }
-            }
 
-            // Goal scorers preview on finished / live matches when available
-            val goalScorers = match.events.filter {
-                it.kind == EventKind.GOAL || it.kind == EventKind.PENALTY_GOAL || it.kind == EventKind.OWN_GOAL
-            }
-            if ((isPost || isLive) && goalScorers.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                val summaryGoals = goalScorers.take(4).joinToString(" • ") { ev ->
-                    val scorer = ev.playerName.ifBlank {
-                        if (ev.isHome) match.homeTeam.abbreviation else match.awayTeam.abbreviation
+                // Goal scorers preview on finished / live matches when available
+                val goalScorers = match.events.filter {
+                    it.kind == EventKind.GOAL || it.kind == EventKind.PENALTY_GOAL || it.kind == EventKind.OWN_GOAL
+                }
+                if ((isPost || isLive) && goalScorers.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    val summaryGoals = goalScorers.take(4).joinToString(" • ") { ev ->
+                        val scorer = ev.playerName.ifBlank {
+                            if (ev.isHome) match.homeTeam.abbreviation else match.awayTeam.abbreviation
+                        }
+                        "$scorer ${ev.minuteDisplay}"
                     }
-                    "$scorer ${ev.minuteDisplay}"
-                }
-                Text(
-                    text = "⚽ $summaryGoals",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            // Instant Poisson Probability Tri-Bar
-            ProbabilityTriBar(
-                prediction = match.prediction,
-                homeShortName = match.homeTeam.abbreviation,
-                awayShortName = match.awayTeam.abbreviation,
-                compact = true
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            // Bottom Forecast Strip: xG + Pick
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Analytics,
-                        contentDescription = null,
-                        tint = AmberGold,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
                     Text(
-                        text = match.prediction.recommendedMarket,
+                        text = "⚽ $summaryGoals",
                         style = MaterialTheme.typography.labelSmall,
-                        color = AmberGold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(
-                    text = "xG ${match.prediction.expectedHomeGoals} - ${match.prediction.expectedAwayGoals}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                Spacer(Modifier.height(12.dp))
+
+                // Instant Poisson Probability Tri-Bar
+                ProbabilityTriBar(
+                    prediction = match.prediction,
+                    homeShortName = match.homeTeam.abbreviation,
+                    awayShortName = match.awayTeam.abbreviation,
+                    compact = true
                 )
+
+                Spacer(Modifier.height(8.dp))
+
+                // Bottom Forecast Strip: xG + Pick
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = PitchObsidian.copy(alpha = 0.65f),
+                    border = BorderStroke(0.75.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Analytics,
+                                contentDescription = null,
+                                tint = TurfEmerald,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = match.prediction.recommendedMarket,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = AmberGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "xG ${match.prediction.expectedHomeGoals} - ${match.prediction.expectedAwayGoals}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TacticalCyan
+                        )
+                    }
+                }
             }
         }
     }
