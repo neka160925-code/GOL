@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "424593772777",
+    "project_id": "gen-lang-client-0733017786",
+    "storage_bucket": "gen-lang-client-0733017786.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:424593772777:android:bc153ef875663946b36078",
+        "android_client_info": {
+          "package_name": "com.aistudio.golmetrics.vxrtpm"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC7Yr8LBWWPFZ5ERjtIOMv7_re5LzPEstE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
