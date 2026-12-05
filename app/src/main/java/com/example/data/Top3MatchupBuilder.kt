@@ -206,7 +206,7 @@ object Top3MatchupBuilder {
                 ((oppStanding.goalsAgainst.toDouble() / oppStanding.played) * 10.0).roundToInt() / 10.0
             else -> null
         }
-        val unitLabel = if (match.sport == SportMode.AMERICAN_FOOTBALL) "pts/juego" else "goles/p"
+        val unitLabel = if (match.sport == SportMode.AMERICAN_FOOTBALL) "puntos por partido" else "goles por partido"
         val defSnippet = ga?.let { " ante una defensa de $oppName que concede ${fmt1(it)} $unitLabel" }
             ?: " frente al planteamiento defensivo de $oppName"
         return if (abs(homePct - awayPct) <= 4) {
@@ -248,11 +248,11 @@ object Top3MatchupBuilder {
                     val pct = if (att > 0) ((cmp * 100.0 / att).roundToInt()) else 0
                     val attPg = fmt1(att / denom)
                     CompactMetricsDisplay(
-                        primaryStatLabel = "Prom. Pase",
-                        primaryStatValue = "$ypg Yd/p",
-                        recentFormLabel = if (recentCount > 0) "Últ. $recentCount J" else "Temp.",
-                        secondaryLine = "$passTd TD rec. • $pct% Comp",
-                        volumeLine = "Vol: $attPg Int/p"
+                        primaryStatLabel = "Pase aéreo",
+                        primaryStatValue = "$ypg yardas / partido",
+                        recentFormLabel = if (recentCount > 0) "Últimos $recentCount juegos" else "Temporada actual",
+                        secondaryLine = "Prom. por juego: $ypg Yardas • ${fmt1(passTd / denom)} TDs • $pct% completos",
+                        volumeLine = "Volumen: $attPg intentos de pase / partido"
                     )
                 }
                 AmericanFootballPosGroup.SKILL_OFFENSE -> {
@@ -265,19 +265,19 @@ object Top3MatchupBuilder {
 
                     val isRusherPrimary = rushYds >= recYds && (rushYds > 0 || carries > tgts)
                     val mainAvg = if (isRusherPrimary) (rushYds / denom).roundToInt() else (recYds / denom).roundToInt()
-                    val mainLabel = if (isRusherPrimary) "Prom. Carrera" else "Prom. Recep."
+                    val mainLabel = if (isRusherPrimary) "Por tierra" else "Por recepción"
                     val volText = when {
-                        isRusherPrimary && carries > 0 -> "Vol: ${fmt1(carries / denom)} acarreos/p"
-                        tgts > 0 -> "Vol: ${fmt1(tgts / denom)} targets/p"
-                        recs > 0 -> "Vol: ${fmt1(recs / denom)} recep/p"
-                        carries > 0 -> "Vol: ${fmt1(carries / denom)} acarreos/p"
-                        else -> "Vol: Activo en ofensiva"
+                        isRusherPrimary && carries > 0 -> "Volumen: ${fmt1(carries / denom)} acarreos / partido"
+                        tgts > 0 -> "Volumen: ${fmt1(tgts / denom)} pases buscados / partido"
+                        recs > 0 -> "Volumen: ${fmt1(recs / denom)} recepciones / partido"
+                        carries > 0 -> "Volumen: ${fmt1(carries / denom)} acarreos / partido"
+                        else -> "Volumen: Participación activa en ofensiva"
                     }
                     CompactMetricsDisplay(
                         primaryStatLabel = mainLabel,
-                        primaryStatValue = "$mainAvg Yd/p",
-                        recentFormLabel = if (recentCount > 0) "Últ. $recentCount J" else "Temp.",
-                        secondaryLine = "$tds TD rec. • ${(rushYds + recYds)} Yd tot.",
+                        primaryStatValue = "$mainAvg yardas / partido",
+                        recentFormLabel = if (recentCount > 0) "Últimos $recentCount juegos" else "Temporada actual",
+                        secondaryLine = "Prom. por juego: $mainAvg Yardas • $tds TDs recientes • ${rushYds + recYds} yardas totales",
                         volumeLine = volText
                     )
                 }
@@ -287,22 +287,22 @@ object Top3MatchupBuilder {
                     val ints = if (r5.isNotEmpty()) r5.sumOf { it.interceptions } else player.seasonInterceptions
                     val tacPg = fmt1(tackles / denom)
                     CompactMetricsDisplay(
-                        primaryStatLabel = "Prom. Tacleadas",
-                        primaryStatValue = "$tacPg/p",
-                        recentFormLabel = if (recentCount > 0) "Últ. $recentCount J" else "Temp.",
-                        secondaryLine = "${fmt1(sacks)} Sacks • $ints INT",
-                        volumeLine = "Vol: $tackles tacleadas"
+                        primaryStatLabel = "Defensiva",
+                        primaryStatValue = "$tacPg tacleadas / partido",
+                        recentFormLabel = if (recentCount > 0) "Últimos $recentCount juegos" else "Temporada actual",
+                        secondaryLine = "Prom. por juego: $tacPg Tacleadas • ${fmt1(sacks)} Capturas • $ints Intercep.",
+                        volumeLine = "Total acumulado: $tackles tacleadas"
                     )
                 }
                 AmericanFootballPosGroup.SPECIAL_OTHER -> {
                     val tds = if (r5.isNotEmpty()) r5.sumOf { it.touchdowns } else player.seasonTouchdowns
                     val tac = if (r5.isNotEmpty()) r5.sumOf { it.tackles } else player.seasonTackles
                     CompactMetricsDisplay(
-                        primaryStatLabel = "Impacto",
-                        primaryStatValue = "$tds TD",
-                        recentFormLabel = if (recentCount > 0) "Últ. $recentCount J" else "Temp.",
-                        secondaryLine = "$tac Tac",
-                        volumeLine = "Equipos Especiales"
+                        primaryStatLabel = "Equipos especiales",
+                        primaryStatValue = "$tds touchdowns",
+                        recentFormLabel = if (recentCount > 0) "Últimos $recentCount juegos" else "Temporada actual",
+                        secondaryLine = "$tac tacleadas acumuladas",
+                        volumeLine = "Participación en equipos especiales"
                     )
                 }
             }
@@ -320,29 +320,34 @@ object Top3MatchupBuilder {
         val aPg = fmt1(assists / denom)
         val sotPg = fmt1(sot / denom)
         val formBadge = if (recentCount > 0) {
-            "5J: ${goals}G ${assists}A (★$avgRating)"
+            "Últimos $recentCount juegos: $goals goles, $assists asist. (★$avgRating)"
         } else {
-            "${player.seasonAppearances} PJ • ${goals}G ${assists}A"
+            "${player.seasonAppearances} partidos • $goals goles, $assists asist."
         }
 
         return if (isGk) {
             val savesPg = fmt1(saves / denom)
+            val gkFormBadge = if (recentCount > 0) {
+                "Últimos $recentCount juegos: $saves atajadas (★$avgRating)"
+            } else {
+                "${player.seasonAppearances} partidos • $saves atajadas"
+            }
             CompactMetricsDisplay(
-                primaryStatLabel = "Atajadas/p",
-                primaryStatValue = savesPg,
-                recentFormLabel = formBadge,
-                secondaryLine = "${player.goalkeeperInsideBoxSavePct}% área • $saves tot.",
-                volumeLine = "G/A: $gPg • $aPg"
+                primaryStatLabel = "Portería",
+                primaryStatValue = "$savesPg atajadas / partido",
+                recentFormLabel = gkFormBadge,
+                secondaryLine = "Prom. por juego: $savesPg Atajadas • ${player.goalkeeperInsideBoxSavePct}% en área",
+                volumeLine = "$saves atajadas totales (${if (recentCount > 0) "últimos $recentCount juegos" else "temporada"})"
             )
         } else {
-            val highlightVal = if (goals >= assists) "$gPg G/p" else "$aPg A/p"
-            val highlightLbl = if (goals >= assists) "Goles/p" else "Asist./p"
+            val highlightVal = if (goals >= assists) "$gPg goles / partido" else "$aPg asistencias / partido"
+            val highlightLbl = if (goals >= assists) "Goles promedio" else "Asistencias promedio"
             CompactMetricsDisplay(
                 primaryStatLabel = highlightLbl,
                 primaryStatValue = highlightVal,
                 recentFormLabel = formBadge,
-                secondaryLine = "G $gPg • A $aPg • TA $sotPg/p",
-                volumeLine = "$sot tiros al arco (${if (recentCount > 0) "${recentCount}J" else "Temp"})"
+                secondaryLine = "Prom. por juego: $gPg Goles • $aPg Asist. • $sotPg Tiros al arco",
+                volumeLine = "$sot tiros al arco (${if (recentCount > 0) "últimos $recentCount juegos" else "temporada"})"
             )
         }
     }

@@ -178,14 +178,12 @@ fun Top3KeyPlayersComparisonSection(
                         )
                         Text(
                             text = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-                                "Yardas/p, TDs recientes y volumen vs. defensa rival"
+                                "Yardas por partido, touchdowns y volumen vs. defensa rival"
                             } else {
-                                "Forma 5J, goles, asistencias y tiros al arco/p"
+                                "Últimos 5 juegos, goles, asistencias y tiros al arco por partido"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -376,10 +374,11 @@ fun Top3KeyPlayersComparisonSection(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = aiResult.summaryHeadline,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                lineHeight = 15.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -613,14 +612,12 @@ private fun Top3FaceToFaceDuelCard(
                 }
             }
 
-            // Concise Tactical Rationale
+            // Full Tactical Rationale without truncation
             if (insight.rationale.isNotBlank()) {
                 Text(
                     text = insight.rationale,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -717,59 +714,63 @@ private fun Top3CompactPlayerColumn(
             color = accent.copy(alpha = 0.12f),
             border = BorderStroke(0.6.dp, accent.copy(alpha = 0.4f))
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 7.dp, vertical = 5.dp),
+                horizontalAlignment = alignHoriz,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
                 Text(
                     text = metrics.primaryStatLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    textAlign = textAlign,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Text(
                     text = metrics.primaryStatValue,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 11.sp
+                        fontSize = 10.5.sp,
+                        lineHeight = 13.sp
                     ),
                     color = accent,
-                    maxLines = 1
+                    textAlign = textAlign,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
-        // Recent form + sport-specific stats + volume
+        // Recent form + sport-specific stats + volume (10.sp, sin recortes)
         Text(
             text = metrics.recentFormLabel,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = FontWeight.SemiBold,
-                fontSize = 10.sp
+                fontSize = 10.sp,
+                lineHeight = 13.sp
             ),
             color = AmberGold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
             modifier = Modifier.fillMaxWidth()
         )
         Text(
             text = metrics.secondaryLine,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 13.sp
+            ),
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
             modifier = Modifier.fillMaxWidth()
         )
         Text(
             text = metrics.volumeLine,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                lineHeight = 13.sp
+            ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             textAlign = textAlign,
             modifier = Modifier.fillMaxWidth()
         )
