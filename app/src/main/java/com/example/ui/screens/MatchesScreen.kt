@@ -1239,12 +1239,13 @@ private fun MatchCard(
                                     Icons.Outlined.NotificationsNone
                                 },
                                 contentDescription = if (isReminderScheduled) {
-                                    "Cancelar alerta 15 minutos antes"
+                                    "Cancelar seguimiento y alerta del partido"
                                 } else {
-                                    "Programar alerta 15 minutos antes"
+                                    "Activar seguimiento y alerta en vivo"
                                 },
                                 tint = when {
                                     isReminderScheduled -> AmberGold
+                                    match.status == MatchStatus.LIVE -> TurfEmerald
                                     match.status == MatchStatus.PRE -> TacticalCyan
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                                 },

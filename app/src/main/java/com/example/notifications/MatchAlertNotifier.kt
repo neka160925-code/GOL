@@ -30,9 +30,10 @@ class MatchAlertNotifier(context: Context) {
     companion object {
         private const val CHANNEL_ID = "golmetrics_match_alerts_v2"
         private const val CHANNEL_NAME = "Alertas Instantáneas de Partidos"
-        private const val CHANNEL_DESC = "Notificaciones inmediatas de inicio, goles y expulsiones de tus favoritos"
+        private const val CHANNEL_DESC = "Notificaciones inmediatas de inicio, goles, touchdowns, medio tiempo y final"
         const val MONITOR_CHANNEL_ID = "golmetrics_live_monitor"
         private const val MONITOR_CHANNEL_NAME = "Monitor en Vivo (Segundo Plano)"
+        private val VIBRATION_PATTERN = longArrayOf(0L, 250L, 120L, 250L)
 
         @Volatile
         private var INSTANCE: MatchAlertNotifier? = null
@@ -48,11 +49,15 @@ class MatchAlertNotifier(context: Context) {
         val status: MatchStatus,
         val homeScore: Int,
         val awayScore: Int,
-        val redCardsCount: Int
+        val redCardsCount: Int,
+        val isHalftime: Boolean
     )
 
     private val snapshots = ConcurrentHashMap<String, TrackedSnapshot>()
     private val pressureAlertsFired = ConcurrentHashMap.newKeySet<String>()
+    private val halftimeAlertsFired = ConcurrentHashMap.newKeySet<String>()
+    private val fulltimeAlertsFired = ConcurrentHashMap.newKeySet<String>()
+    private val preMatchAlertsFired = ConcurrentHashMap.newKeySet<String>()
 
     init {
         ensureNotificationChannels()
@@ -69,24 +74,51 @@ class MatchAlertNotifier(context: Context) {
         }
     }
 
+    fun seedMatchSnapshot(match: FootballMatch) {
+        val snap = TrackedSnapshot(
+            status = match.status,
+            homeScore = match.homeTeam.score ?: 0,
+            awayScore = match.awayTeam.score ?: 0,
+            redCardsCount = match.events.count { it.kind == EventKind.RED_CARD },
+            isHalftime = isMatchHalftime(match)
+        )
+        snapshots.putIfAbsent(match.id, snap)
+    }
+
+    fun seedMatches(matches: List<FootballMatch>) {
+        matches.forEach(::seedMatchSnapshot)
+    }
+
     fun evaluateLiveAlerts(matches: List<FootballMatch>, prefs: AlertPreferences) {
         if (matches.isEmpty()) return
 
+        val watchedMetaIds = prefs.watchedMatchesMeta.map { it.matchId }.toSet()
+
         for (match in matches) {
-            val isWatched = match.homeTeam.id in prefs.favoriteTeamIds ||
+            val isBellWatched = match.id in prefs.scheduledAlertMatchIds || match.id in watchedMetaIds
+            val isWatched = isBellWatched ||
+                match.homeTeam.id in prefs.favoriteTeamIds ||
                 match.awayTeam.id in prefs.favoriteTeamIds ||
                 match.leagueSlug in prefs.favoriteLeagueSlugs
 
             val homeScore = match.homeTeam.score ?: 0
             val awayScore = match.awayTeam.score ?: 0
             val redCardsCount = match.events.count { it.kind == EventKind.RED_CARD }
+            val currentHalftime = isMatchHalftime(match)
 
             val prev = snapshots[match.id]
-            val current = TrackedSnapshot(match.status, homeScore, awayScore, redCardsCount)
+            val current = TrackedSnapshot(
+                status = match.status,
+                homeScore = homeScore,
+                awayScore = awayScore,
+                redCardsCount = redCardsCount,
+                isHalftime = currentHalftime
+            )
             snapshots[match.id] = current
 
             if (prefs.notificationsEnabled && hasNotificationPermission()) {
                 if (prev != null && isWatched) {
+                    // 1. Inicio del partido
                     if (prefs.notifyKickoff && prev.status == MatchStatus.PRE && match.status == MatchStatus.LIVE) {
                         postAlert(
                             notificationId = (match.id.hashCode() * 31) + 1,
@@ -95,18 +127,27 @@ class MatchAlertNotifier(context: Context) {
                         )
                     }
 
-                    if (prefs.notifyGoals && match.status == MatchStatus.LIVE && (homeScore > prev.homeScore || awayScore > prev.awayScore)) {
-                        val isHomeScoring = homeScore > prev.homeScore
-                        val scorerSide = if (isHomeScoring) match.homeTeam.shortName else match.awayTeam.shortName
-                        val title = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-                            val delta = if (isHomeScoring) homeScore - prev.homeScore else awayScore - prev.awayScore
-                            when {
-                                delta >= 6 -> "🏈 ¡TOUCHDOWN de $scorerSide! (${match.statusDetail})"
-                                delta == 3 -> "🏈 ¡Gol de Campo de $scorerSide! (${match.statusDetail})"
-                                else -> "🏈 ¡Anotación de $scorerSide! (${match.statusDetail})"
+                    // 2. Gol, Touchdown o cambio de marcador
+                    val isActiveOrJustEnded = match.status == MatchStatus.LIVE ||
+                        (prev.status == MatchStatus.LIVE && match.status == MatchStatus.POST)
+                    if (prefs.notifyGoals && isActiveOrJustEnded && (homeScore != prev.homeScore || awayScore != prev.awayScore)) {
+                        val scoreIncreased = homeScore > prev.homeScore || awayScore > prev.awayScore
+                        val title = if (scoreIncreased) {
+                            val isHomeScoring = homeScore > prev.homeScore
+                            val scorerSide = if (isHomeScoring) match.homeTeam.shortName else match.awayTeam.shortName
+                            if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                                val delta = if (isHomeScoring) homeScore - prev.homeScore else awayScore - prev.awayScore
+                                when {
+                                    delta >= 6 -> "🏈 ¡TOUCHDOWN de $scorerSide! (${match.statusDetail})"
+                                    delta == 3 -> "🏈 ¡Gol de Campo de $scorerSide! (${match.statusDetail})"
+                                    delta == 2 -> "🏈 ¡Puntos de $scorerSide! (${match.statusDetail})"
+                                    else -> "🏈 ¡Anotación de $scorerSide! (${match.statusDetail})"
+                                }
+                            } else {
+                                "⚽ ¡GOL de $scorerSide! (${match.statusDetail})"
                             }
                         } else {
-                            "⚽ ¡GOL de $scorerSide! (${match.statusDetail})"
+                            "🔄 Cambio de marcador • ${match.statusDetail}"
                         }
                         postAlert(
                             notificationId = (match.id.hashCode() * 31) + 2,
@@ -115,6 +156,28 @@ class MatchAlertNotifier(context: Context) {
                         )
                     }
 
+                    // 3. Medio Tiempo
+                    if (!prev.isHalftime && currentHalftime && halftimeAlertsFired.add(match.id)) {
+                        postAlert(
+                            notificationId = (match.id.hashCode() * 31) + 10,
+                            title = "⏸️ Medio Tiempo • ${match.leagueName}",
+                            body = "${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName}"
+                        )
+                    }
+
+                    // 4. Final del partido
+                    if ((prev.status == MatchStatus.LIVE || prev.status == MatchStatus.PRE) &&
+                        match.status == MatchStatus.POST &&
+                        fulltimeAlertsFired.add(match.id)
+                    ) {
+                        postAlert(
+                            notificationId = (match.id.hashCode() * 31) + 11,
+                            title = "🏁 Final del partido • ${match.leagueName}",
+                            body = "${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName} (${match.statusDetail})"
+                        )
+                    }
+
+                    // 5. Tarjetas rojas / Turnovers
                     if (prefs.notifyRedCards && match.status == MatchStatus.LIVE && redCardsCount > prev.redCardsCount) {
                         val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
                         postAlert(
@@ -129,7 +192,7 @@ class MatchAlertNotifier(context: Context) {
                     }
                 }
 
-                // Live betting pressure / momentum opportunity alerts
+                // 6. Alertas de presión o Zona Roja
                 if (prefs.notifyLivePressure && match.status == MatchStatus.LIVE && (isWatched || prefs.pressureScopeAllLive)) {
                     if (match.sport == SportMode.AMERICAN_FOOTBALL) {
                         evaluateAmericanPressureOpportunity(match, homeScore, awayScore)
@@ -139,6 +202,16 @@ class MatchAlertNotifier(context: Context) {
                 }
             }
         }
+    }
+
+    private fun isMatchHalftime(match: FootballMatch): Boolean {
+        if (match.status != MatchStatus.LIVE) return false
+        val detail = match.statusDetail.trim().lowercase()
+        return "entretiempo" in detail ||
+            "medio tiempo" in detail ||
+            "halftime" in detail ||
+            "descanso" in detail ||
+            detail == "ht"
     }
 
     private fun evaluateAmericanPressureOpportunity(
@@ -217,7 +290,7 @@ class MatchAlertNotifier(context: Context) {
             awayPressing -> {
                 val key = "${match.id}_press_away"
                 if (pressureAlertsFired.add(key)) {
-                    val stateTxt = if (awayScore < homeScore) "va abajo $homeScore-$awayScore" else "empata $homeScore-$awayScore"
+                    val stateTxt = if (awayScore < homeScore) "va abajo $awayScore-$homeScore" else "empata $awayScore-$homeScore"
                     postAlert(
                         notificationId = (match.id.hashCode() * 31) + 5,
                         title = "🔥 Presión en Vivo (${minute}') • ${match.awayTeam.shortName}",
@@ -248,11 +321,17 @@ class MatchAlertNotifier(context: Context) {
         postAlert(
             notificationId = 9001,
             title = "⚽ Alertas Instantáneas Activas",
-            body = "Recibirás notificaciones en tiempo real de inicio, goles, expulsiones y presión en vivo."
+            body = "Recibirás notificaciones en tiempo real de inicio, goles, touchdowns, medio tiempo y final."
         )
     }
 
-    fun postPreMatchReminder(notificationId: Int, title: String, body: String) {
+    fun postPreMatchReminderIfNotSent(
+        matchId: String,
+        notificationId: Int,
+        title: String,
+        body: String
+    ) {
+        if (matchId.isNotBlank() && !preMatchAlertsFired.add(matchId)) return
         ensureNotificationChannels()
         postAlert(
             notificationId = notificationId,
@@ -278,7 +357,7 @@ class MatchAlertNotifier(context: Context) {
                 description = CHANNEL_DESC
                 enableLights(true)
                 enableVibration(true)
-                vibrationPattern = longArrayOf(0L, 180L, 90L, 180L)
+                vibrationPattern = VIBRATION_PATTERN
                 setSound(soundUri, audioAttrs)
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
@@ -298,6 +377,7 @@ class MatchAlertNotifier(context: Context) {
 
     private fun postAlert(notificationId: Int, title: String, body: String) {
         if (!hasNotificationPermission()) return
+        ensureNotificationChannels()
         val intent = Intent(appContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -308,6 +388,7 @@ class MatchAlertNotifier(context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
@@ -317,6 +398,8 @@ class MatchAlertNotifier(context: Context) {
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(soundUri)
+            .setVibrate(VIBRATION_PATTERN)
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
             .setContentIntent(pendingIntent)

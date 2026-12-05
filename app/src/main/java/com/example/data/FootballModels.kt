@@ -730,6 +730,25 @@ data class InjuredPlayerInfo(
     val returnDateDisplay: String = ""
 )
 
+data class WatchedMatchTarget(
+    val matchId: String,
+    val leagueSlug: String,
+    val sport: SportMode = SportMode.SOCCER,
+    val homeName: String = "",
+    val awayName: String = "",
+    val dateEpochMs: Long = 0L,
+    val localTimeDisplay: String = "",
+    val lastKnownStatus: MatchStatus = MatchStatus.PRE
+) {
+    fun isImminentOrLive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (lastKnownStatus == MatchStatus.POST) return false
+        if (lastKnownStatus == MatchStatus.LIVE) return true
+        if (dateEpochMs <= 0L) return false
+        val msUntilStart = dateEpochMs - nowMs
+        return msUntilStart <= 15L * 60L * 1000L && msUntilStart >= -4L * 60L * 60L * 1000L
+    }
+}
+
 data class AlertPreferences(
     val notificationsEnabled: Boolean = true,
     val notifyKickoff: Boolean = true,
@@ -741,7 +760,8 @@ data class AlertPreferences(
     val favoriteTeamIds: Set<String> = emptySet(),
     val favoriteLeagueSlugs: Set<String> = emptySet(),
     val favoriteTeamsMeta: List<LeagueTeamOption> = emptyList(),
-    val scheduledAlertMatchIds: Set<String> = emptySet()
+    val scheduledAlertMatchIds: Set<String> = emptySet(),
+    val watchedMatchesMeta: List<WatchedMatchTarget> = emptyList()
 )
 
 enum class PredictionSource(val label: String) {

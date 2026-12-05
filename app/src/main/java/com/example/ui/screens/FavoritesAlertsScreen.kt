@@ -306,7 +306,7 @@ fun FavoritesAlertsScreen(
                         HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
                         AlertToggleRow(
                             title = "Monitor instantáneo en 2° plano",
-                            subtitle = "Mantiene sincronización cada 35s para avisar goles e inicios al instante con la app minimizada",
+                            subtitle = "Mantiene sincronización cada 40s para avisar goles, touchdowns, medio tiempo y final con la app cerrada",
                             checked = prefs.backgroundInstantAlerts,
                             enabled = prefs.notificationsEnabled,
                             onCheckedChange = { want ->

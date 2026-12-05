@@ -9,7 +9,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.AlertPreferences
+import com.example.data.FootballMatch
 import com.example.data.LeagueTeamOption
+import com.example.data.MatchStatus
+import com.example.data.SportMode
+import com.example.data.WatchedMatchTarget
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -31,6 +35,7 @@ class FavoritesPreferencesRepository(private val context: Context) {
         val FAVORITE_LEAGUE_SLUGS = stringSetPreferencesKey("favorite_league_slugs")
         val FAVORITE_TEAMS_META_JSON = stringPreferencesKey("favorite_teams_meta_json")
         val SCHEDULED_ALERT_MATCH_IDS = stringSetPreferencesKey("scheduled_alert_match_ids")
+        val WATCHED_MATCHES_META_JSON = stringPreferencesKey("watched_matches_meta_json")
     }
 
     val preferencesFlow: Flow<AlertPreferences> = context.favoritesDataStore.data.map { prefs ->
@@ -39,6 +44,8 @@ class FavoritesPreferencesRepository(private val context: Context) {
         val scheduledIds = prefs[Keys.SCHEDULED_ALERT_MATCH_IDS] ?: emptySet()
         val metaList = parseTeamsMetaJson(prefs[Keys.FAVORITE_TEAMS_META_JSON].orEmpty())
             .filter { it.teamId in teamIds }
+        val watchedMatches = parseWatchedMatchesJson(prefs[Keys.WATCHED_MATCHES_META_JSON].orEmpty())
+            .filter { it.matchId in scheduledIds }
 
         AlertPreferences(
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
@@ -51,7 +58,8 @@ class FavoritesPreferencesRepository(private val context: Context) {
             favoriteTeamIds = teamIds,
             favoriteLeagueSlugs = leagueSlugs,
             favoriteTeamsMeta = metaList,
-            scheduledAlertMatchIds = scheduledIds
+            scheduledAlertMatchIds = scheduledIds,
+            watchedMatchesMeta = watchedMatches
         )
     }
 
@@ -118,6 +126,72 @@ class FavoritesPreferencesRepository(private val context: Context) {
             val current = prefs[Keys.SCHEDULED_ALERT_MATCH_IDS]?.toMutableSet() ?: mutableSetOf()
             if (scheduled) current.add(matchId) else current.remove(matchId)
             prefs[Keys.SCHEDULED_ALERT_MATCH_IDS] = current
+            if (!scheduled) {
+                val metaMap = parseWatchedMatchesJson(prefs[Keys.WATCHED_MATCHES_META_JSON].orEmpty())
+                    .associateBy { it.matchId }
+                    .toMutableMap()
+                metaMap.remove(matchId)
+                prefs[Keys.WATCHED_MATCHES_META_JSON] = encodeWatchedMatchesJson(metaMap.values.toList())
+            }
+        }
+    }
+
+    suspend fun setWatchedMatch(match: FootballMatch, watched: Boolean) {
+        if (match.id.isBlank()) return
+        context.favoritesDataStore.edit { prefs ->
+            val current = prefs[Keys.SCHEDULED_ALERT_MATCH_IDS]?.toMutableSet() ?: mutableSetOf()
+            val metaMap = parseWatchedMatchesJson(prefs[Keys.WATCHED_MATCHES_META_JSON].orEmpty())
+                .associateBy { it.matchId }
+                .toMutableMap()
+            if (watched) {
+                current.add(match.id)
+                metaMap[match.id] = WatchedMatchTarget(
+                    matchId = match.id,
+                    leagueSlug = match.leagueSlug,
+                    sport = match.sport,
+                    homeName = match.homeTeam.shortName.ifBlank { match.homeTeam.name },
+                    awayName = match.awayTeam.shortName.ifBlank { match.awayTeam.name },
+                    dateEpochMs = match.dateEpochMs,
+                    localTimeDisplay = match.localTimeDisplay,
+                    lastKnownStatus = match.status
+                )
+            } else {
+                current.remove(match.id)
+                metaMap.remove(match.id)
+            }
+            prefs[Keys.SCHEDULED_ALERT_MATCH_IDS] = current
+            prefs[Keys.WATCHED_MATCHES_META_JSON] = encodeWatchedMatchesJson(metaMap.values.toList())
+        }
+    }
+
+    suspend fun syncWatchedMatchStatuses(statusByMatchId: Map<String, MatchStatus>) {
+        if (statusByMatchId.isEmpty()) return
+        context.favoritesDataStore.edit { prefs ->
+            val currentIds = prefs[Keys.SCHEDULED_ALERT_MATCH_IDS]?.toMutableSet() ?: mutableSetOf()
+            val metaList = parseWatchedMatchesJson(prefs[Keys.WATCHED_MATCHES_META_JSON].orEmpty())
+            var changed = false
+            val updatedMeta = mutableListOf<WatchedMatchTarget>()
+            for (target in metaList) {
+                val freshStatus = statusByMatchId[target.matchId]
+                if (freshStatus == MatchStatus.POST) {
+                    currentIds.remove(target.matchId)
+                    changed = true
+                } else if (freshStatus != null && freshStatus != target.lastKnownStatus) {
+                    updatedMeta.add(target.copy(lastKnownStatus = freshStatus))
+                    changed = true
+                } else {
+                    updatedMeta.add(target)
+                }
+            }
+            for ((matchId, st) in statusByMatchId) {
+                if (st == MatchStatus.POST && currentIds.remove(matchId)) {
+                    changed = true
+                }
+            }
+            if (changed) {
+                prefs[Keys.SCHEDULED_ALERT_MATCH_IDS] = currentIds
+                prefs[Keys.WATCHED_MATCHES_META_JSON] = encodeWatchedMatchesJson(updatedMeta)
+            }
         }
     }
 
@@ -151,6 +225,50 @@ class FavoritesPreferencesRepository(private val context: Context) {
                     put("logoUrl", t.logoUrl)
                     put("rank", t.rank)
                     put("leagueSlug", t.leagueSlug)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseWatchedMatchesJson(raw: String): List<WatchedMatchTarget> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = obj.optString("matchId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val sport = runCatching { SportMode.valueOf(obj.optString("sport")) }
+                    .getOrDefault(SportMode.SOCCER)
+                val status = runCatching { MatchStatus.valueOf(obj.optString("lastKnownStatus")) }
+                    .getOrDefault(MatchStatus.PRE)
+                WatchedMatchTarget(
+                    matchId = id,
+                    leagueSlug = obj.optString("leagueSlug", "all"),
+                    sport = sport,
+                    homeName = obj.optString("homeName"),
+                    awayName = obj.optString("awayName"),
+                    dateEpochMs = obj.optLong("dateEpochMs", 0L),
+                    localTimeDisplay = obj.optString("localTimeDisplay"),
+                    lastKnownStatus = status
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeWatchedMatchesJson(items: List<WatchedMatchTarget>): String {
+        val arr = JSONArray()
+        items.forEach { t ->
+            arr.put(
+                JSONObject().apply {
+                    put("matchId", t.matchId)
+                    put("leagueSlug", t.leagueSlug)
+                    put("sport", t.sport.name)
+                    put("homeName", t.homeName)
+                    put("awayName", t.awayName)
+                    put("dateEpochMs", t.dateEpochMs)
+                    put("localTimeDisplay", t.localTimeDisplay)
+                    put("lastKnownStatus", t.lastKnownStatus.name)
                 }
             )
         }

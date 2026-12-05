@@ -755,7 +755,9 @@ class FootballViewModel(
 
         // 4. Vigilante de alertas instantáneas en primer plano: solo deporte activo, cada 35s y si hay partidos en vivo o próximos al arranque
         val prefs = latestAlertPrefs
-        val hasAlertTargets = prefs.favoriteTeamIds.isNotEmpty() ||
+        val hasAlertTargets = prefs.scheduledAlertMatchIds.isNotEmpty() ||
+            prefs.watchedMatchesMeta.isNotEmpty() ||
+            prefs.favoriteTeamIds.isNotEmpty() ||
             prefs.favoriteLeagueSlugs.isNotEmpty() ||
             (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
         val nowMs = System.currentTimeMillis()
@@ -763,7 +765,7 @@ class FootballViewModel(
             match.status == MatchStatus.PRE &&
                 match.dateEpochMs > 0L &&
                 kotlin.math.abs(match.dateEpochMs - nowMs) <= 15 * 60_000L
-        }
+        } || prefs.watchedMatchesMeta.any { it.isImminentOrLive(nowMs) }
         val hasActiveLiveAnywhere = matchesHasLive || liveCenterHasLive || detailMatch?.status == MatchStatus.LIVE
         if (resumed && prefs.notificationsEnabled && hasAlertTargets && (hasActiveLiveAnywhere || hasNearKickoffMatch)) {
             startInstantAlertsWatcherIfNeeded(sport)
@@ -1264,6 +1266,7 @@ class FootballViewModel(
                 hasLoadedLiveForCurrentSport = true
                 if (liveList.isNotEmpty()) {
                     alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
+                    syncWatchedStatusesAndService(liveList)
                     _liveMatchesState.update {
                         it.copy(
                             matches = liveList,
@@ -1354,6 +1357,7 @@ class FootballViewModel(
                     }
                     if (_selectedSport.value == targetSport) {
                         alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
+                        syncWatchedStatusesAndService(liveList)
                         _liveMatchesState.update {
                             it.copy(
                                 matches = liveList,
@@ -1405,6 +1409,7 @@ class FootballViewModel(
                             cachedDataTimestampText = ""
                         )
                     }
+                    syncWatchedStatusesAndService(freshCache.matches)
                     evaluatePollingState()
                     return@launch
                 }
@@ -1429,6 +1434,7 @@ class FootballViewModel(
                 if (fetched.isNotEmpty()) {
                     matchesCacheRepository.saveMatches(targetSport, league, dateOpt, fetched)
                     alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
+                    syncWatchedStatusesAndService(fetched)
                     runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
                     _matchesState.update {
                         it.copy(
@@ -1536,6 +1542,7 @@ class FootballViewModel(
                     if (fetched.isNotEmpty() && _selectedSport.value == targetSport) {
                         matchesCacheRepository.saveMatches(targetSport, league, dateOpt, fetched)
                         alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
+                        syncWatchedStatusesAndService(fetched)
                         runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
                         _matchesState.update {
                             it.copy(
@@ -1613,6 +1620,7 @@ class FootballViewModel(
                 }
                 if (updated != null) {
                     alertNotifier.evaluateLiveAlerts(listOf(updated), alertPreferences.value)
+                    syncWatchedStatusesAndService(listOf(updated))
                     runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(updated)) }
                     _detailState.update {
                         it.copy(
@@ -1653,6 +1661,7 @@ class FootballViewModel(
                 }
                 if (detail != null) {
                     alertNotifier.evaluateLiveAlerts(listOf(detail), alertPreferences.value)
+                    syncWatchedStatusesAndService(listOf(detail))
                     runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(detail)) }
                 }
                 _detailState.update { state ->
@@ -1705,6 +1714,7 @@ class FootballViewModel(
                     }
                     if (refreshed != null) {
                         alertNotifier.evaluateLiveAlerts(listOf(refreshed), alertPreferences.value)
+                        syncWatchedStatusesAndService(listOf(refreshed))
                         runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(refreshed)) }
                         _detailState.update {
                             it.copy(
@@ -2034,14 +2044,28 @@ class FootballViewModel(
     }
 
     fun toggleFavoriteTeam(team: LeagueTeamOption) {
+        val wasFavorite = team.teamId in latestAlertPrefs.favoriteTeamIds
         viewModelScope.launch {
             favoritesRepository.toggleFavoriteTeam(team)
+            if (!wasFavorite) {
+                val known = collectKnownMatches()
+                val matching = known.filter {
+                    it.homeTeam.id == team.teamId || it.awayTeam.id == team.teamId
+                }
+                scheduleOrActivateForMatchingMatches(matching)
+            }
         }
     }
 
     fun toggleFavoriteLeague(leagueSlug: String) {
+        val wasFavorite = leagueSlug in latestAlertPrefs.favoriteLeagueSlugs
         viewModelScope.launch {
             favoritesRepository.toggleFavoriteLeague(leagueSlug)
+            if (!wasFavorite) {
+                val known = collectKnownMatches()
+                val matching = known.filter { it.leagueSlug == leagueSlug }
+                scheduleOrActivateForMatchingMatches(matching)
+            }
         }
     }
 
@@ -2049,15 +2073,29 @@ class FootballViewModel(
         val alreadyScheduled = match.id in latestAlertPrefs.scheduledAlertMatchIds
         return if (alreadyScheduled) {
             val res = reminderScheduler.cancel(match.id)
+            val updatedPrefs = latestAlertPrefs.copy(
+                scheduledAlertMatchIds = latestAlertPrefs.scheduledAlertMatchIds - match.id,
+                watchedMatchesMeta = latestAlertPrefs.watchedMatchesMeta.filterNot { it.matchId == match.id }
+            )
+            latestAlertPrefs = updatedPrefs
             viewModelScope.launch {
-                favoritesRepository.setMatchReminderScheduled(match.id, scheduled = false)
+                favoritesRepository.setWatchedMatch(match, watched = false)
             }
+            syncBackgroundAlertService(updatedPrefs)
             res
         } else {
-            val res = reminderScheduler.schedule15MinBefore(match)
+            val res = reminderScheduler.scheduleOrActivateWatch(match)
             if (res.scheduled) {
+                alertNotifier.seedMatchSnapshot(match)
                 viewModelScope.launch {
-                    favoritesRepository.setMatchReminderScheduled(match.id, scheduled = true)
+                    favoritesRepository.setWatchedMatch(match, watched = true)
+                }
+                if (res.activateServiceNow &&
+                    latestAlertPrefs.notificationsEnabled &&
+                    latestAlertPrefs.backgroundInstantAlerts &&
+                    alertNotifier.hasNotificationPermission()
+                ) {
+                    LiveAlertMonitorService.startIfEligible(getApplication())
                 }
             }
             res
@@ -2182,18 +2220,121 @@ class FootballViewModel(
         }
     }
 
-    fun syncBackgroundAlertService(prefs: AlertPreferences = latestAlertPrefs) {
-        val ctx = getApplication<Application>()
-        val hasTargets = prefs.favoriteTeamIds.isNotEmpty() ||
-            prefs.favoriteLeagueSlugs.isNotEmpty() ||
-            (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
-        if (prefs.notificationsEnabled &&
-            prefs.backgroundInstantAlerts &&
-            hasTargets &&
+    private fun collectKnownMatches(): List<FootballMatch> {
+        return (_liveMatchesState.value.matches +
+            _matchesState.value.matches +
+            listOfNotNull(_detailState.value.match))
+            .distinctBy { it.id }
+    }
+
+    private fun isMatchActiveOrImminent(match: FootballMatch, nowMs: Long = System.currentTimeMillis()): Boolean {
+        return when (match.status) {
+            MatchStatus.LIVE -> true
+            MatchStatus.POST -> false
+            MatchStatus.PRE -> {
+                match.dateEpochMs > 0L &&
+                    (match.dateEpochMs - nowMs) in (-4L * 3600_000L)..(15L * 60_000L)
+            }
+        }
+    }
+
+    private fun scheduleOrActivateForMatchingMatches(matches: List<FootballMatch>) {
+        if (matches.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        var activateNow = false
+        for (m in matches) {
+            if (isMatchActiveOrImminent(m, nowMs)) {
+                alertNotifier.seedMatchSnapshot(m)
+                activateNow = true
+            } else if (m.status == MatchStatus.PRE && m.dateEpochMs > nowMs) {
+                reminderScheduler.scheduleOrActivateWatch(m)
+            }
+        }
+        if (activateNow &&
+            latestAlertPrefs.notificationsEnabled &&
+            latestAlertPrefs.backgroundInstantAlerts &&
             alertNotifier.hasNotificationPermission()
         ) {
+            LiveAlertMonitorService.startIfEligible(getApplication())
+        }
+    }
+
+    private fun syncWatchedStatusesAndService(matches: List<FootballMatch>) {
+        if (matches.isEmpty()) return
+        alertNotifier.seedMatches(matches)
+        val prefs = latestAlertPrefs
+        if (prefs.scheduledAlertMatchIds.isNotEmpty()) {
+            val metaById = prefs.watchedMatchesMeta.associateBy { it.matchId }
+            val updates = mutableMapOf<String, MatchStatus>()
+            for (m in matches) {
+                if (m.id in prefs.scheduledAlertMatchIds) {
+                    val prevStatus = metaById[m.id]?.lastKnownStatus
+                    if (m.status == MatchStatus.POST || (prevStatus != null && prevStatus != m.status)) {
+                        updates[m.id] = m.status
+                    }
+                }
+            }
+            if (updates.isNotEmpty()) {
+                viewModelScope.launch {
+                    favoritesRepository.syncWatchedMatchStatuses(updates)
+                }
+            }
+        }
+        syncBackgroundAlertService(prefs)
+    }
+
+    fun syncBackgroundAlertService(prefs: AlertPreferences = latestAlertPrefs) {
+        val ctx = getApplication<Application>()
+        val hasAnyTargets = prefs.scheduledAlertMatchIds.isNotEmpty() ||
+            prefs.watchedMatchesMeta.isNotEmpty() ||
+            prefs.favoriteTeamIds.isNotEmpty() ||
+            prefs.favoriteLeagueSlugs.isNotEmpty() ||
+            (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
+
+        if (!prefs.notificationsEnabled ||
+            !prefs.backgroundInstantAlerts ||
+            !hasAnyTargets ||
+            !alertNotifier.hasNotificationPermission()
+        ) {
+            LiveAlertMonitorService.stop(ctx)
+            return
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val knownMatches = collectKnownMatches()
+        val hasActiveBell = prefs.watchedMatchesMeta.any { it.isImminentOrLive(nowMs) } ||
+            knownMatches.any { it.id in prefs.scheduledAlertMatchIds && isMatchActiveOrImminent(it, nowMs) }
+        val hasActiveFav = knownMatches.any { m ->
+            (m.homeTeam.id in prefs.favoriteTeamIds ||
+                m.awayTeam.id in prefs.favoriteTeamIds ||
+                m.leagueSlug in prefs.favoriteLeagueSlugs) && isMatchActiveOrImminent(m, nowMs)
+        }
+        val hasAllLive = prefs.notifyLivePressure && prefs.pressureScopeAllLive &&
+            knownMatches.any { it.status == MatchStatus.LIVE }
+
+        if (hasActiveBell || hasActiveFav || hasAllLive) {
             LiveAlertMonitorService.startIfEligible(ctx)
-        } else {
+            return
+        }
+
+        // Si solo existen partidos marcados con campana y ninguno está en vivo o <15 min, detener de inmediato
+        val hasTeamOrLeagueWatches = prefs.favoriteTeamIds.isNotEmpty() ||
+            prefs.favoriteLeagueSlugs.isNotEmpty() ||
+            (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
+        if (!hasTeamOrLeagueWatches) {
+            LiveAlertMonitorService.stop(ctx)
+            return
+        }
+
+        // Si hay equipos/ligas favoritas del deporte actual cargados y ninguno está activo o <15 min, detener
+        val activeSport = _selectedSport.value
+        val hasTargetsOutsideActiveSport = prefs.favoriteLeagueSlugs.any {
+            SupportedLeagues.sportOf(it) != activeSport
+        } || prefs.favoriteTeamsMeta.any {
+            it.leagueSlug.isNotBlank() && SupportedLeagues.sportOf(it.leagueSlug) != activeSport
+        } || (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
+
+        if (!hasTargetsOutsideActiveSport && knownMatches.isNotEmpty()) {
             LiveAlertMonitorService.stop(ctx)
         }
     }
@@ -2206,7 +2347,9 @@ class FootballViewModel(
                 delay(LIVE_POLL_INTERVAL_MS)
                 if (!isForegroundResumed || _selectedSport.value != targetSport) break
                 val prefs = latestAlertPrefs
-                val hasTargets = prefs.favoriteTeamIds.isNotEmpty() ||
+                val hasTargets = prefs.scheduledAlertMatchIds.isNotEmpty() ||
+                    prefs.watchedMatchesMeta.isNotEmpty() ||
+                    prefs.favoriteTeamIds.isNotEmpty() ||
                     prefs.favoriteLeagueSlugs.isNotEmpty() ||
                     (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
                 if (!prefs.notificationsEnabled || !hasTargets) break
@@ -2219,7 +2362,8 @@ class FootballViewModel(
                             val live = americanRepository.fetchLiveMatchesAllLeagues()
                             (favs + live).distinctBy { it.id }
                         } else {
-                            americanRepository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val leagues = (prefs.favoriteLeagueSlugs + prefs.watchedMatchesMeta.filter { it.sport == SportMode.AMERICAN_FOOTBALL }.map { it.leagueSlug }).filter { it.isNotBlank() }.toSet()
+                            americanRepository.fetchWatchedScoreboardsToday(leagues)
                         }
                     } else {
                         if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
@@ -2227,10 +2371,12 @@ class FootballViewModel(
                             val live = repository.fetchLiveMatchesAllLeagues()
                             (favs + live).distinctBy { it.id }
                         } else {
-                            repository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val leagues = (prefs.favoriteLeagueSlugs + prefs.watchedMatchesMeta.filter { it.sport == SportMode.SOCCER }.map { it.leagueSlug }).filter { it.isNotBlank() }.toSet()
+                            repository.fetchWatchedScoreboardsToday(leagues)
                         }
                     }
                     alertNotifier.evaluateLiveAlerts(watched, prefs)
+                    syncWatchedStatusesAndService(watched)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

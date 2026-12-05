@@ -328,7 +328,7 @@ fun MatchDetailScreen(
                     ) {
                         Icon(
                             imageVector = if (isScheduled) Icons.Filled.NotificationsActive else Icons.Outlined.NotificationsNone,
-                            contentDescription = if (isScheduled) "Cancelar alerta 15 min antes" else "Programar alerta 15 min antes",
+                            contentDescription = if (isScheduled) "Cancelar seguimiento del partido" else "Activar seguimiento y alerta en vivo",
                             tint = if (isScheduled) AmberGold else TacticalCyan
                         )
                     }
