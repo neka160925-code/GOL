@@ -1187,11 +1187,10 @@ class FootballRepository {
         leagueName: String
     ): FootballMatch? {
         val id = ev.optString("id").takeIf { it.isNotBlank() } ?: return null
-        val dateIso = ev.optString("date")
+        val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: return null
+        val dateIso = ev.optString("date").ifBlank { comp.optString("date") }
         val dateEpochMs = parseIsoMillis(dateIso) ?: 0L
         val (localTime, localDate) = formatIsoToLocal(dateIso, dateEpochMs)
-
-        val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: return null
         val statusObj = comp.optJSONObject("status") ?: ev.optJSONObject("status")
         val statusType = statusObj?.optJSONObject("type")
         val stateStr = statusType?.optString("state") ?: "pre"
@@ -1291,7 +1290,7 @@ class FootballRepository {
             ?: comp.optString("altGameNote").takeIf { it.isNotBlank() }
             ?: SupportedLeagues.bySlug(resolvedSlug).name
 
-        val dateIso = comp.optString("date")
+        val dateIso = comp.optString("date").ifBlank { header.optString("date") }
         val dateEpochMs = parseIsoMillis(dateIso) ?: 0L
         val (localTime, localDate) = formatIsoToLocal(dateIso, dateEpochMs)
 

@@ -4,8 +4,10 @@ import android.os.Build
 import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Calendar
 import java.util.Date
@@ -27,21 +29,45 @@ object LocalDateWindowHelper {
         if (raw.isBlank()) return null
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // 1. Strict UTC Instant (e.g. "2026-12-06T20:00:00Z", "2026-12-06T20:00:00.000Z")
             runCatching { return Instant.parse(raw).toEpochMilli() }
+            // 2. ISO instant without seconds or with offset (e.g. "2026-12-06T20:00Z", "2026-12-06T15:00:00-05:00")
             runCatching { return OffsetDateTime.parse(raw).toInstant().toEpochMilli() }
+            // 3. Offset without colon (e.g. "2026-12-06T20:00:00+0000")
+            runCatching {
+                val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm[:ss][.SSS]XX", Locale.US)
+                return OffsetDateTime.parse(raw, fmt).toInstant().toEpochMilli()
+            }
+            // 4. Date-time without explicit zone -> strictly interpret as ZoneOffset.UTC
+            val normalized = if (' ' in raw && 'T' !in raw) raw.replace(' ', 'T') else raw
+            runCatching {
+                return LocalDateTime.parse(normalized, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+                    .atZone(ZoneOffset.UTC)
+                    .toInstant()
+                    .toEpochMilli()
+            }
         }
 
+        val utcTz = TimeZone.getTimeZone("UTC")
         val patterns = listOf(
             "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
             "yyyy-MM-dd'T'HH:mm:ss'Z'",
             "yyyy-MM-dd'T'HH:mm'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
             "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mmXXX"
+            "yyyy-MM-dd'T'HH:mmXXX",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd'T'HH:mmZ",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd'T'HH:mm",
+            "yyyy-MM-dd HH:mm:ss",
+            "yyyy-MM-dd HH:mm"
         )
         for (p in patterns) {
             try {
                 val parser = SimpleDateFormat(p, Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
+                    timeZone = utcTz
+                    isLenient = false
                 }
                 val parsed = parser.parse(raw)
                 if (parsed != null) return parsed.time
@@ -54,18 +80,19 @@ object LocalDateWindowHelper {
     fun formatEpochToLocal(epochMs: Long): Pair<String, String> {
         if (epochMs <= 0L) return "--:--" to ""
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val zone = ZoneId.systemDefault()
-            val zdt = Instant.ofEpochMilli(epochMs).atZone(zone)
-            val timeStr = zdt.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()))
+            val localZone = ZoneId.systemDefault()
+            val zdt = Instant.ofEpochMilli(epochMs).atZone(localZone)
+            val timeStr = zdt.format(DateTimeFormatter.ofPattern("HH:mm", Locale.US))
             val dateStr = zdt.format(DateTimeFormatter.ofPattern("dd MMM", Locale("es", "ES")))
             return timeStr to dateStr
         }
         val parsed = Date(epochMs)
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
-            timeZone = TimeZone.getDefault()
+        val localTz = TimeZone.getDefault()
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.US).apply {
+            timeZone = localTz
         }
         val dateFmt = SimpleDateFormat("dd MMM", Locale("es", "ES")).apply {
-            timeZone = TimeZone.getDefault()
+            timeZone = localTz
         }
         return timeFmt.format(parsed) to dateFmt.format(parsed)
     }
@@ -152,12 +179,13 @@ object LocalDateWindowHelper {
         val (pastWeekStartMs, _) = localDayBoundsMs(nowMs, -7)
         val (_, next14EndMs) = localDayBoundsMs(nowMs, 14)
 
-        val todayKey = localDayKey(nowMs)
-        val yesterdayKey = localDayKey(yesterdayStartMs + 6 * 3600_000L)
-        val tomorrowKey = localDayKey(tomorrowStartMs + 6 * 3600_000L)
+        val todayKey = localDayKeyOffset(nowMs, 0)
+        val yesterdayKey = localDayKeyOffset(nowMs, -1)
+        val tomorrowKey = localDayKeyOffset(nowMs, 1)
 
         return matches.filter { match ->
-            val matchEpoch = match.dateEpochMs.takeIf { it > 0L } ?: parseUtcIsoToEpochMillis(match.dateIso)
+            val matchEpoch = match.dateIso.takeIf { it.isNotBlank() }?.let { parseUtcIsoToEpochMillis(it) }
+                ?: match.dateEpochMs.takeIf { it > 0L }
             if (matchEpoch == null || matchEpoch <= 0L) {
                 return@filter when (option) {
                     DateFilterOption.TODAY -> true
@@ -237,15 +265,22 @@ object LocalDateWindowHelper {
         return startMs to endMs
     }
 
-    fun localDayKey(epochMs: Long): String {
+    fun localDayKey(epochMs: Long): String = localDayKeyOffset(epochMs, 0)
+
+    fun localDayKeyOffset(epochMs: Long, daysOffset: Int): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return Instant.ofEpochMilli(epochMs)
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
+                .plusDays(daysOffset.toLong())
                 .format(DateTimeFormatter.ISO_LOCAL_DATE)
+        }
+        val cal = Calendar.getInstance(TimeZone.getDefault()).apply {
+            timeInMillis = epochMs
+            add(Calendar.DAY_OF_YEAR, daysOffset)
         }
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             timeZone = TimeZone.getDefault()
-        }.format(Date(epochMs))
+        }.format(cal.time)
     }
 }

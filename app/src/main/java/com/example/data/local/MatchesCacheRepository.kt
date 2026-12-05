@@ -138,15 +138,26 @@ class MatchesCacheRepository(private val context: Context) {
 
     private fun refreshLocalDisplays(result: CachedMatchesResult): CachedMatchesResult {
         val updatedMatches = result.matches.map { match ->
-            val epoch = match.dateEpochMs.takeIf { it > 0L }
-                ?: LocalDateWindowHelper.parseUtcIsoToEpochMillis(match.dateIso)
+            val epoch = match.dateIso.takeIf { it.isNotBlank() }
+                ?.let { LocalDateWindowHelper.parseUtcIsoToEpochMillis(it) }
+                ?: match.dateEpochMs.takeIf { it > 0L }
                 ?: 0L
             if (epoch > 0L) {
                 val (localTime, localDate) = LocalDateWindowHelper.formatEpochToLocal(epoch)
+                val syncedStatusDetail = if (match.status == MatchStatus.PRE) {
+                    when {
+                        match.statusDetail.startsWith("Programado", ignoreCase = true) -> "Programado $localTime"
+                        match.statusDetail.matches(Regex("""^\d{2}:\d{2}$""")) || match.statusDetail.isBlank() -> localTime
+                        else -> match.statusDetail
+                    }
+                } else {
+                    match.statusDetail
+                }
                 match.copy(
                     dateEpochMs = epoch,
                     localTimeDisplay = localTime,
-                    localDateDisplay = localDate
+                    localDateDisplay = localDate,
+                    statusDetail = syncedStatusDetail
                 )
             } else {
                 match
