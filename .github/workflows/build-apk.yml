@@ -55,6 +55,8 @@ jobs:
           fi
 
       - name: Build Debug APK with Gradle
+        env:
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload Debug APK artifact
