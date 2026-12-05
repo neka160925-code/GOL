@@ -199,37 +199,39 @@ fun PredictorLabScreen(
             }
         }
 
-        // League Category Selector
-        item {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(LeagueCategory.entries, key = { it.name }) { category ->
-                    val selected = uiState.selectedLeagueCategory == category
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectLeagueCategory(category) },
-                        label = {
-                            Text(
-                                text = category.label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+        // League Category Selector (Soccer only)
+        if (uiState.selectedSport == SportMode.SOCCER) {
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(LeagueCategory.entries, key = { it.name }) { category ->
+                        val selected = uiState.selectedLeagueCategory == category
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectLeagueCategory(category) },
+                            label = {
+                                Text(
+                                    text = category.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                                selectedLabelColor = TacticalCyan,
+                                containerColor = CarbonElevated,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
-                            selectedLabelColor = TacticalCyan,
-                            containerColor = CarbonElevated,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    )
+                    }
                 }
             }
         }
 
         // League Selector
         item {
-            val visibleLeagues = SupportedLeagues.byCategory(uiState.selectedLeagueCategory)
+            val visibleLeagues = SupportedLeagues.leaguesFor(uiState.selectedSport, uiState.selectedLeagueCategory)
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)

@@ -1062,7 +1062,7 @@ fun LiveGraphicalPitchScreen(
             if (isLive && lastUpdatedText.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Sincronizado $lastUpdatedText • Actualización automática cada 15s",
+                    text = "Sincronizado $lastUpdatedText • Actualización automática cada 35s",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterHorizontally)

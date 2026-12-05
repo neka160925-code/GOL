@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.FeaturedPlayerSummary
 import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
 import com.example.data.SportMode
@@ -71,6 +72,7 @@ import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.ui.theme.cyberPitchBorderBrush
+import com.example.viewmodel.PlayerAiUiState
 import com.example.viewmodel.PlayerPositionFilter
 import com.example.viewmodel.PlayersUiState
 
@@ -83,6 +85,7 @@ fun PlayersScreen(
     onSelectPositionFilter: (PlayerPositionFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
+    onAnalyzePlayerWithAi: (FeaturedPlayerSummary) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -137,39 +140,41 @@ fun PlayersScreen(
             }
         }
 
-        // Category Selector
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(LeagueCategory.entries, key = { it.name }) { category ->
-                val selected = uiState.selectedLeagueCategory == category
-                FilterChip(
-                    selected = selected,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelectLeagueCategory(category)
-                    },
-                    label = {
-                        Text(
-                            text = category.label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+        // Category Selector (Soccer only)
+        if (uiState.selectedSport == SportMode.SOCCER) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(LeagueCategory.entries, key = { it.name }) { category ->
+                    val selected = uiState.selectedLeagueCategory == category
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectLeagueCategory(category)
+                        },
+                        label = {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = TacticalCyan,
+                            containerColor = CarbonElevated,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
-                        selectedLabelColor = TacticalCyan,
-                        containerColor = CarbonElevated,
-                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                )
+                }
             }
+
+            Spacer(Modifier.height(4.dp))
         }
 
-        Spacer(Modifier.height(4.dp))
-
         // League Selector
-        val visibleLeagues = SupportedLeagues.byCategory(uiState.selectedLeagueCategory)
+        val visibleLeagues = SupportedLeagues.leaguesFor(uiState.selectedSport, uiState.selectedLeagueCategory)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -311,7 +316,11 @@ fun PlayersScreen(
                                 }
                                 Spacer(Modifier.height(3.dp))
                                 Text(
-                                    text = "Figuras del club por goles, asistencias, remates e impacto reciente",
+                                    text = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
+                                        "Líderes del equipo por yardas, touchdowns, recepciones y capturas recientes"
+                                    } else {
+                                        "Figuras del club por goles, asistencias, remates e impacto reciente"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -364,7 +373,10 @@ fun PlayersScreen(
                             )
 
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(PlayerPositionFilter.entries) { filter ->
+                                items(
+                                    items = PlayerPositionFilter.entriesForSport(uiState.selectedSport),
+                                    key = { it.name }
+                                ) { filter ->
                                     val selected = uiState.positionFilter == filter
                                     FilterChip(
                                         selected = selected,
@@ -463,6 +475,7 @@ fun PlayersScreen(
                         }
                     } else {
                         items(players, key = { "${it.teamId}_${it.id}" }) { player ->
+                            val playerAiKey = "${player.teamId}_${player.id}"
                             PlayerDetailStatCard(
                                 player = player,
                                 accentColor = TurfEmerald,
@@ -470,7 +483,9 @@ fun PlayersScreen(
                                 isExpanded = expandedPlayerId == player.id,
                                 onToggleExpand = {
                                     expandedPlayerId = if (expandedPlayerId == player.id) null else player.id
-                                }
+                                },
+                                playerAiState = uiState.playerAiStates[playerAiKey] ?: PlayerAiUiState.Idle,
+                                onAnalyzeWithAi = { onAnalyzePlayerWithAi(player) }
                             )
                         }
                     }

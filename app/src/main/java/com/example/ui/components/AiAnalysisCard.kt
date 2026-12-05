@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sports
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -26,6 +28,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.ui.graphics.Color
@@ -64,6 +69,7 @@ fun AiPredictionSection(
     homeTeamShortName: String = "Local",
     awayTeamShortName: String = "Visita",
     onShareForecast: (() -> Unit)? = null,
+    onForceReanalyzeClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
@@ -79,7 +85,10 @@ fun AiPredictionSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
                         imageVector = Icons.Default.AutoAwesome,
                         contentDescription = null,
@@ -90,26 +99,69 @@ fun AiPredictionSection(
                     Text(
                         text = "Análisis Táctico con IA",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (aiState is AiAnalysisUiState.Success) {
-                    OutlinedButton(
+            }
+
+            if (aiState is AiAnalysisUiState.Success) {
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = if (aiState.isFromCache) TacticalCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = when {
+                                aiState.isFromCache && aiState.cachedAtDisplay.isNotBlank() ->
+                                    "Guardado en caché (2h) • ${aiState.cachedAtDisplay}"
+                                aiState.isFromCache ->
+                                    "Guardado en caché (2h)"
+                                aiState.cachedAtDisplay.isNotBlank() ->
+                                    "Generado • ${aiState.cachedAtDisplay}"
+                                else -> "Análisis actualizado"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (aiState.isFromCache) TacticalCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onAnalyzeClick()
+                            (onForceReanalyzeClick ?: onAnalyzeClick).invoke()
                         },
-                        shape = RoundedCornerShape(999.dp),
-                        border = BorderStroke(1.dp, BorderSubtle),
-                        modifier = Modifier.testTag("ai_reanalyze_button")
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("ai_reanalyze_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Recalcular análisis",
-                            modifier = Modifier.size(16.dp)
+                            contentDescription = "Actualizar análisis",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("Recalcular", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = "Actualizar análisis",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -120,7 +172,7 @@ fun AiPredictionSection(
                 is AiAnalysisUiState.Idle -> {
                     Text(
                         text = if (isAmericanFootball) {
-                            "Evalúa diferencial Local/Visita, bajas confirmadas, historial directo (H2H) y tendencias de yardas/puntos para calibrar probabilidades con confianza justificada."
+                            "Evalúa eficiencia aérea vs. terrestre, efectividad en 3ra oportunidad y Zona Roja, diferencial de turnovers y reporte médico para calibrar probabilidades con confianza justificada."
                         } else {
                             "Evalúa Local vs. Visita (goles y tiros al arco), bajas confirmadas, historial H2H y posición en tabla para calibrar porcentajes 1X2, +2.5 goles y Ambos Marcan."
                         },
@@ -159,7 +211,7 @@ fun AiPredictionSection(
                 is AiAnalysisUiState.Loading -> {
                     AiAnalysisShimmerSkeleton(
                         accentColor = AmberGold,
-                        statusLabel = "Recopilando splits, bajas, H2H y calibrando IA..."
+                        statusLabel = "Consultando noticias 48h, bajas, H2H y calibrando IA..."
                     )
                 }
 
@@ -367,7 +419,7 @@ fun AiPredictionSection(
                                         ) {
                                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                                                 Text(
-                                                    text = if (isAmericanFootball) "AMBOS +14 PTS" else "AMBOS MARCAN",
+                                                    text = if (isAmericanFootball) "SPREAD LOCAL -3.5" else "AMBOS MARCAN",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = TurfEmerald,
                                                     maxLines = 1,
@@ -375,12 +427,64 @@ fun AiPredictionSection(
                                                 )
                                                 Spacer(Modifier.height(2.dp))
                                                 Text(
-                                                    text = "Sí ${data.calibratedBttsProb}%  ·  No ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%",
+                                                    text = if (isAmericanFootball) {
+                                                        "Cubre ${data.calibratedBttsProb}%  ·  No ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%"
+                                                    } else {
+                                                        "Sí ${data.calibratedBttsProb}%  ·  No ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%"
+                                                    },
                                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (data.detectedKeyNewsFactors.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("ai_detected_news_factors"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = CarbonElevated,
+                            border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.Newspaper,
+                                        contentDescription = null,
+                                        tint = TacticalCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Factores Clave Detectados",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = TacticalCyan
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                data.detectedKeyNewsFactors.take(3).forEach { newsFactor ->
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            text = "•",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                            color = AmberGold
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = newsFactor,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
                                     }
                                 }
                             }
@@ -492,7 +596,11 @@ fun AiPredictionSection(
                             if (data.offensiveDefensiveDiff.isNotBlank()) {
                                 TacticalPillarCard(
                                     icon = Icons.Default.Balance,
-                                    title = "(a) Diferencial Ofensivo / Defensivo (Local vs. Visita)",
+                                    title = if (isAmericanFootball) {
+                                        "(a) Eficiencia Aérea vs. Terrestre (Local vs. Visita)"
+                                    } else {
+                                        "(a) Diferencial Ofensivo / Defensivo (Local vs. Visita)"
+                                    },
                                     body = data.offensiveDefensiveDiff,
                                     accent = TurfEmerald
                                 )
@@ -500,7 +608,11 @@ fun AiPredictionSection(
                             if (data.injuriesImpactNote.isNotBlank()) {
                                 TacticalPillarCard(
                                     icon = Icons.Default.MedicalServices,
-                                    title = "(b) Peso Táctico de Bajas Confirmadas",
+                                    title = if (isAmericanFootball) {
+                                        "(b) Reporte de Lesionados y Noticias"
+                                    } else {
+                                        "(b) Peso Táctico de Bajas Confirmadas"
+                                    },
                                     body = data.injuriesImpactNote,
                                     accent = AmberGold
                                 )
@@ -508,7 +620,11 @@ fun AiPredictionSection(
                             if (data.goalsCornersTrendNote.isNotBlank()) {
                                 TacticalPillarCard(
                                     icon = Icons.Default.ShowChart,
-                                    title = if (isAmericanFootball) "(c) Tendencia de Puntos y Yardas" else "(c) Tendencia de Goles y Córners",
+                                    title = if (isAmericanFootball) {
+                                        "(c) 3ra Oportunidad, Zona Roja y Dif. de Turnovers"
+                                    } else {
+                                        "(c) Tendencia de Goles y Córners"
+                                    },
                                     body = data.goalsCornersTrendNote,
                                     accent = TacticalCyan
                                 )

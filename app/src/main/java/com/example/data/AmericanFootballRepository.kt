@@ -39,6 +39,7 @@ class AmericanFootballRepository {
     private val recentFormCache = ConcurrentHashMap<String, TeamRecentFormSummary>()
     private val rosterCache = ConcurrentHashMap<String, List<FeaturedPlayerSummary>>()
     private val teamOverviewCache = ConcurrentHashMap<String, TeamPlayersOverview>()
+    private val teamStatsCache = ConcurrentHashMap<String, String>()
     private val injuriesCache = ConcurrentHashMap<String, String>()
     private val completedSummaryCache = ConcurrentHashMap<String, String>()
 
@@ -73,9 +74,11 @@ class AmericanFootballRepository {
                 val table = standingsMap[m.leagueSlug].orEmpty()
                 val homeRow = table.find { it.teamId == m.homeTeam.id || it.teamName.equals(m.homeTeam.name, true) }
                 val awayRow = table.find { it.teamId == m.awayTeam.id || it.teamName.equals(m.awayTeam.name, true) }
+                val homeWithRec = enrichTeamRecord(m.homeTeam, homeRow)
+                val awayWithRec = enrichTeamRecord(m.awayTeam, awayRow)
                 val pred = AmericanFootballPredictionEngine.calculatePrediction(
-                    homeTeam = m.homeTeam,
-                    awayTeam = m.awayTeam,
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
                     homeStanding = homeRow,
                     awayStanding = awayRow,
                     status = m.status,
@@ -83,7 +86,13 @@ class AmericanFootballRepository {
                     liveStats = m.stats,
                     situation = m.gridironSituation
                 )
-                m.copy(homeStanding = homeRow, awayStanding = awayRow, prediction = pred)
+                m.copy(
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    prediction = pred
+                )
             }.sortedByDescending { it.currentMinute }
         }
     }
@@ -128,9 +137,11 @@ class AmericanFootballRepository {
                 val table = standingsMap[match.leagueSlug].orEmpty()
                 val homeRow = table.find { it.teamId == match.homeTeam.id || it.teamName.equals(match.homeTeam.name, true) }
                 val awayRow = table.find { it.teamId == match.awayTeam.id || it.teamName.equals(match.awayTeam.name, true) }
+                val homeWithRec = enrichTeamRecord(match.homeTeam, homeRow)
+                val awayWithRec = enrichTeamRecord(match.awayTeam, awayRow)
                 val pred = AmericanFootballPredictionEngine.calculatePrediction(
-                    homeTeam = match.homeTeam,
-                    awayTeam = match.awayTeam,
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
                     homeStanding = homeRow,
                     awayStanding = awayRow,
                     status = match.status,
@@ -138,7 +149,13 @@ class AmericanFootballRepository {
                     liveStats = match.stats,
                     situation = match.gridironSituation
                 )
-                match.copy(homeStanding = homeRow, awayStanding = awayRow, prediction = pred)
+                match.copy(
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    prediction = pred
+                )
             }
 
             sortMatchesForDateOption(enriched, dateOption)
@@ -211,8 +228,30 @@ class AmericanFootballRepository {
                     executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}?enable=injuries")
                 }.getOrNull()?.also { injuriesCache[key] = it }
             }
+            val homeStatsDef = async(Dispatchers.IO) {
+                val key = "${effectiveSlug}_${parsed.homeTeam.id}"
+                teamStatsCache[key] ?: runCatching {
+                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.homeTeam.id}/statistics")
+                }.getOrNull()?.also { teamStatsCache[key] = it }
+            }
+            val awayStatsDef = async(Dispatchers.IO) {
+                val key = "${effectiveSlug}_${parsed.awayTeam.id}"
+                teamStatsCache[key] ?: runCatching {
+                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}/statistics")
+                }.getOrNull()?.also { teamStatsCache[key] = it }
+            }
 
-            val boxPlayers = AmericanFootballParser.parseBoxscorePlayers(root, parsed.homeTeam, parsed.awayTeam)
+            val scoreLabel = if (parsed.status != MatchStatus.PRE) {
+                "${parsed.homeTeam.score ?: 0} - ${parsed.awayTeam.score ?: 0}"
+            } else ""
+            val boxPlayers = AmericanFootballParser.parseBoxscorePlayers(
+                root = root,
+                homeTeam = parsed.homeTeam,
+                awayTeam = parsed.awayTeam,
+                eventId = parsed.id,
+                dateDisplay = parsed.localDateDisplay,
+                matchScoreDisplay = scoreLabel
+            )
             val homeRosterFallbackDef = async(Dispatchers.IO) {
                 if (boxPlayers.first.size >= 8) emptyList()
                 else runCatching { fetchTeamRosterPlayers(effectiveSlug, parsed.homeTeam, isHome = true) }.getOrDefault(emptyList())
@@ -224,35 +263,66 @@ class AmericanFootballRepository {
 
             val homeForm = homeFormDef.await()
             val awayForm = awayFormDef.await()
-            val homePlayers = (boxPlayers.first + homeRosterFallbackDef.await())
+            val seasonStats = AmericanFootballParser.parseTeamSeasonEfficiencyStats(
+                homeStatsDef.await(),
+                awayStatsDef.await()
+            )
+            val mergedStats = (parsed.stats + seasonStats).distinctBy { it.key }
+            val homeWithRec = enrichTeamRecord(parsed.homeTeam, parsed.homeStanding)
+            val awayWithRec = enrichTeamRecord(parsed.awayTeam, parsed.awayStanding)
+
+            val homeBasePlayers = (boxPlayers.first + homeRosterFallbackDef.await())
                 .distinctBy { it.id.ifBlank { it.name } }
-                .sortedByDescending { it.impactRankScore }
-            val awayPlayers = (boxPlayers.second + awayRosterFallbackDef.await())
+            val awayBasePlayers = (boxPlayers.second + awayRosterFallbackDef.await())
                 .distinctBy { it.id.ifBlank { it.name } }
-                .sortedByDescending { it.impactRankScore }
+
+            val homeEnrichedDef = async(Dispatchers.IO) {
+                enrichPlayersWithRecentGames(
+                    leagueSlug = effectiveSlug,
+                    team = homeWithRec,
+                    isHome = true,
+                    basePlayers = homeBasePlayers,
+                    recentForm = homeForm
+                )
+            }
+            val awayEnrichedDef = async(Dispatchers.IO) {
+                enrichPlayersWithRecentGames(
+                    leagueSlug = effectiveSlug,
+                    team = awayWithRec,
+                    isHome = false,
+                    basePlayers = awayBasePlayers,
+                    recentForm = awayForm
+                )
+            }
+
+            val homePlayers = homeEnrichedDef.await()
+            val awayPlayers = awayEnrichedDef.await()
             val featured = (homePlayers + awayPlayers)
                 .sortedByDescending { it.impactRankScore }
                 .take(8)
 
-            val homeLineup = parsed.homeLineup ?: buildFallbackLineup(parsed.homeTeam, homePlayers)
-            val awayLineup = parsed.awayLineup ?: buildFallbackLineup(parsed.awayTeam, awayPlayers)
+            val homeLineup = parsed.homeLineup ?: buildFallbackLineup(homeWithRec, homePlayers)
+            val awayLineup = parsed.awayLineup ?: buildFallbackLineup(awayWithRec, awayPlayers)
 
-            val homeInjuries = AmericanFootballParser.parseInjuries(root, parsed.homeTeam.id, parsed.homeTeam.shortName, true, homeInjDef.await())
-            val awayInjuries = AmericanFootballParser.parseInjuries(root, parsed.awayTeam.id, parsed.awayTeam.shortName, false, awayInjDef.await())
-            val headToHead = AmericanFootballParser.parseHeadToHead(root, parsed.id, parsed.homeTeam, parsed.awayTeam, homeForm, ::formatIsoToLocal)
+            val homeInjuries = AmericanFootballParser.parseInjuries(root, homeWithRec.id, homeWithRec.shortName, true, homeInjDef.await())
+            val awayInjuries = AmericanFootballParser.parseInjuries(root, awayWithRec.id, awayWithRec.shortName, false, awayInjDef.await())
+            val headToHead = AmericanFootballParser.parseHeadToHead(root, parsed.id, homeWithRec, awayWithRec, homeForm, ::formatIsoToLocal)
 
             val updatedPred = AmericanFootballPredictionEngine.calculatePrediction(
-                homeTeam = parsed.homeTeam,
-                awayTeam = parsed.awayTeam,
+                homeTeam = homeWithRec,
+                awayTeam = awayWithRec,
                 homeStanding = parsed.homeStanding,
                 awayStanding = parsed.awayStanding,
                 status = parsed.status,
                 elapsedMinutes = parsed.currentMinute,
-                liveStats = parsed.stats,
+                liveStats = mergedStats,
                 situation = parsed.gridironSituation
             )
 
             parsed.copy(
+                homeTeam = homeWithRec,
+                awayTeam = awayWithRec,
+                stats = mergedStats,
                 prediction = updatedPred,
                 homeRecentForm = homeForm,
                 awayRecentForm = awayForm,
@@ -302,11 +372,11 @@ class AmericanFootballRepository {
         val standings = runCatching { fetchStandings(effectiveSlug) }.getOrDefault(emptyList())
         if (standings.isNotEmpty()) {
             return@withContext standings.map {
-                LeagueTeamOption(it.teamId, it.teamName, it.shortName, it.logoUrl, it.rank)
+                LeagueTeamOption(it.teamId, it.teamName, it.shortName, it.logoUrl, it.rank, effectiveSlug)
             }
         }
         val body = executeGet("$BASE_SITE_URL/$effectiveSlug/teams?limit=50") ?: return@withContext emptyList()
-        AmericanFootballParser.parseTeamsList(body)
+        AmericanFootballParser.parseTeamsList(body).map { it.copy(leagueSlug = effectiveSlug) }
     }
 
     suspend fun fetchTeamPlayersOverview(
@@ -328,42 +398,274 @@ class AmericanFootballRepository {
             logoUrl = team.logoUrl,
             colorHex = "00E676"
         )
-        val roster = fetchTeamRosterPlayers(effectiveSlug, summary, isHome = true, forceRefresh = forceRefresh)
+        coroutineScope {
+            val rosterDef = async(Dispatchers.IO) {
+                fetchTeamRosterPlayers(effectiveSlug, summary, isHome = true, forceRefresh = forceRefresh)
+            }
+            val recentFormDef = async(Dispatchers.IO) {
+                runCatching { fetchTeamRecentForm(effectiveSlug, team.teamId, team.shortName) }.getOrNull()
+            }
+            val roster = rosterDef.await()
+            val recentForm = recentFormDef.await()
+
+            val enrichedRoster = enrichPlayersWithRecentGames(
+                leagueSlug = effectiveSlug,
+                team = summary,
+                isHome = true,
+                basePlayers = roster,
+                recentForm = recentForm
+            )
+
+            val overview = TeamPlayersOverview(
+                team = team,
+                featuredPlayers = enrichedRoster.take(8),
+                allPlayers = enrichedRoster
+            )
+            if (enrichedRoster.isNotEmpty()) teamOverviewCache[cacheKey] = overview
+            overview
+        }
+    }
+
+    suspend fun buildTeamContextMatchForAi(
+        leagueSlug: String,
+        team: LeagueTeamOption
+    ): FootballMatch = withContext(Dispatchers.IO) {
+        val effectiveSlug = if (leagueSlug == "all_american" || leagueSlug == "all") "nfl" else leagueSlug
+        val standings = runCatching { fetchStandings(effectiveSlug) }.getOrDefault(emptyList())
+        val scheduleBody = runCatching {
+            executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${team.teamId}/schedule")
+        }.getOrNull()
+
+        val upcoming = if (!scheduleBody.isNullOrBlank()) {
+            AmericanFootballParser.parseNextUpcomingMatch(
+                body = scheduleBody,
+                teamId = team.teamId,
+                leagueSlug = effectiveSlug,
+                parseIso = ::parseIsoMillis,
+                formatLocal = ::formatIsoToLocal
+            )
+        } else null
+
+        if (upcoming != null) {
+            val homeRow = standings.find { it.teamId == upcoming.homeTeam.id || it.teamName.equals(upcoming.homeTeam.name, true) }
+            val awayRow = standings.find { it.teamId == upcoming.awayTeam.id || it.teamName.equals(upcoming.awayTeam.name, true) }
+            val homeForm = runCatching { fetchTeamRecentForm(effectiveSlug, upcoming.homeTeam.id, upcoming.homeTeam.shortName, upcoming.id) }.getOrNull()
+            val awayForm = runCatching { fetchTeamRecentForm(effectiveSlug, upcoming.awayTeam.id, upcoming.awayTeam.shortName, upcoming.id) }.getOrNull()
+            val homeWithRec = enrichTeamRecord(upcoming.homeTeam, homeRow)
+            val awayWithRec = enrichTeamRecord(upcoming.awayTeam, awayRow)
+            val pred = AmericanFootballPredictionEngine.calculatePrediction(
+                homeTeam = homeWithRec,
+                awayTeam = awayWithRec,
+                homeStanding = homeRow,
+                awayStanding = awayRow,
+                status = upcoming.status,
+                elapsedMinutes = upcoming.currentMinute,
+                liveStats = upcoming.stats,
+                situation = upcoming.gridironSituation
+            )
+            return@withContext upcoming.copy(
+                homeTeam = homeWithRec,
+                awayTeam = awayWithRec,
+                homeStanding = homeRow,
+                awayStanding = awayRow,
+                homeRecentForm = homeForm,
+                awayRecentForm = awayForm,
+                prediction = pred
+            )
+        }
+
+        val teamRow = standings.find { it.teamId == team.teamId || it.teamName.equals(team.name, true) }
         val recentForm = runCatching { fetchTeamRecentForm(effectiveSlug, team.teamId, team.shortName) }.getOrNull()
-
-        // Enrich top skill/QB players with latest finished game boxscore if available
-        val lastFinishedId = recentForm?.matches?.firstOrNull()?.eventId.orEmpty()
-        val enrichedRoster = if (lastFinishedId.isNotBlank()) {
-            val matchBody = completedSummaryCache[lastFinishedId]
-                ?: executeGet("$BASE_SITE_URL/$effectiveSlug/summary?event=$lastFinishedId")
-            if (!matchBody.isNullOrBlank()) {
-                runCatching {
-                    val mRoot = JSONObject(matchBody)
-                    val (hp, ap) = AmericanFootballParser.parseBoxscorePlayers(mRoot, summary, summary)
-                    val byId = (hp + ap).associateBy { it.id }
-                    roster.map { p ->
-                        val cur = byId[p.id]
-                        if (cur != null) {
-                            p.copy(
-                                currentMatchStats = cur.currentMatchStats,
-                                recentMatches = listOfNotNull(cur.currentMatchStats),
-                                impactRankScore = maxOf(p.impactRankScore, cur.impactRankScore),
-                                highlightTag = cur.highlightTag.ifBlank { p.highlightTag }
-                            )
-                        } else p
-                    }
-                }.getOrDefault(roster)
-            } else roster
-        } else roster
-
-        val sorted = enrichedRoster.sortedByDescending { it.impactRankScore }
-        val overview = TeamPlayersOverview(
-            team = team,
-            featuredPlayers = sorted.take(6),
-            allPlayers = sorted
+        val teamSummary = enrichTeamRecord(
+            TeamSummary(
+                id = team.teamId,
+                name = team.name,
+                shortName = team.shortName,
+                abbreviation = team.shortName.take(3).uppercase(),
+                logoUrl = team.logoUrl,
+                colorHex = "00E676"
+            ),
+            teamRow
         )
-        if (sorted.isNotEmpty()) teamOverviewCache[cacheKey] = overview
-        overview
+        val oppSummary = TeamSummary(
+            id = "next_opp",
+            name = "Próximo Rival",
+            shortName = "Próximo Rival",
+            abbreviation = "RIV",
+            logoUrl = "",
+            colorHex = "00B0FF"
+        )
+        val pred = AmericanFootballPredictionEngine.calculatePrediction(
+            homeTeam = teamSummary,
+            awayTeam = oppSummary,
+            homeStanding = teamRow,
+            awayStanding = null,
+            status = MatchStatus.PRE,
+            elapsedMinutes = 0,
+            liveStats = emptyList()
+        )
+        FootballMatch(
+            id = "ctx_${effectiveSlug}_${team.teamId}",
+            leagueSlug = effectiveSlug,
+            leagueName = SupportedLeagues.bySlug(effectiveSlug).name,
+            dateIso = "",
+            localTimeDisplay = "Próximo Juego",
+            localDateDisplay = "Temporada",
+            status = MatchStatus.PRE,
+            statusDetail = "Proyección de temporada",
+            clockDisplay = "00:00",
+            currentMinute = 0,
+            venue = "",
+            homeTeam = teamSummary,
+            awayTeam = oppSummary,
+            prediction = pred,
+            homeStanding = teamRow,
+            homeRecentForm = recentForm,
+            sport = SportMode.AMERICAN_FOOTBALL
+        )
+    }
+
+    private suspend fun enrichPlayersWithRecentGames(
+        leagueSlug: String,
+        team: TeamSummary,
+        isHome: Boolean,
+        basePlayers: List<FeaturedPlayerSummary>,
+        recentForm: TeamRecentFormSummary?
+    ): List<FeaturedPlayerSummary> = coroutineScope {
+        val last5Games = recentForm?.matches?.take(5).orEmpty()
+        if (last5Games.isEmpty()) {
+            return@coroutineScope basePlayers.sortedByDescending { it.impactRankScore }
+        }
+
+        val gameBoxscores = last5Games.map { rm ->
+            async(Dispatchers.IO) {
+                val matchBody = completedSummaryCache[rm.eventId]
+                    ?: executeGet("$BASE_SITE_URL/$leagueSlug/summary?event=${rm.eventId}")
+                        ?.also { completedSummaryCache[rm.eventId] = it }
+                if (matchBody.isNullOrBlank()) return@async rm to emptyList<FeaturedPlayerSummary>()
+                val oppTeam = TeamSummary(
+                    id = "opp_${rm.eventId}",
+                    name = rm.opponentName,
+                    shortName = rm.opponentName,
+                    abbreviation = rm.opponentName.take(3).uppercase(),
+                    logoUrl = rm.opponentLogo,
+                    colorHex = "00B0FF"
+                )
+                val parsedPair = runCatching {
+                    val mRoot = JSONObject(matchBody)
+                    val hTeam = if (rm.isHome) team else oppTeam
+                    val aTeam = if (rm.isHome) oppTeam else team
+                    AmericanFootballParser.parseBoxscorePlayers(
+                        root = mRoot,
+                        homeTeam = hTeam,
+                        awayTeam = aTeam,
+                        eventId = rm.eventId,
+                        dateDisplay = rm.dateDisplay,
+                        matchScoreDisplay = "${rm.teamGoals} - ${rm.opponentGoals}"
+                    )
+                }.getOrNull()
+                val teamPlayersInGame = parsedPair?.let { (hp, ap) ->
+                    (hp + ap).filter { it.teamId == team.id }
+                }.orEmpty()
+                rm to teamPlayersInGame
+            }
+        }.awaitAll()
+
+        val linesByPlayer = linkedMapOf<String, MutableList<PlayerMatchStatLine>>()
+        val discoveredMeta = linkedMapOf<String, FeaturedPlayerSummary>()
+
+        gameBoxscores.forEach { (_, boxList) ->
+            boxList.forEach { boxPlayer ->
+                val line = boxPlayer.currentMatchStats ?: return@forEach
+                linesByPlayer.getOrPut(boxPlayer.id) { mutableListOf() }.add(line)
+                discoveredMeta.putIfAbsent(boxPlayer.id, boxPlayer.copy(isHome = isHome))
+            }
+        }
+
+        val baseMap = basePlayers.associateBy { it.id }
+        val mergedIds = (basePlayers.map { it.id } + discoveredMeta.keys).distinct()
+
+        mergedIds.mapNotNull { pid ->
+            val base = baseMap[pid] ?: discoveredMeta[pid] ?: return@mapNotNull null
+            val lines = linesByPlayer[pid]?.take(5).orEmpty()
+            if (lines.isEmpty()) return@mapNotNull base
+
+            val totalPassYds = lines.sumOf { it.passingYards }
+            val totalCmp = lines.sumOf { it.completions }
+            val totalAtt = lines.sumOf { it.passAttempts }
+            val totalPassTd = lines.sumOf { it.passingTouchdowns }
+            val totalRushYds = lines.sumOf { it.rushingYards }
+            val totalCarries = lines.sumOf { it.rushingAttempts }
+            val totalRecYds = lines.sumOf { it.receivingYards }
+            val totalRec = lines.sumOf { it.receptions }
+            val totalTargets = lines.sumOf { it.targets }
+            val totalTds = lines.sumOf { it.touchdowns }
+            val totalTackles = lines.sumOf { it.tackles }
+            val totalSacks = lines.sumOf { it.sacks }
+            val totalInts = lines.sumOf { it.interceptions }
+            val avgImpact = lines.map { it.impactScoreFor(base.position) }.average()
+
+            val updated = base.copy(
+                recentMatches = lines,
+                seasonAppearances = maxOf(base.seasonAppearances, lines.size),
+                seasonPassingYards = totalPassYds,
+                seasonCompletions = totalCmp,
+                seasonPassAttempts = totalAtt,
+                seasonPassingTouchdowns = totalPassTd,
+                seasonRushingYards = totalRushYds,
+                seasonRushingAttempts = totalCarries,
+                seasonReceivingYards = totalRecYds,
+                seasonReceptions = totalRec,
+                seasonTargets = totalTargets,
+                seasonTouchdowns = totalTds,
+                seasonTackles = totalTackles,
+                seasonSacks = totalSacks,
+                seasonInterceptions = totalInts,
+                impactRankScore = maxOf(base.impactRankScore * 0.2, avgImpact + lines.size * 2.0)
+            )
+            val tag = buildAggregatedAmericanTag(updated, lines.size)
+            updated.copy(highlightTag = tag.ifBlank { base.highlightTag })
+        }.sortedByDescending { it.impactRankScore }
+    }
+
+    private fun buildAggregatedAmericanTag(player: FeaturedPlayerSummary, games: Int): String {
+        if (games <= 0) return player.highlightTag
+        val n = games.toDouble()
+        return when (player.americanPosGroup()) {
+            AmericanFootballPosGroup.QB -> {
+                val ypg = (player.seasonPassingYards / n).roundToInt()
+                val pct = player.seasonCompletionPct.roundToInt()
+                "$ypg Yd/p • ${player.seasonPassingTouchdowns} TD • $pct% Comp"
+            }
+            AmericanFootballPosGroup.SKILL_OFFENSE -> {
+                val rushAvg = (player.seasonRushingYards / n).roundToInt()
+                val recAvg = (player.seasonReceivingYards / n).roundToInt()
+                buildString {
+                    if (player.seasonRushingYards >= player.seasonReceivingYards && player.seasonRushingYards > 0) {
+                        append("$rushAvg Terr/p")
+                        if (player.seasonReceivingYards > 0) append(" • $recAvg Rec/p")
+                    } else if (player.seasonReceivingYards > 0) {
+                        append("$recAvg Rec/p")
+                        if (player.seasonReceptions > 0) append(" • ${player.seasonReceptions} Recep")
+                    }
+                    if (player.seasonTouchdowns > 0) {
+                        if (isNotEmpty()) append(" • ")
+                        append("${player.seasonTouchdowns} TD")
+                    }
+                }
+            }
+            AmericanFootballPosGroup.DEFENSE -> buildString {
+                append("${player.seasonTackles} Tck")
+                if (player.seasonSacks > 0.0) {
+                    val sTxt = if (player.seasonSacks % 1.0 == 0.0) "${player.seasonSacks.toInt()}" else String.format(Locale.US, "%.1f", player.seasonSacks)
+                    append(" • $sTxt Sck")
+                }
+                if (player.seasonInterceptions > 0) {
+                    append(" • ${player.seasonInterceptions} INT")
+                }
+            }
+            AmericanFootballPosGroup.SPECIAL_OTHER -> player.highlightTag
+        }
     }
 
     suspend fun fetchTeamRecentForm(
@@ -466,62 +768,22 @@ class AmericanFootballRepository {
         }
     }
 
+    private fun enrichTeamRecord(team: TeamSummary, row: StandingRow?): TeamSummary {
+        if (team.recordSummary.isNotBlank() || row == null || row.played == 0) return team
+        val formatted = if (row.draws > 0) "${row.wins}-${row.losses}-${row.draws}" else "${row.wins}-${row.losses}"
+        return team.copy(recordSummary = formatted)
+    }
+
     private fun effectiveNowMillis(): Long = System.currentTimeMillis() + serverClockOffsetMs
 
-    private fun localDayKeyFromMillis(epochMs: Long): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        fmt.timeZone = TimeZone.getDefault()
-        return fmt.format(Date(epochMs))
-    }
-
-    private fun localDayKeyOffset(daysOffset: Int): String {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = effectiveNowMillis()
-        cal.add(Calendar.DAY_OF_YEAR, daysOffset)
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        fmt.timeZone = cal.timeZone
-        return fmt.format(cal.time)
-    }
-
-    private fun espnYyyyMmDdOffset(daysOffset: Int): String {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = effectiveNowMillis()
-        cal.add(Calendar.DAY_OF_YEAR, daysOffset)
-        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-        fmt.timeZone = cal.timeZone
-        return fmt.format(cal.time)
-    }
-
-    private fun buildQueryDateParams(option: DateFilterOption): List<String?> = when (option) {
-        DateFilterOption.PAST_WEEK -> (0 downTo -7).map { espnYyyyMmDdOffset(it) }
-        DateFilterOption.YESTERDAY -> listOf(espnYyyyMmDdOffset(-1), espnYyyyMmDdOffset(0))
-        DateFilterOption.TODAY -> listOf(null, espnYyyyMmDdOffset(0))
-        DateFilterOption.TOMORROW -> listOf(espnYyyyMmDdOffset(1), espnYyyyMmDdOffset(2))
-        DateFilterOption.NEXT_DAYS -> (0..14).map { espnYyyyMmDdOffset(it) }
-    }
+    private fun buildQueryDateParams(option: DateFilterOption): List<String?> =
+        LocalDateWindowHelper.buildQueryDateParams("nfl", option, effectiveNowMillis())
 
     private fun filterMatchesForDateOption(
         matches: List<FootballMatch>,
         option: DateFilterOption
-    ): List<FootballMatch> {
-        val todayKey = localDayKeyOffset(0)
-        val yesterdayKey = localDayKeyOffset(-1)
-        val tomorrowKey = localDayKeyOffset(1)
-        val pastWeekKeys = (0 downTo -7).map { localDayKeyOffset(it) }.toSet()
-        val nextDaysKeys = (0..14).map { localDayKeyOffset(it) }.toSet()
-
-        return matches.filter { match ->
-            val matchEpoch = match.dateEpochMs.takeIf { it > 0L } ?: parseIsoMillis(match.dateIso)
-            val dayKey = matchEpoch?.let { localDayKeyFromMillis(it) }.orEmpty()
-            when (option) {
-                DateFilterOption.PAST_WEEK -> match.status == MatchStatus.POST && dayKey in pastWeekKeys
-                DateFilterOption.YESTERDAY -> dayKey == yesterdayKey
-                DateFilterOption.TODAY -> match.status == MatchStatus.LIVE || dayKey == todayKey
-                DateFilterOption.TOMORROW -> dayKey == tomorrowKey && match.status != MatchStatus.POST
-                DateFilterOption.NEXT_DAYS -> match.status != MatchStatus.POST && dayKey in nextDaysKeys
-            }
-        }
-    }
+    ): List<FootballMatch> =
+        LocalDateWindowHelper.filterMatchesForDateOption(matches, option, effectiveNowMillis())
 
     private fun sortMatchesForDateOption(
         matches: List<FootballMatch>,
@@ -550,33 +812,11 @@ class AmericanFootballRepository {
         }
     }
 
-    private fun parseIsoMillis(dateIso: String): Long? {
-        if (dateIso.isBlank()) return null
-        val patterns = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-            "yyyy-MM-dd'T'HH:mm'Z'",
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mmXXX"
-        )
-        for (p in patterns) {
-            try {
-                val parser = SimpleDateFormat(p, Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }
-                val parsed = parser.parse(dateIso)
-                if (parsed != null) return parsed.time
-            } catch (_: Exception) {
-            }
-        }
-        return null
-    }
+    private fun parseIsoMillis(dateIso: String): Long? =
+        LocalDateWindowHelper.parseUtcIsoToEpochMillis(dateIso)
 
     private fun formatIsoToLocal(dateIso: String, cachedEpochMs: Long = 0L): Pair<String, String> {
         val epochMs = if (cachedEpochMs > 0L) cachedEpochMs else parseIsoMillis(dateIso) ?: return "--:--" to ""
-        val parsed = Date(epochMs)
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val dateFmt = SimpleDateFormat("dd MMM", Locale("es", "ES"))
-        return timeFmt.format(parsed) to dateFmt.format(parsed)
+        return LocalDateWindowHelper.formatEpochToLocal(epochMs)
     }
 }

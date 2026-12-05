@@ -3,14 +3,23 @@ package com.example.ai
 import android.util.Log
 import com.example.data.AiMatchAnalysis
 import com.example.data.AiPlayerProjection
+import com.example.data.AmericanFootballPosGroup
+import com.example.data.EspnRssNewsRepository
 import com.example.data.FavoriteTeamAiSummary
 import com.example.data.FavoriteTeamCalendarData
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
 import com.example.data.MatchChatMessage
 import com.example.data.MatchStatus
+import com.example.data.RssNewsHeadline
 import com.example.data.SportMode
+import com.example.data.Top3ComparisonAiResult
+import com.example.data.Top3DuelAiInsight
+import com.example.data.Top3MatchupBuilder
+import com.example.data.Top3PlayerPair
 import com.example.data.WhatIfSimulationResult
+import com.example.data.americanPosGroup
+import com.example.data.resolveAmericanPosGroup
 import java.util.Locale
 import kotlin.math.roundToInt
 import com.google.firebase.Firebase
@@ -23,6 +32,7 @@ import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.SerializationException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -34,10 +44,13 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONException
 import org.json.JSONObject
 
-class MatchAiRepository {
+class MatchAiRepository(
+    private val rssNewsRepository: EspnRssNewsRepository = EspnRssNewsRepository()
+) {
 
     companion object {
         private const val TAG = "MatchAiRepository"
+        private const val GROUNDED_TIMEOUT_MS = 18_000L
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -88,36 +101,41 @@ class MatchAiRepository {
                 items = Schema.string(),
                 description = "Lista de 3 a 4 factores estadísticos clave del partido respaldados por los datos provistos"
             ),
+            "detectedNewsFactors" to Schema.array(
+                items = Schema.string(),
+                description = "Lista breve de 2 a 3 noticias recientes (últimas 48h), lesiones, suspensiones o bajas reales detectadas que influyeron directamente en los porcentajes de probabilidad"
+            ),
             "marketSuggestions" to Schema.array(
                 items = Schema.string(),
                 description = "Lista de 3 mercados recomendados coherentes con los porcentajes calibrados (ej. Más de 2.5 Goles, Ambos marcan: Sí)"
             ),
             "riskWarning" to Schema.string(description = "Principal factor de riesgo o incertidumbre del pronóstico según los datos"),
             "liveMomentumNote" to Schema.string(description = "Lectura del impulso en vivo si está en juego, o expectativa inicial de ritmo si es previo")
-        )
+        ),
+        optionalProperties = listOf("detectedNewsFactors")
     )
 
     private val systemPrompt = content {
         text(
             "Eres un analista cuantitativo y táctico de fútbol profesional. " +
-                "Respondes siempre en español claro, preciso y objetivo, usando EXCLUSIVAMENTE los datos estadísticos reales provistos en el prompt (nunca inventes cifras ni supongas información externa). " +
+                "Respondes siempre en español claro, preciso y objetivo, usando los datos estadísticos reales, bajas confirmadas, titulares RSS de últimas 48h provistos en el prompt y búsqueda en vivo si está disponible (nunca inventes cifras ni noticias falsas). " +
                 "Ejecuta siempre esta metodología sistemática de 4 pasos:\n" +
                 "(a) Diferencial ofensivo/defensivo Local vs. Visita: contrasta posición en la tabla, goles anotados/recibidos y tiros al arco del Local jugando en casa frente al Visitante jugando fuera.\n" +
-                "(b) Peso táctico de las bajas confirmadas: evalúa el impacto real de los jugadores lesionados/suspendidos reportados (posición, rol y producción); si no hay bajas reportadas en la API, indícalo sin inventar ausencias.\n" +
+                "(b) Peso táctico de las bajas confirmadas y noticias de última hora: evalúa el impacto real de los jugadores lesionados/suspendidos reportados y de las noticias recientes (últimas 48h) en el resultado.\n" +
                 "(c) Tendencia estadística de goles y córners: analiza los últimos 5 enfrentamientos directos (H2H), tasas de +2.5 goles, Ambos Marcan y promedio reciente de tiros de esquina para estimar 'expectedCorners' y 'expectedFouls'.\n" +
-                "(d) Calibración probabilística y confianza: entrega porcentajes calibrados (calibratedHomeWinProb + calibratedDrawProb + calibratedAwayWinProb = 100, calibratedOver25Prob para +2.5 goles donde Menos 2.5 = 100 - calibratedOver25Prob, y calibratedBttsProb para Ambos Marcan) junto con el nivel de confianza ('Alto', 'Medio' o 'Bajo') justificado únicamente con la convergencia o dispersión de estos datos."
+                "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega porcentajes calibrados (calibratedHomeWinProb + calibratedDrawProb + calibratedAwayWinProb = 100, calibratedOver25Prob para +2.5 goles donde Menos 2.5 = 100 - calibratedOver25Prob, y calibratedBttsProb para Ambos Marcan), lista en 'detectedNewsFactors' las 2 a 3 noticias/bajas reales más influyentes en la probabilidad y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
         )
     }
 
     private val americanSystemPrompt = content {
         text(
             "Eres un analista cuantitativo y coordinador táctico de fútbol americano profesional (NFL y NCAA Football). " +
-                "Respondes siempre en español claro, preciso y objetivo, usando EXCLUSIVAMENTE los datos estadísticos reales provistos en el prompt. " +
-                "Ejecuta siempre esta metodología de 4 pasos:\n" +
-                "(a) Diferencial ofensivo/defensivo Local vs. Visita: contrasta récord, tabla, puntos a favor/en contra del Local en casa vs Visitante fuera y eficiencia en yardas/3er down.\n" +
-                "(b) Peso táctico de las bajas confirmadas: evalúa los lesionados/cuestionables reportados y su impacto por posición.\n" +
-                "(c) Tendencia estadística de puntos y castigos/turnovers: evalúa el H2H de últimos 5 duelos y ritmo anotador; usa 'expectedCorners' para Castigos y Yardas Totales proyectadas y 'expectedFouls' para Turnovers estimados.\n" +
-                "(d) Calibración y confianza: entrega calibratedHomeWinProb + calibratedAwayWinProb = 100 (calibratedDrawProb = 0), calibratedOver25Prob (para +44.5 Puntos Totales), calibratedBttsProb (para Spread Local -3.5) y nivel de confianza ('Alto', 'Medio' o 'Bajo') justificado únicamente con esos datos."
+                "Respondes siempre en español claro, preciso y objetivo, usando los datos estadísticos reales, reportes médicos, líneas de referencia (Spread / O/U), titulares RSS de últimas 48h provistos y búsqueda en vivo si está disponible. " +
+                "Ejecuta siempre esta metodología táctica de 4 pasos:\n" +
+                "(a) Eficiencia aérea vs. terrestre y diferencial Local vs. Visita ('offensiveDefensiveDiff'): contrasta yardas por pase e intento aéreo frente a yardas terrestres por acarreo, récord W-L, puntos a favor/en contra del Local en casa vs. Visitante fuera y desequilibrio ofensivo-defensivo.\n" +
+                "(b) Reporte de jugadores lesionados y noticias recientes ('injuriesImpactNote'): evalúa por unidad y posición a todos los jugadores Fuera (Out), Dudosos (Doubtful) o Cuestionables (Questionable), su peso productivo y las noticias RSS de últimas 48h.\n" +
+                "(c) Efectividad en 3ra oportunidad, Zona Roja y Diferencial de Turnovers ('goalsCornersTrendNote'): analiza el % de conversión en 3er down, eficiencia de touchdowns en Zona Roja, diferencial de entregas de balón (turnovers / intercepciones / fumbles), tendencia Over/Under y H2H; usa 'expectedCorners' para Castigos y Yardas proyectadas y 'expectedFouls' para Turnovers estimados.\n" +
+                "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega calibratedHomeWinProb + calibratedAwayWinProb = 100 (calibratedDrawProb = 0), calibratedOver25Prob para Altas de Puntos (+44.5 / línea O/U), calibratedBttsProb para Spread Local -3.5, lista en 'detectedNewsFactors' 2 a 3 bajas médicas o noticias reales influyentes y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
         )
     }
 
@@ -128,6 +146,15 @@ class MatchAiRepository {
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
+    }
+
+    private val groundedPrimaryModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = buildConfig(ThinkingLevel.LOW),
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = systemPrompt
+        )
     }
 
     private val primaryModel: GenerativeModel by lazy {
@@ -143,6 +170,15 @@ class MatchAiRepository {
             modelName = "gemini-3.5-flash-lite",
             generationConfig = buildConfig(ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
+        )
+    }
+
+    private val americanGroundedPrimaryModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = buildConfig(ThinkingLevel.LOW),
+            tools = listOf(Tool.googleSearch()),
+            systemInstruction = americanSystemPrompt
         )
     }
 
@@ -165,26 +201,30 @@ class MatchAiRepository {
     private val playerSchema = Schema.obj(
         properties = mapOf(
             "headline" to Schema.string(description = "Titular breve de la proyección individual del jugador en español"),
-            "projectedStatLine" to Schema.string(description = "Línea estadística proyectada realista para el partido (ej. '3 tiros (1.4 al arco), 0.48 xG+xA' o para portero '3.5 atajadas, 38% portería a cero')"),
-            "propSuggestion" to Schema.string(description = "Mercado individual sugerido en español (ej. 'Tiros al Arco +0.5', 'Anota o Asiste', o 'Atajadas +2.5')"),
+            "projectedStatLine" to Schema.string(description = "Línea estadística proyectada realista según deporte y posición (fútbol: '3 tiros (1.4 al arco), 0.48 xG'; QB: '258 yds pase, 2 TD, 0-1 INT, 67% comp.'; RB/WR/TE: '82 yds totales, 5 rec, 1 TD'; Defensiva NFL: '7 tacleadas, 1.0 sack, 0-1 INT')"),
+            "propSuggestion" to Schema.string(description = "Mercado o línea individual sugerida en español según posición (ej. 'Más de 245.5 Yds Pase', 'Más de 4.5 Recepciones', 'Más de 6.5 Tacleadas', o 'Tiros al Arco +0.5')"),
             "confidenceLevel" to Schema.enumeration(
                 values = listOf("Alta", "Media-Alta", "Media", "Especulativa"),
                 description = "Nivel de confianza estadística de la proyección individual"
             ),
-            "analysisSummary" to Schema.string(description = "Explicación táctica de 2-3 oraciones basada en sus últimos 5 juegos y el rival"),
+            "analysisSummary" to Schema.string(description = "Explicación táctica de 2-3 oraciones basada en sus últimos 5 juegos, promedios por partido y el rival"),
             "keySignals" to Schema.array(
                 items = Schema.string(),
                 description = "Lista de 2 a 3 señales estadísticas concretas del jugador"
             ),
-            "riskNote" to Schema.string(description = "Principal factor de riesgo o incertidumbre (minutos, rotación, rol táctico)")
+            "riskNote" to Schema.string(description = "Principal factor de riesgo o incertidumbre (minutos, snaps, rotación, defensa rival o lesiones)")
         )
     )
 
     private val playerSystemPrompt = content {
         text(
-            "Eres un analista cuantitativo de rendimiento individual de futbolistas y atletas profesionales. " +
+            "Eres un analista cuantitativo de rendimiento individual de futbolistas y jugadores de fútbol americano profesional/colegial (NFL / NCAA). " +
                 "Respondes siempre en español claro, preciso y objetivo. " +
-                "Basa tu proyección estrictamente en los datos recientes provistos (últimos 5 juegos, tiros totales, tiros al arco, goles, asistencias, atajadas por partido y porterías a cero para porteros, estadísticas de temporada y contexto del rival). " +
+                "En fútbol americano adapta tu proyección estrictamente a la posición: " +
+                "(1) Quarterback (QB): yardas por pase, pases de touchdown (TD), intercepciones (INT) y % de pases completos; " +
+                "(2) RB / WR / TE: yardas terrestres, yardas por recepción, recepciones totales y touchdowns; " +
+                "(3) Defensiva (DL/LB/DB): capturas de mariscal (Sacks), tacleadas totales e intercepciones. " +
+                "Basa tu proyección estrictamente en los datos recientes provistos (últimos 5 juegos, promedios por partido y contexto del rival). " +
                 "Nunca inventes cifras pasadas que no estén en el contexto."
         )
     }
@@ -211,6 +251,64 @@ class MatchAiRepository {
             modelName = "gemini-3.5-flash-lite",
             generationConfig = buildPlayerConfig(ThinkingLevel.MINIMAL),
             systemInstruction = playerSystemPrompt
+        )
+    }
+
+    private val top3Schema = Schema.obj(
+        properties = mapOf(
+            "summaryHeadline" to Schema.string(description = "Titular breve en español resumiendo dónde está la mayor ventaja individual del partido"),
+            "duels" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "duelIndex" to Schema.integer(description = "Índice del enfrentamiento: 0, 1 o 2"),
+                        "homeImpactProb" to Schema.integer(description = "Probabilidad comparativa (20-80) de que el jugador local destaque más o supere su línea en este duelo"),
+                        "awayImpactProb" to Schema.integer(description = "Probabilidad comparativa (20-80) de que el jugador visitante destaque más (homeImpactProb + awayImpactProb = 100)"),
+                        "standoutBadge" to Schema.string(description = "Etiqueta breve en español, ej. 'Mayor prob. de anotar (64%)' o 'Superar línea aérea (61%)'"),
+                        "winningSide" to Schema.enumeration(
+                            values = listOf("HOME", "AWAY", "EVEN"),
+                            description = "Lado con ventaja estadística: HOME, AWAY o EVEN"
+                        ),
+                        "rationale" to Schema.string(description = "Explicación de 1 oración en español conectando la racha del jugador y la debilidad defensiva del rival")
+                    )
+                ),
+                description = "Lista exacta de los 3 enfrentamientos cara a cara evaluados"
+            )
+        )
+    )
+
+    private val top3SystemPrompt = content {
+        text(
+            "Eres el motor cuantitativo de duelos individuales de TactiQ AI para Fútbol Soccer y Fútbol Americano (NFL/NCAA). " +
+                "Respondes siempre en español claro y objetivo usando exclusivamente los datos reales del partido provistos. " +
+                "Evalúa cada uno de los 3 duelos cara a cara (duelIndex 0, 1 y 2) ponderando: " +
+                "(1) racha y producción reciente de cada jugador (goles, asistencias y tiros al arco en soccer; yardas promedio, touchdowns y targets/acarreos en NFL/NCAA), y " +
+                "(2) debilidad defensiva del equipo rival (goles o puntos concedidos por partido, tiros concedidos, posición en tabla). " +
+                "Devuelve probabilidades calibradas donde homeImpactProb + awayImpactProb = 100 para cada duelo."
+        )
+    }
+
+    private fun buildTop3Config(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = top3Schema
+        maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private val top3PrimaryModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = buildTop3Config(ThinkingLevel.LOW),
+            systemInstruction = top3SystemPrompt
+        )
+    }
+
+    private val top3FallbackModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = buildTop3Config(ThinkingLevel.MINIMAL),
+            systemInstruction = top3SystemPrompt
         )
     }
 
@@ -353,11 +451,21 @@ class MatchAiRepository {
 
     suspend fun analyzeMatch(match: FootballMatch): AiMatchAnalysis {
         val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
-        val promptText = if (isAmerican) buildAmericanFootballPrompt(match) else buildPromptForMatch(match)
-        return runWithFallback(
-            primary = if (isAmerican) americanPrimaryModel else primaryModel,
-            fallback = if (isAmerican) americanFallbackModel else fallbackModel
-        ) { model ->
+        val recentNews = runCatching {
+            withTimeout(4_500L) { rssNewsRepository.fetchRecentMatchHeadlines(match) }
+        }.getOrDefault(emptyList())
+
+        val promptText = if (isAmerican) {
+            buildAmericanFootballPrompt(match, recentNews)
+        } else {
+            buildPromptForMatch(match, recentNews)
+        }
+
+        val groundedModel = if (isAmerican) americanGroundedPrimaryModel else groundedPrimaryModel
+        val standardPrimary = if (isAmerican) americanPrimaryModel else primaryModel
+        val standardFallback = if (isAmerican) americanFallbackModel else fallbackModel
+
+        suspend fun executeAnalysis(model: GenerativeModel): AiMatchAnalysis {
             val buffer = StringBuilder()
             model.generateContentStream(promptText).collect { chunk ->
                 val delta = chunk.text
@@ -369,7 +477,33 @@ class MatchAiRepository {
             if (raw.isBlank()) {
                 throw EmptyAiResponseException("El modelo devolvió una respuesta vacía.")
             }
-            parseAnalysisJson(raw, match)
+            return parseAnalysisJson(raw, match, recentNews)
+        }
+
+        // First try Google Search Grounding; if unavailable, unsupported with JSON schema, or rejected on free tier,
+        // automatically fall back without failing to standard ungrounded free Flash models enriched with ESPN RSS news.
+        try {
+            return withTimeout(GROUNDED_TIMEOUT_MS) { executeAnalysis(groundedModel) }
+        } catch (e: CancellationException) {
+            if (e is TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Grounded search analysis timed out; falling back seamlessly to standard Flash + RSS")
+            } else {
+                throw e
+            }
+        } catch (e: Exception) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg) {
+                throw e
+            }
+            Log.w(TAG, "Google Search Grounding unavailable or rejected (${e.javaClass.simpleName}: ${e.message}); using standard Flash + RSS fallback")
+        }
+
+        return runWithFallback(
+            primary = standardPrimary,
+            fallback = standardFallback
+        ) { model ->
+            executeAnalysis(model)
         }
     }
 
@@ -593,11 +727,150 @@ class MatchAiRepository {
         )
     }
 
+    suspend fun analyzeTop3Comparison(
+        match: FootballMatch,
+        pairs: List<Top3PlayerPair>
+    ): Top3ComparisonAiResult {
+        val promptText = buildTop3ComparisonPrompt(match, pairs)
+        return runWithFallback(
+            primary = top3PrimaryModel,
+            fallback = top3FallbackModel
+        ) { model ->
+            val buffer = StringBuilder()
+            model.generateContentStream(promptText).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                }
+            }
+            val raw = buffer.toString().trim()
+            if (raw.isBlank()) {
+                throw EmptyAiResponseException("El modelo devolvió vacía la comparativa Top 3.")
+            }
+            parseTop3ComparisonJson(raw, pairs)
+        }
+    }
+
+    private fun buildTop3ComparisonPrompt(
+        match: FootballMatch,
+        pairs: List<Top3PlayerPair>
+    ): String {
+        val sb = StringBuilder()
+        val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
+        sb.appendLine("Partido (${if (isAmerican) "Fútbol Americano" else "Fútbol Soccer"}): ${match.homeTeam.name} (Local) vs ${match.awayTeam.name} (Visitante) • ${match.leagueName}")
+
+        val homeDefInfo = buildString {
+            match.homeStanding?.let { st ->
+                val ga = if (st.played > 0) String.format(Locale.US, "%.1f", st.goalsAgainst.toDouble() / st.played) else "-"
+                append("Pos #${st.rank}, concede $ga/p (${st.goalsAgainst} en ${st.played} PJ)")
+            }
+            match.homeRecentForm?.takeIf { it.matches.isNotEmpty() }?.let { rf ->
+                if (isNotEmpty()) append(" • ")
+                append("Últ. ${rf.matches.size}J: racha ${rf.formString}, recibe ${rf.avgGoalsConceded}/p")
+            }
+        }.ifBlank { "Sin datos defensivos extendidos" }
+
+        val awayDefInfo = buildString {
+            match.awayStanding?.let { st ->
+                val ga = if (st.played > 0) String.format(Locale.US, "%.1f", st.goalsAgainst.toDouble() / st.played) else "-"
+                append("Pos #${st.rank}, concede $ga/p (${st.goalsAgainst} en ${st.played} PJ)")
+            }
+            match.awayRecentForm?.takeIf { it.matches.isNotEmpty() }?.let { rf ->
+                if (isNotEmpty()) append(" • ")
+                append("Últ. ${rf.matches.size}J: racha ${rf.formString}, recibe ${rf.avgGoalsConceded}/p")
+            }
+        }.ifBlank { "Sin datos defensivos extendidos" }
+
+        sb.appendLine("Defensa Local (${match.homeTeam.shortName}): $homeDefInfo")
+        sb.appendLine("Defensa Visitante (${match.awayTeam.shortName}): $awayDefInfo")
+        sb.appendLine("Duelos cara a cara Top 3:")
+
+        pairs.forEach { pair ->
+            val hm = Top3MatchupBuilder.extractCompactMetrics(pair.homePlayer, match.sport)
+            val am = Top3MatchupBuilder.extractCompactMetrics(pair.awayPlayer, match.sport)
+            sb.appendLine(
+                "Duelo ${pair.duelIndex}: " +
+                    "[LOCAL ${pair.homePlayer.name} (${pair.homePlayer.position}, #${pair.homePlayer.jersey.ifBlank { "-" }}): ${hm.recentFormLabel}, ${hm.primaryStatLabel} ${hm.primaryStatValue}, ${hm.secondaryLine}, ${hm.volumeLine}] " +
+                    "VS " +
+                    "[VISITA ${pair.awayPlayer.name} (${pair.awayPlayer.position}, #${pair.awayPlayer.jersey.ifBlank { "-" }}): ${am.recentFormLabel}, ${am.primaryStatLabel} ${am.primaryStatValue}, ${am.secondaryLine}, ${am.volumeLine}]"
+            )
+        }
+        sb.appendLine("Calcula para los ${pairs.size} duelos la probabilidad comparativa (homeImpactProb + awayImpactProb = 100) de destacar / anotar / superar línea según la debilidad defensiva del rival y la racha reciente.")
+        return sb.toString()
+    }
+
+    private fun parseTop3ComparisonJson(
+        raw: String,
+        pairs: List<Top3PlayerPair>
+    ): Top3ComparisonAiResult {
+        val cleaned = if (raw.startsWith("{")) {
+            raw
+        } else {
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            if (start >= 0 && end > start) raw.substring(start, end + 1) else raw
+        }
+        val json = JSONObject(cleaned)
+        val headline = json.optString("summaryHeadline").trim()
+            .takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: "Ventajas clave detectadas por TactiQ AI"
+
+        val arr = json.optJSONArray("duels")
+        val parsedByIdx = mutableMapOf<Int, Top3DuelAiInsight>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val dIdx = obj.optInt("duelIndex", i)
+                val pair = pairs.getOrNull(dIdx) ?: continue
+                val rawH = obj.optInt("homeImpactProb", pair.baselineInsight.homeImpactProb).coerceIn(15, 85)
+                val rawA = obj.optInt("awayImpactProb", 100 - rawH).coerceIn(15, 85)
+                val sum = (rawH + rawA).coerceAtLeast(1)
+                val normH = ((rawH * 100.0) / sum).roundToInt().coerceIn(15, 85)
+                val normA = 100 - normH
+                val side = obj.optString("winningSide").trim().uppercase().let {
+                    if (it in setOf("HOME", "AWAY", "EVEN")) it
+                    else when {
+                        normH >= 53 -> "HOME"
+                        normA >= 53 -> "AWAY"
+                        else -> "EVEN"
+                    }
+                }
+                val badge = obj.optString("standoutBadge").trim()
+                    .takeIf { it.isNotBlank() && !it.equals("null", true) }
+                    ?: pair.baselineInsight.standoutBadge
+                val rationale = obj.optString("rationale").trim()
+                    .takeIf { it.isNotBlank() && !it.equals("null", true) }
+                    ?: pair.baselineInsight.rationale
+
+                parsedByIdx[dIdx] = Top3DuelAiInsight(
+                    duelIndex = dIdx,
+                    homePlayerId = pair.homePlayer.id,
+                    awayPlayerId = pair.awayPlayer.id,
+                    homeImpactProb = normH,
+                    awayImpactProb = normA,
+                    standoutBadge = badge,
+                    winningSide = side,
+                    rationale = rationale
+                )
+            }
+        }
+
+        val finalDuels = pairs.map { pair ->
+            parsedByIdx[pair.duelIndex] ?: pair.baselineInsight
+        }
+        return Top3ComparisonAiResult(
+            summaryHeadline = headline,
+            duels = finalDuels,
+            isAiGenerated = parsedByIdx.isNotEmpty()
+        )
+    }
+
     private fun buildPlayerProjectionPrompt(
         match: FootballMatch,
         player: FeaturedPlayerSummary
     ): String {
         val sb = StringBuilder()
+        val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL || player.sport == SportMode.AMERICAN_FOOTBALL
         val isGoalkeeper = player.position.uppercase() in setOf("POR", "GK", "G")
         val recent5 = player.recentMatches.take(5)
         val opponentName = if (player.isHome) match.awayTeam.name else match.homeTeam.name
@@ -609,8 +882,56 @@ class MatchAiRepository {
         sb.appendLine("Equipo: ${player.teamName} (${if (player.isHome) "Local" else "Visitante"}) vs Rival: $opponentName")
         sb.appendLine("Competición: ${match.leagueName} • Estado del partido: ${match.status.name} (${match.statusDetail})")
 
-        if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-            sb.appendLine("Estadísticas de temporada: ${player.seasonAppearances} PJ, ${player.seasonPassingYards} yds pase, ${player.seasonRushingYards} yds acarreo, ${player.seasonReceivingYards} yds recepción, ${player.seasonTouchdowns} TD, ${player.seasonTackles} tackles, ${player.seasonSacks} sacks.")
+        if (isAmerican) {
+            val posGroup = player.americanPosGroup()
+            val gCount = recent5.size.coerceAtLeast(1)
+            val denom = gCount.toDouble()
+            fun fmt1(v: Double) = String.format(Locale.US, "%.1f", v)
+
+            when (posGroup) {
+                AmericanFootballPosGroup.QB -> {
+                    val passYds = if (recent5.isNotEmpty()) recent5.sumOf { it.passingYards } else player.seasonPassingYards
+                    val passTd = if (recent5.isNotEmpty()) recent5.sumOf { it.passingTouchdowns } else player.seasonPassingTouchdowns
+                    val ints = if (recent5.isNotEmpty()) recent5.sumOf { it.interceptions } else player.seasonInterceptions
+                    val cmp = if (recent5.isNotEmpty()) recent5.sumOf { it.completions } else player.seasonCompletions
+                    val att = if (recent5.isNotEmpty()) recent5.sumOf { it.passAttempts } else player.seasonPassAttempts
+                    val compPct = if (att > 0) (cmp * 100.0 / att) else 0.0
+                    sb.appendLine("Rol: Quarterback (QB). Proyecta específicamente Yardas por pase, Pases de TD, Intercepciones (INT) y % de pases completos.")
+                    sb.appendLine(
+                        "Acumulado últimos ${recent5.size} juegos: $passYds yds pase (${fmt1(passYds / denom)} yds/juego), " +
+                            "$passTd TD (${fmt1(passTd / denom)}/juego), $ints INT (${fmt1(ints / denom)}/juego), " +
+                            "$cmp/$att completos (${fmt1(compPct)}%)."
+                    )
+                }
+
+                AmericanFootballPosGroup.SKILL_OFFENSE -> {
+                    val rushYds = if (recent5.isNotEmpty()) recent5.sumOf { it.rushingYards } else player.seasonRushingYards
+                    val recYds = if (recent5.isNotEmpty()) recent5.sumOf { it.receivingYards } else player.seasonReceivingYards
+                    val recs = if (recent5.isNotEmpty()) recent5.sumOf { it.receptions } else player.seasonReceptions
+                    val tds = if (recent5.isNotEmpty()) recent5.sumOf { it.touchdowns } else player.seasonTouchdowns
+                    sb.appendLine("Rol: Ataque (${player.position} - RB/WR/TE). Proyecta específicamente Yardas terrestres, Yardas por recepción, Recepciones totales y Touchdowns.")
+                    sb.appendLine(
+                        "Acumulado últimos ${recent5.size} juegos: $rushYds yds terrestres (${fmt1(rushYds / denom)}/juego), " +
+                            "$recYds yds por recepción (${fmt1(recYds / denom)}/juego), $recs recepciones (${fmt1(recs / denom)}/juego), " +
+                            "$tds TD (${fmt1(tds / denom)}/juego)."
+                    )
+                }
+
+                AmericanFootballPosGroup.DEFENSE -> {
+                    val sacks = if (recent5.isNotEmpty()) recent5.sumOf { it.sacks } else player.seasonSacks
+                    val tackles = if (recent5.isNotEmpty()) recent5.sumOf { it.tackles } else player.seasonTackles
+                    val ints = if (recent5.isNotEmpty()) recent5.sumOf { it.interceptions } else player.seasonInterceptions
+                    sb.appendLine("Rol: Defensiva (${player.position}). Proyecta específicamente Capturas al QB (Sacks), Tacleadas totales e Intercepciones (INT).")
+                    sb.appendLine(
+                        "Acumulado últimos ${recent5.size} juegos: ${fmt1(sacks)} sacks (${fmt1(sacks / denom)}/juego), " +
+                            "$tackles tacleadas totales (${fmt1(tackles / denom)}/juego), $ints intercepciones (${fmt1(ints / denom)}/juego)."
+                    )
+                }
+
+                AmericanFootballPosGroup.SPECIAL_OTHER -> {
+                    sb.appendLine("Estadísticas recientes (${recent5.size} juegos): ${player.seasonTackles} tacleadas, ${player.seasonTouchdowns} TD.")
+                }
+            }
         } else if (isGoalkeeper) {
             val savesTotal = recent5.sumOf { it.saves }
             val avgSaves = if (recent5.isNotEmpty()) savesTotal.toDouble() / recent5.size else 0.0
@@ -640,21 +961,38 @@ class MatchAiRepository {
         if (recent5.isNotEmpty()) {
             sb.appendLine("Detalle partido a partido reciente:")
             recent5.forEach { line ->
-                if (isGoalkeeper) {
-                    sb.appendLine("- ${if (line.isHomeMatch) "vs" else "@"} ${line.opponentName} (${line.matchScoreDisplay}): ${line.saves} atajadas, portería a cero=${line.isCleanSheet}, titular=${line.starter}")
+                val loc = if (line.isHomeMatch) "vs" else "@"
+                if (isAmerican) {
+                    val detail = when (resolveAmericanPosGroup(player.position, line)) {
+                        AmericanFootballPosGroup.QB ->
+                            "${line.passingYards} yds pase, ${line.passingTouchdowns} TD pase, ${line.interceptions} INT, ${line.completions}/${line.passAttempts} (${String.format(Locale.US, "%.1f", line.completionPct)}% comp.)"
+                        AmericanFootballPosGroup.SKILL_OFFENSE ->
+                            "${line.rushingYards} yds terr., ${line.receivingYards} yds rec., ${line.receptions} recep., ${line.touchdowns} TD"
+                        AmericanFootballPosGroup.DEFENSE ->
+                            "${line.sacks} sacks, ${line.tackles} tacleadas, ${line.interceptions} INT"
+                        AmericanFootballPosGroup.SPECIAL_OTHER ->
+                            "${line.tackles} tacleadas, ${line.touchdowns} TD"
+                    }
+                    sb.appendLine("- $loc ${line.opponentName} (${line.matchScoreDisplay.ifBlank { "-" }}): $detail")
+                } else if (isGoalkeeper) {
+                    sb.appendLine("- $loc ${line.opponentName} (${line.matchScoreDisplay}): ${line.saves} atajadas, portería a cero=${line.isCleanSheet}, titular=${line.starter}")
                 } else {
-                    sb.appendLine("- ${if (line.isHomeMatch) "vs" else "@"} ${line.opponentName} (${line.matchScoreDisplay}): ${line.goals} G, ${line.assists} A, ${line.shots} tiros (${line.shotsOnTarget} al arco), titular=${line.starter}")
+                    sb.appendLine("- $loc ${line.opponentName} (${line.matchScoreDisplay}): ${line.goals} G, ${line.assists} A, ${line.shots} tiros (${line.shotsOnTarget} al arco), titular=${line.starter}")
                 }
             }
         }
 
         val p = match.prediction
-        sb.appendLine("Contexto del encuentro: xG/Proyección ${match.homeTeam.shortName} ${p.expectedHomeGoals} vs ${p.expectedAwayGoals} ${match.awayTeam.shortName}. Probabilidades 1X2: ${p.homeWinProb}% / ${p.drawProb}% / ${p.awayWinProb}%.")
+        if (isAmerican) {
+            sb.appendLine("Contexto del encuentro: Proyección ${match.homeTeam.shortName} ${p.expectedHomeGoals} pts vs ${p.expectedAwayGoals} pts ${match.awayTeam.shortName}. Probabilidades: ${p.homeWinProb}% / ${p.awayWinProb}%.")
+        } else {
+            sb.appendLine("Contexto del encuentro: xG/Proyección ${match.homeTeam.shortName} ${p.expectedHomeGoals} vs ${p.expectedAwayGoals} ${match.awayTeam.shortName}. Probabilidades 1X2: ${p.homeWinProb}% / ${p.drawProb}% / ${p.awayWinProb}%.")
+        }
         teamStanding?.let { s ->
-            sb.appendLine("Tabla del equipo: Pos #${s.rank}, ${String.format(Locale.US, "%.2f", s.goalsForPerGame)} GF/p, ${String.format(Locale.US, "%.2f", s.goalsAgainstPerGame)} GC/p.")
+            sb.appendLine("Tabla del equipo: Pos #${s.rank}, ${String.format(Locale.US, "%.2f", s.goalsForPerGame)} a favor/p, ${String.format(Locale.US, "%.2f", s.goalsAgainstPerGame)} en contra/p.")
         }
         oppStanding?.let { s ->
-            sb.appendLine("Tabla del rival: Pos #${s.rank}, ${String.format(Locale.US, "%.2f", s.goalsForPerGame)} GF/p, ${String.format(Locale.US, "%.2f", s.goalsAgainstPerGame)} GC/p.")
+            sb.appendLine("Tabla del rival: Pos #${s.rank}, ${String.format(Locale.US, "%.2f", s.goalsForPerGame)} a favor/p, ${String.format(Locale.US, "%.2f", s.goalsAgainstPerGame)} en contra/p.")
         }
         return sb.toString()
     }
@@ -802,7 +1140,11 @@ class MatchAiRepository {
         )
     }
 
-    private fun parseAnalysisJson(raw: String, match: FootballMatch): AiMatchAnalysis {
+    private fun parseAnalysisJson(
+        raw: String,
+        match: FootballMatch,
+        recentNews: List<RssNewsHeadline> = emptyList()
+    ): AiMatchAnalysis {
         val cleaned = if (raw.startsWith("{")) {
             raw
         } else {
@@ -824,6 +1166,33 @@ class MatchAiRepository {
                     .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             }
         } else emptyList()
+
+        val detectedArr = json.optJSONArray("detectedNewsFactors")
+        val parsedDetected = if (detectedArr != null) {
+            (0 until detectedArr.length()).mapNotNull { idx ->
+                detectedArr.optString(idx).trim()
+                    .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            }.take(3)
+        } else emptyList()
+
+        val fallbackDetected = buildList {
+            if (parsedDetected.isEmpty()) {
+                recentNews.take(2).forEach { news ->
+                    add("${news.matchedTeam}: ${news.title} (${news.ageLabel})")
+                }
+                val injHighlights = (match.homeInjuries.take(2).map {
+                    "Baja ${match.homeTeam.shortName}: ${it.playerName} (${it.status.label})"
+                } + match.awayInjuries.take(2).map {
+                    "Baja ${match.awayTeam.shortName}: ${it.playerName} (${it.status.label})"
+                })
+                injHighlights.take(3 - size).forEach { add(it) }
+                if (isEmpty()) {
+                    val injNote = cleanStr("injuriesImpactNote")
+                    if (injNote.isNotBlank()) add(injNote)
+                }
+            }
+        }.take(3)
+        val detectedKeyNewsFactors = if (parsedDetected.isNotEmpty()) parsedDetected else fallbackDetected
 
         val marketsArr = json.optJSONArray("marketSuggestions")
         val markets = if (marketsArr != null) {
@@ -888,13 +1257,17 @@ class MatchAiRepository {
             expectedFouls = cleanStr("expectedFouls"),
             tacticalSummary = tacticalSummary.ifBlank { headline },
             keyFactors = keyFactors,
+            detectedKeyNewsFactors = detectedKeyNewsFactors,
             marketSuggestions = markets,
             riskWarning = cleanStr("riskWarning"),
             liveMomentumNote = cleanStr("liveMomentumNote")
         )
     }
 
-    private fun buildPromptForMatch(match: FootballMatch): String {
+    private fun buildPromptForMatch(
+        match: FootballMatch,
+        recentNews: List<RssNewsHeadline> = emptyList()
+    ): String {
         val sb = StringBuilder()
         sb.appendLine("Analiza y calibra un pronóstico táctico para este partido de fútbol siguiendo los 4 pasos metodológicos:")
         sb.appendLine("Liga: ${match.leagueName}")
@@ -985,6 +1358,16 @@ class MatchAiRepository {
         sb.appendLine("Bajas/Lesionados/Suspendidos ${match.homeTeam.shortName}: ${formatInjuries(match.homeInjuries, match.homePlayers)}")
         sb.appendLine("Bajas/Lesionados/Suspendidos ${match.awayTeam.shortName}: ${formatInjuries(match.awayInjuries, match.awayPlayers)}")
 
+        if (recentNews.isNotEmpty()) {
+            sb.appendLine("Noticias RSS recientes de ESPN (últimas 48 horas sobre los equipos):")
+            recentNews.forEach { news ->
+                val descSuffix = if (news.description.isNotBlank()) " — ${news.description}" else ""
+                sb.appendLine("- [${news.ageLabel} • ${news.sourceLabel} • ${news.matchedTeam}] ${news.title}$descSuffix")
+            }
+        } else {
+            sb.appendLine("Noticias RSS recientes ESPN (48h): Sin titulares específicos adicionales en el feed.")
+        }
+
         // 5. Línea matemática Poisson base y métricas en vivo
         val p = match.prediction
         val em = p.expandedMarkets
@@ -1006,25 +1389,33 @@ class MatchAiRepository {
             }
         }
 
-        sb.appendLine("Recuerda: entrega porcentajes calibrados coherentes (1X2 sumando 100%, +2.5 goles y Ambos Marcan), nivel de confianza (Alto, Medio o Bajo) y justificación usando estrictamente los datos anteriores.")
+        sb.appendLine("Recuerda: entrega porcentajes calibrados coherentes (1X2 sumando 100%, +2.5 goles y Ambos Marcan), nivel de confianza (Alto, Medio o Bajo), justificación y en 'detectedNewsFactors' enumera 2 a 3 noticias recientes o bajas reales que influyeron en los porcentajes.")
         return sb.toString()
     }
 
-    private fun buildAmericanFootballPrompt(match: FootballMatch): String {
+    private fun buildAmericanFootballPrompt(
+        match: FootballMatch,
+        recentNews: List<RssNewsHeadline> = emptyList()
+    ): String {
         val sb = StringBuilder()
         sb.appendLine("Analiza y calibra un pronóstico táctico para este partido de fútbol americano siguiendo los 4 pasos metodológicos:")
         sb.appendLine("Competición: ${match.leagueName}")
         if (match.stageLabel.isNotBlank()) {
             sb.appendLine("Fase / Ronda: ${match.stageLabel}")
         }
-        sb.appendLine("Local: ${match.homeTeam.name} (${match.homeTeam.recordSummary}) | Visitante: ${match.awayTeam.name} (${match.awayTeam.recordSummary})")
+        sb.appendLine("Local: ${match.homeTeam.name} (Récord ${match.homeTeam.recordSummary.ifBlank { "N/D" }}) | Visitante: ${match.awayTeam.name} (Récord ${match.awayTeam.recordSummary.ifBlank { "N/D" }})")
+        if (match.spreadLine.isNotBlank() || match.overUnderLine.isNotBlank()) {
+            sb.appendLine("Líneas de referencia del mercado: Spread ${match.spreadLine.ifBlank { "N/D" }} | Total ${match.overUnderLine.ifBlank { "N/D" }}")
+        }
         sb.appendLine("Estado: ${match.status.name} (${match.statusDetail})")
         if (match.status != MatchStatus.PRE) {
-            sb.appendLine("Marcador actual: ${match.homeTeam.shortName} ${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0} ${match.awayTeam.shortName}")
+            val qHome = if (match.homeTeam.quarterScores.isNotEmpty()) " [Q: ${match.homeTeam.quarterScores.joinToString("-")}]" else ""
+            val qAway = if (match.awayTeam.quarterScores.isNotEmpty()) " [Q: ${match.awayTeam.quarterScores.joinToString("-")}]" else ""
+            sb.appendLine("Marcador actual: ${match.homeTeam.shortName} ${match.homeTeam.score ?: 0}$qHome - ${match.awayTeam.score ?: 0}$qAway ${match.awayTeam.shortName}")
         }
         match.gridironSituation?.let { sit ->
             if (sit.downDistanceText.isNotBlank() || sit.lastPlayText.isNotBlank()) {
-                sb.appendLine("Situación en campo: ${sit.downDistanceText} • Red Zone: ${sit.isRedZone} • ${sit.lastPlayText}")
+                sb.appendLine("Situación en emparrillado: ${sit.downDistanceText} (${sit.yardLineDisplay}) • Zona Roja: ${sit.isRedZone} • ${sit.lastPlayText}")
             }
         }
         if (match.venue.isNotBlank()) sb.appendLine("Estadio: ${match.venue}")
@@ -1059,18 +1450,22 @@ class MatchAiRepository {
             sb.appendLine("Historial Cara a Cara (últimos ${last5.size}): ${match.homeTeam.shortName} ${h2h.homeWins}G - ${h2h.awayWins}G ${match.awayTeam.shortName}, Prom. puntos totales ${h2h.avgTotalGoals}. Duelos: $recentH2h")
         }
 
-        if (match.homeInjuries.isNotEmpty()) {
-            val injList = match.homeInjuries.take(8).joinToString("; ") { "${it.playerName} (${it.position} • ${it.status.label}: ${it.reason})" }
-            sb.appendLine("Lesionados/Reporte Médico ${match.homeTeam.shortName}: $injList")
-        } else {
-            sb.appendLine("Lesionados/Reporte Médico ${match.homeTeam.shortName}: Sin bajas reportadas en la API oficial")
+        fun formatNflInjuries(injuries: List<com.example.data.InjuredPlayerInfo>, roster: List<FeaturedPlayerSummary>): String {
+            if (injuries.isEmpty()) return "Sin bajas médicas reportadas en la API oficial"
+            return injuries.take(10).joinToString("; ") { inj ->
+                val stat = roster.firstOrNull { fp ->
+                    fp.id == inj.athleteId ||
+                        fp.name.equals(inj.playerName, ignoreCase = true) ||
+                        fp.shortName.equals(inj.playerName, ignoreCase = true)
+                }
+                val suffix = if (stat != null && (stat.seasonTouchdowns > 0 || stat.seasonPassingYards > 0 || stat.seasonRushingYards > 0 || stat.seasonReceivingYards > 0 || stat.seasonSacks > 0)) {
+                    " [Aporte temp.: ${stat.seasonPassingYards} yds pase, ${stat.seasonRushingYards} yds acarreo, ${stat.seasonReceivingYards} yds rec, ${stat.seasonTouchdowns} TD, ${stat.seasonSacks} sacks]"
+                } else ""
+                "${inj.playerName} (${inj.position.ifBlank { "JUG" }} • ${inj.status.label}: ${inj.reason})$suffix"
+            }
         }
-        if (match.awayInjuries.isNotEmpty()) {
-            val injList = match.awayInjuries.take(8).joinToString("; ") { "${it.playerName} (${it.position} • ${it.status.label}: ${it.reason})" }
-            sb.appendLine("Lesionados/Reporte Médico ${match.awayTeam.shortName}: $injList")
-        } else {
-            sb.appendLine("Lesionados/Reporte Médico ${match.awayTeam.shortName}: Sin bajas reportadas en la API oficial")
-        }
+        sb.appendLine("Reporte Médico / Lesionados ${match.homeTeam.shortName}: ${formatNflInjuries(match.homeInjuries, match.homePlayers)}")
+        sb.appendLine("Reporte Médico / Lesionados ${match.awayTeam.shortName}: ${formatNflInjuries(match.awayInjuries, match.awayPlayers)}")
 
         val p = match.prediction
         val em = p.expandedMarkets
@@ -1078,9 +1473,23 @@ class MatchAiRepository {
         sb.appendLine("Puntos Proyectados: ${p.expectedHomeGoals} vs ${p.expectedAwayGoals} | +44.5 Pts: ${em.nflTotalOver445Prob}% | Spread Local -3.5: ${em.nflSpreadHomeMinus35Prob}%")
 
         if (match.stats.isNotEmpty()) {
-            sb.appendLine("Estadísticas de equipo (Local vs Visitante):")
-            match.stats.forEach { st ->
-                sb.appendLine("- ${st.label}: ${st.homeDisplay} vs ${st.awayDisplay}")
+            val aerialKeys = setOf("netPassingYards", "yardsPerPass", "completionAttempts", "rushingYards", "yardsPerRushAttempt", "totalYards")
+            val situKeys = setOf("thirdDownEff", "fourthDownEff", "redZoneAttempts", "redZoneEfficiency", "turnovers", "turnOverDifferential", "interceptions", "fumblesLost")
+            val aerialStats = match.stats.filter { it.key in aerialKeys }
+            val situationalStats = match.stats.filter { it.key in situKeys }
+            val otherStats = match.stats.filter { it.key !in aerialKeys && it.key !in situKeys }
+
+            if (aerialStats.isNotEmpty()) {
+                sb.appendLine("Eficiencia Aérea vs. Terrestre (${match.homeTeam.shortName} vs ${match.awayTeam.shortName}):")
+                aerialStats.forEach { st -> sb.appendLine("- ${st.label}: ${st.homeDisplay} vs ${st.awayDisplay}") }
+            }
+            if (situationalStats.isNotEmpty()) {
+                sb.appendLine("Efectividad 3er Down, Zona Roja y Diferencial de Turnovers (${match.homeTeam.shortName} vs ${match.awayTeam.shortName}):")
+                situationalStats.forEach { st -> sb.appendLine("- ${st.label}: ${st.homeDisplay} vs ${st.awayDisplay}") }
+            }
+            if (otherStats.isNotEmpty()) {
+                sb.appendLine("Otras métricas del partido/equipo:")
+                otherStats.forEach { st -> sb.appendLine("- ${st.label}: ${st.homeDisplay} vs ${st.awayDisplay}") }
             }
         }
 
@@ -1092,7 +1501,17 @@ class MatchAiRepository {
             }
         }
 
-        sb.appendLine("Llena 'expectedCorners' con Castigos y Yardas totales proyectadas, 'expectedFouls' con Turnovers (entregas) estimados, 'projectedScore' con el marcador probable, calibratedDrawProb=0, calibratedOver25Prob para +44.5 Pts y calibratedBttsProb para Spread Local -3.5.")
+        if (recentNews.isNotEmpty()) {
+            sb.appendLine("Noticias RSS recientes de ESPN (últimas 48 horas sobre NFL / equipos):")
+            recentNews.forEach { news ->
+                val descSuffix = if (news.description.isNotBlank()) " — ${news.description}" else ""
+                sb.appendLine("- [${news.ageLabel} • ${news.sourceLabel} • ${news.matchedTeam}] ${news.title}$descSuffix")
+            }
+        } else {
+            sb.appendLine("Noticias RSS recientes ESPN (48h): Sin titulares adicionales en el feed.")
+        }
+
+        sb.appendLine("Evalúa obligatoriamente: (a) eficiencia aérea vs. terrestre en 'offensiveDefensiveDiff', (b) reporte de jugadores lesionados por posición en 'injuriesImpactNote', (c) efectividad en 3ra oportunidad, Zona Roja y diferencial de turnovers en 'goalsCornersTrendNote'. Llena 'expectedCorners' con Castigos y Yardas proyectadas, 'expectedFouls' con Turnovers estimados, 'projectedScore' con marcador probable, calibratedDrawProb=0, calibratedOver25Prob para +44.5 Pts, calibratedBttsProb para Spread Local -3.5 y 'detectedNewsFactors' con 2 a 3 bajas o noticias reales influyentes.")
         return sb.toString()
     }
 

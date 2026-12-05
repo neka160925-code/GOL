@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sports
+import androidx.compose.material.icons.filled.SportsFootball
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -69,6 +70,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -104,6 +106,8 @@ import com.example.data.TeamLineup
 import com.example.data.TeamSummary
 import com.example.notifications.ReminderActionResult
 import com.example.ui.components.AiPredictionSection
+import com.example.ui.components.AmericanFootballLinesRow
+import com.example.ui.components.AmericanFootballQuarterTable
 import com.example.ui.components.ExpandedMarketsCard
 import com.example.ui.components.FeaturedPlayersCarousel
 import com.example.ui.components.FormBadgesRow
@@ -112,6 +116,7 @@ import com.example.ui.components.HomeAwayMarketTrendsSection
 import com.example.ui.components.InjuriesAndSuspensionsSection
 import com.example.ui.components.ValueBetCalculatorCard
 import com.example.ui.components.KnockoutStageBadge
+import com.example.ui.components.LiveGraphicalGridironScreen
 import com.example.ui.components.LiveGraphicalPitchScreen
 import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.MatchAiQuickAssistantCard
@@ -124,7 +129,9 @@ import com.example.ui.components.ShimmerBlock
 import com.example.ui.components.StatComparisonRow
 import com.example.ui.components.TacticalLineupPitchSection
 import com.example.ui.components.TeamCrest
+import com.example.ui.components.Top3KeyPlayersComparisonSection
 import com.example.ui.components.WhatIfSimulatorModalSheet
+import com.example.ui.components.resolveAmericanRecordText
 import com.example.ui.share.ForecastShareCardRenderer
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
@@ -140,6 +147,7 @@ import com.example.ui.theme.cyberPitchBorderBrush
 import com.example.viewmodel.AiAnalysisUiState
 import com.example.viewmodel.MatchDetailUiState
 import com.example.viewmodel.PlayerAiUiState
+import com.example.viewmodel.Top3AiUiState
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -149,7 +157,9 @@ fun MatchDetailScreen(
     onBack: () -> Unit,
     onRefreshNow: () -> Unit,
     onAnalyzeWithAi: () -> Unit,
+    onForceReanalyzeWithAi: () -> Unit = onAnalyzeWithAi,
     onAnalyzePlayerWithAi: (FeaturedPlayerSummary) -> Unit = {},
+    onAnalyzeTop3WithAi: () -> Unit = {},
     onSendChatQuestion: (String) -> Unit = {},
     onClearChat: () -> Unit = {},
     onRunWhatIfSimulation: (String) -> Unit = {},
@@ -177,6 +187,25 @@ fun MatchDetailScreen(
     var showComparePlayersSheet by remember(match?.id) { mutableStateOf(false) }
     var isSharingCard by remember { mutableStateOf(false) }
     var pendingBellMatch by remember { mutableStateOf<FootballMatch?>(null) }
+
+    LaunchedEffect(
+        selectedTab,
+        match?.id,
+        match?.homePlayers?.size,
+        match?.awayPlayers?.size,
+        uiState.isLoading
+    ) {
+        if (
+            selectedTab == 2 &&
+            match != null &&
+            !uiState.isLoading &&
+            uiState.top3AiState is Top3AiUiState.Idle &&
+            (match.homePlayers.isNotEmpty() || match.featuredPlayers.any { it.isHome }) &&
+            (match.awayPlayers.isNotEmpty() || match.featuredPlayers.any { !it.isHome })
+        ) {
+            onAnalyzeTop3WithAi()
+        }
+    }
 
     fun executeBellToggle(target: FootballMatch) {
         val result = onToggleMatchPreAlert(target)
@@ -262,7 +291,7 @@ fun MatchDetailScreen(
                     )
                     if (match?.status == MatchStatus.LIVE) {
                         Text(
-                            text = "Actualización en vivo cada 15s • ${uiState.lastUpdatedText}",
+                            text = "Actualización en vivo cada 35s • ${uiState.lastUpdatedText}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurfEmerald
                         )
@@ -360,16 +389,27 @@ fun MatchDetailScreen(
                 )
             }
 
-            // 2. Always accessible Small Live Graphical Pitch Screen at top of En Vivo tab (or toggleable)
+            // 2. Always accessible Live Graphical Screen at top of En Vivo tab (Pitch for Soccer, 100-Yd Gridiron for NFL/NCAAF)
             if (selectedTab == 0) {
                 item {
-                    LiveGraphicalPitchScreen(
-                        match = match,
-                        selectedEventIndex = selectedPitchEventIdx.coerceIn(0, (match.events.size - 1).coerceAtLeast(0)),
-                        onSelectEventIndex = { selectedPitchEventIdx = it },
-                        isLiveRefreshing = uiState.isLiveRefreshing,
-                        lastUpdatedText = uiState.lastUpdatedText
-                    )
+                    val safeIdx = selectedPitchEventIdx.coerceIn(0, (match.events.size - 1).coerceAtLeast(0))
+                    if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                        LiveGraphicalGridironScreen(
+                            match = match,
+                            selectedEventIndex = safeIdx,
+                            onSelectEventIndex = { selectedPitchEventIdx = it },
+                            isLiveRefreshing = uiState.isLiveRefreshing,
+                            lastUpdatedText = uiState.lastUpdatedText
+                        )
+                    } else {
+                        LiveGraphicalPitchScreen(
+                            match = match,
+                            selectedEventIndex = safeIdx,
+                            onSelectEventIndex = { selectedPitchEventIdx = it },
+                            isLiveRefreshing = uiState.isLiveRefreshing,
+                            lastUpdatedText = uiState.lastUpdatedText
+                        )
+                    }
                 }
             }
 
@@ -421,10 +461,14 @@ fun MatchDetailScreen(
             // 4. Tab Content
             when (selectedTab) {
                 0 -> {
-                    // En Vivo: Event timeline (tapping an event shows it on the graphical pitch!)
+                    // En Vivo: Event timeline (tapping an event shows it on the graphical pitch/gridiron!)
                     item {
                         Text(
-                            text = "Cronología de Acciones (toca un evento para verlo en cancha)",
+                            text = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                                "Cronología de Anotaciones y Drives (toca una jugada para verla en el emparrillado)"
+                            } else {
+                                "Cronología de Acciones (toca un evento para verlo en cancha)"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -438,10 +482,15 @@ fun MatchDetailScreen(
                                     "Sin eventos registrados todavía"
                                 },
                                 subtitle = if (match.status == MatchStatus.PRE) {
-                                    "Cuando inicie a las ${match.localTimeDisplay}, verás los goles, remates, córners y tarjetas en vivo sobre la pantalla gráfica."
+                                    if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                                        "Cuando inicie a las ${match.localTimeDisplay}, verás los touchdowns, goles de campo, castigos y yardas en vivo sobre el emparrillado."
+                                    } else {
+                                        "Cuando inicie a las ${match.localTimeDisplay}, verás los goles, remates, córners y tarjetas en vivo sobre la pantalla gráfica."
+                                    }
                                 } else {
-                                    "El visor en vivo se actualiza automáticamente cada 10 segundos."
-                                }
+                                    "El visor en vivo se actualiza automáticamente cada 15 segundos."
+                                },
+                                isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL
                             )
                         }
                     } else {
@@ -457,6 +506,7 @@ fun MatchDetailScreen(
                                 event = ev,
                                 isSelected = idx == selectedPitchEventIdx,
                                 teamName = evTeamLabel,
+                                sport = match.sport,
                                 onClick = { selectedPitchEventIdx = idx }
                             )
                         }
@@ -487,6 +537,18 @@ fun MatchDetailScreen(
                     val showCurrentMatch = match.status != MatchStatus.PRE
                     item {
                         InjuriesAndSuspensionsSection(match = match)
+                    }
+                    item {
+                        Top3KeyPlayersComparisonSection(
+                            match = match,
+                            top3AiState = uiState.top3AiState,
+                            isMatchLoading = uiState.isLoading,
+                            onAnalyzeWithAi = onAnalyzeTop3WithAi,
+                            onSelectPlayer = { p ->
+                                playerTeamFilter = 0
+                                expandedPlayerId = if (expandedPlayerId == p.id) null else p.id
+                            }
+                        )
                     }
                     if (match.featuredPlayers.isNotEmpty()) {
                         item {
@@ -684,7 +746,11 @@ fun MatchDetailScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = if (savedPoisson) "Guardado" else "Guardar Poisson",
+                                        text = when {
+                                            savedPoisson -> "Guardado"
+                                            match.sport == SportMode.AMERICAN_FOOTBALL -> "Guardar Modelo"
+                                            else -> "Guardar Poisson"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -721,6 +787,7 @@ fun MatchDetailScreen(
                         AiPredictionSection(
                             aiState = uiState.aiState,
                             onAnalyzeClick = onAnalyzeWithAi,
+                            onForceReanalyzeClick = onForceReanalyzeWithAi,
                             isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL,
                             homeTeamShortName = match.homeTeam.shortName,
                             awayTeamShortName = match.awayTeam.shortName,
@@ -748,8 +815,17 @@ fun MatchDetailScreen(
                     } else {
                         item {
                             EmptySectionCard(
-                                title = "Alineaciones aún no publicadas",
-                                subtitle = "Las formaciones oficiales suelen confirmarse ~60 minutos antes del pitazo inicial."
+                                title = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                                    "Roster y titulares aún no publicados"
+                                } else {
+                                    "Alineaciones aún no publicadas"
+                                },
+                                subtitle = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                                    "Los jugadores activos y estatus de lesión suelen confirmarse ~90 minutos antes del kickoff."
+                                } else {
+                                    "Las formaciones oficiales suelen confirmarse ~60 minutos antes del pitazo inicial."
+                                },
+                                isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL
                             )
                         }
                     }
@@ -874,12 +950,23 @@ private fun MatchScoreboardHeader(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    match.homeStanding?.let {
-                        Text(
-                            text = "Pos #${it.rank} (${it.points} pts)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                        val rec = resolveAmericanRecordText(match.homeTeam, match.homeStanding)
+                        if (rec.isNotBlank()) {
+                            Text(
+                                text = "Récord $rec",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TurfEmerald
+                            )
+                        }
+                    } else {
+                        match.homeStanding?.let {
+                            Text(
+                                text = "Pos #${it.rank} (${it.points} pts)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
                     FavoriteTeamPill(
@@ -942,12 +1029,23 @@ private fun MatchScoreboardHeader(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    match.awayStanding?.let {
-                        Text(
-                            text = "Pos #${it.rank} (${it.points} pts)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                        val rec = resolveAmericanRecordText(match.awayTeam, match.awayStanding)
+                        if (rec.isNotBlank()) {
+                            Text(
+                                text = "Récord $rec",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = TacticalCyan
+                            )
+                        }
+                    } else {
+                        match.awayStanding?.let {
+                            Text(
+                                text = "Pos #${it.rank} (${it.points} pts)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     Spacer(Modifier.height(6.dp))
                     FavoriteTeamPill(
@@ -965,6 +1063,18 @@ private fun MatchScoreboardHeader(
                         testTag = "fav_toggle_away"
                     )
                 }
+            }
+
+            if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                if (match.status != MatchStatus.PRE ||
+                    match.homeTeam.quarterScores.isNotEmpty() ||
+                    match.awayTeam.quarterScores.isNotEmpty()
+                ) {
+                    Spacer(Modifier.height(12.dp))
+                    AmericanFootballQuarterTable(match = match, compact = false)
+                }
+                Spacer(Modifier.height(10.dp))
+                AmericanFootballLinesRow(match = match)
             }
 
             Spacer(Modifier.height(14.dp))
@@ -1088,6 +1198,7 @@ private fun EventTimelineRow(
     event: MatchEvent,
     isSelected: Boolean,
     teamName: String,
+    sport: SportMode = SportMode.SOCCER,
     onClick: () -> Unit
 ) {
     val accent = when (event.kind) {
@@ -1099,7 +1210,8 @@ private fun EventTimelineRow(
     }
 
     val icon = when (event.kind) {
-        EventKind.GOAL, EventKind.PENALTY_GOAL, EventKind.OWN_GOAL -> Icons.Default.SportsSoccer
+        EventKind.GOAL, EventKind.PENALTY_GOAL, EventKind.OWN_GOAL ->
+            if (sport == SportMode.AMERICAN_FOOTBALL) Icons.Default.SportsFootball else Icons.Default.SportsSoccer
         EventKind.CORNER, EventKind.OFFSIDE -> Icons.Default.Flag
         EventKind.SUBSTITUTION -> Icons.Default.SwapHoriz
         else -> Icons.Default.Sports
@@ -1206,13 +1318,56 @@ private fun MatchStatsSection(match: FootballMatch) {
             if (match.stats.isEmpty()) {
                 Text(
                     text = if (match.status == MatchStatus.PRE) {
-                        "Las métricas en vivo (disparos al arco, tiros de esquina, faltas, posesión y pases) aparecerán aquí automáticamente al comenzar el partido."
+                        if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                            "Las métricas ofensivas y defensivas (eficiencia aérea/terrestre, 3ra oportunidad, Zona Roja y turnovers) aparecerán aquí al sincronizar los datos del equipo."
+                        } else {
+                            "Las métricas en vivo (disparos al arco, tiros de esquina, faltas, posesión y pases) aparecerán aquí automáticamente al comenzar el partido."
+                        }
                     } else {
                         "No hay estadísticas detalladas disponibles para este torneo."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            } else if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                val totYds = match.stats.firstOrNull { it.key == "totalYards" || it.key == "netPassingYards" }
+                val thirdDn = match.stats.firstOrNull { it.key == "thirdDownEff" }
+                val turnovers = match.stats.firstOrNull { it.key == "turnovers" || it.key == "turnOverDifferential" }
+                if (totYds != null || thirdDn != null || turnovers != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        totYds?.let {
+                            MetricPill(
+                                label = if (it.key == "totalYards") "Yardas Tot." else "Pase / Jug.",
+                                value = "${it.homeDisplay} - ${it.awayDisplay}",
+                                accent = TurfEmerald,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        thirdDn?.let {
+                            MetricPill(
+                                label = "3er Down",
+                                value = "${it.homeDisplay} - ${it.awayDisplay}",
+                                accent = AmberGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        turnovers?.let {
+                            MetricPill(
+                                label = if (it.key == "turnOverDifferential") "Dif. TO" else "Turnovers",
+                                value = "${it.homeDisplay} - ${it.awayDisplay}",
+                                accent = TacticalCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                match.stats.forEach { stat ->
+                    StatComparisonRow(stat = stat)
+                }
             } else {
                 // Highlight key match metrics requested: shots on target, corners, fouls, possession
                 val poss = match.stats.firstOrNull { it.key == "possessionPct" }
@@ -1273,6 +1428,7 @@ fun RecentGoalsHistorySection(match: FootballMatch) {
     val homeForm = match.homeRecentForm
     val awayForm = match.awayRecentForm
     if (homeForm == null && awayForm == null) return
+    val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -1282,13 +1438,17 @@ fun RecentGoalsHistorySection(match: FootballMatch) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                text = "Goles en Partidos Anteriores (Últimos 5)",
+                text = if (isAmerican) "Puntos en Partidos Anteriores (Últimos 5)" else "Goles en Partidos Anteriores (Últimos 5)",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Rendimiento goleador y defensivo reciente de cada equipo",
+                text = if (isAmerican) {
+                    "Producción ofensiva y puntos permitidos recientes"
+                } else {
+                    "Rendimiento goleador y defensivo reciente de cada equipo"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1298,7 +1458,8 @@ fun RecentGoalsHistorySection(match: FootballMatch) {
                 TeamRecentGoalsCard(
                     teamTitle = match.homeTeam.shortName,
                     summary = form,
-                    accent = TurfEmerald
+                    accent = TurfEmerald,
+                    isAmericanFootball = isAmerican
                 )
             }
 
@@ -1310,7 +1471,8 @@ fun RecentGoalsHistorySection(match: FootballMatch) {
                 TeamRecentGoalsCard(
                     teamTitle = match.awayTeam.shortName,
                     summary = form,
-                    accent = TacticalCyan
+                    accent = TacticalCyan,
+                    isAmericanFootball = isAmerican
                 )
             }
         }
@@ -1321,7 +1483,8 @@ fun RecentGoalsHistorySection(match: FootballMatch) {
 private fun TeamRecentGoalsCard(
     teamTitle: String,
     summary: com.example.data.TeamRecentFormSummary,
-    accent: androidx.compose.ui.graphics.Color
+    accent: androidx.compose.ui.graphics.Color,
+    isAmericanFootball: Boolean = false
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -1349,19 +1512,19 @@ private fun TeamRecentGoalsCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 MetricPill(
-                    label = "Goles F / C",
+                    label = if (isAmericanFootball) "Pts F / C" else "Goles F / C",
                     value = "${summary.totalGoalsScored} / ${summary.totalGoalsConceded}",
                     accent = accent,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Prom. Gol",
+                    label = if (isAmericanFootball) "Prom. Pts" else "Prom. Gol",
                     value = "${summary.avgGoalsScored}/p",
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "+2.5 / BTTS",
+                    label = if (isAmericanFootball) "+44.5 / ≥14" else "+2.5 / BTTS",
                     value = "${summary.over25RatePct}% / ${summary.bttsRatePct}%",
                     accent = AmberGold,
                     modifier = Modifier.weight(1f)
@@ -1439,6 +1602,7 @@ fun SeasonComparisonSection(match: FootballMatch) {
     val h = match.homeStanding
     val a = match.awayStanding
     if (h == null && a == null) return
+    val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -1462,6 +1626,7 @@ fun SeasonComparisonSection(match: FootballMatch) {
                     standing = h,
                     accent = TurfEmerald,
                     form = match.homeTeam.form,
+                    isAmericanFootball = isAmerican,
                     modifier = Modifier.weight(1f)
                 )
                 SeasonTeamColumn(
@@ -1469,6 +1634,7 @@ fun SeasonComparisonSection(match: FootballMatch) {
                     standing = a,
                     accent = TacticalCyan,
                     form = match.awayTeam.form,
+                    isAmericanFootball = isAmerican,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -1482,6 +1648,7 @@ private fun SeasonTeamColumn(
     standing: com.example.data.StandingRow?,
     accent: androidx.compose.ui.graphics.Color,
     form: String,
+    isAmericanFootball: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1501,22 +1668,43 @@ private fun SeasonTeamColumn(
             Spacer(Modifier.height(6.dp))
             if (standing != null) {
                 Text("Posición: #${standing.rank}", style = MaterialTheme.typography.bodySmall)
-                Text("Puntos: ${standing.points} (${standing.played} PJ)", style = MaterialTheme.typography.bodySmall)
-                Text("Récord: ${standing.wins}G - ${standing.draws}E - ${standing.losses}P", style = MaterialTheme.typography.bodySmall)
-                Text(
-                    text = "Goles F/C: ${standing.goalsFor} / ${standing.goalsAgainst}",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    text = "Prom. GF: ${String.format("%.2f", standing.goalsForPerGame)}/p",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = accent
-                )
-                Text(
-                    text = "Prom. GC: ${String.format("%.2f", standing.goalsAgainstPerGame)}/p",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (isAmericanFootball) {
+                    Text(
+                        text = "Récord: ${standing.wins}G - ${standing.losses}P" + if (standing.draws > 0) " - ${standing.draws}E" else "",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "Puntos F/C: ${standing.goalsFor} / ${standing.goalsAgainst}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "Prom. PF: ${String.format("%.1f", standing.goalsForPerGame)}/p",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = accent
+                    )
+                    Text(
+                        text = "Prom. PC: ${String.format("%.1f", standing.goalsAgainstPerGame)}/p",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text("Puntos: ${standing.points} (${standing.played} PJ)", style = MaterialTheme.typography.bodySmall)
+                    Text("Récord: ${standing.wins}G - ${standing.draws}E - ${standing.losses}P", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "Goles F/C: ${standing.goalsFor} / ${standing.goalsAgainst}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "Prom. GF: ${String.format("%.2f", standing.goalsForPerGame)}/p",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = accent
+                    )
+                    Text(
+                        text = "Prom. GC: ${String.format("%.2f", standing.goalsAgainstPerGame)}/p",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             } else {
                 Text(
                     text = "Sin datos de tabla",
@@ -1535,6 +1723,7 @@ private fun SeasonTeamColumn(
 @Composable
 fun PoissonPredictionCard(match: FootballMatch) {
     val p = match.prediction
+    val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
@@ -1547,7 +1736,12 @@ fun PoissonPredictionCard(match: FootballMatch) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (p.isLiveAdjusted) "Modelo Poisson (En Vivo)" else "Modelo Matemático Poisson",
+                    text = when {
+                        isAmerican && p.isLiveAdjusted -> "Modelo Gaussiano NFL/NCAA (En Vivo)"
+                        isAmerican -> "Modelo Matemático NFL / NCAA"
+                        p.isLiveAdjusted -> "Modelo Poisson (En Vivo)"
+                        else -> "Modelo Matemático Poisson"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1570,7 +1764,8 @@ fun PoissonPredictionCard(match: FootballMatch) {
                 prediction = p,
                 homeShortName = match.homeTeam.shortName,
                 awayShortName = match.awayTeam.shortName,
-                compact = false
+                compact = false,
+                isAmericanFootball = isAmerican
             )
 
             Spacer(Modifier.height(14.dp))
@@ -1580,8 +1775,8 @@ fun PoissonPredictionCard(match: FootballMatch) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = "xG ${match.homeTeam.abbreviation}",
-                    value = String.format("%.2f", p.expectedHomeGoals),
+                    label = if (isAmerican) "Proy. ${match.homeTeam.abbreviation}" else "xG ${match.homeTeam.abbreviation}",
+                    value = if (isAmerican) String.format("%.1f", p.expectedHomeGoals) else String.format("%.2f", p.expectedHomeGoals),
                     accent = TurfEmerald,
                     modifier = Modifier.weight(1f)
                 )
@@ -1592,8 +1787,8 @@ fun PoissonPredictionCard(match: FootballMatch) {
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "xG ${match.awayTeam.abbreviation}",
-                    value = String.format("%.2f", p.expectedAwayGoals),
+                    label = if (isAmerican) "Proy. ${match.awayTeam.abbreviation}" else "xG ${match.awayTeam.abbreviation}",
+                    value = if (isAmerican) String.format("%.1f", p.expectedAwayGoals) else String.format("%.2f", p.expectedAwayGoals),
                     accent = TacticalCyan,
                     modifier = Modifier.weight(1f)
                 )
@@ -1606,20 +1801,20 @@ fun PoissonPredictionCard(match: FootballMatch) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = "Más 2.5 Goles",
-                    value = "${p.over25Prob}%",
+                    label = if (isAmerican) "Más 44.5 Pts" else "Más 2.5 Goles",
+                    value = if (isAmerican) "${p.expandedMarkets.nflTotalOver445Prob}%" else "${p.over25Prob}%",
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Ambos Marcan",
-                    value = "${p.bttsProb}%",
+                    label = if (isAmerican) "Spread -3.5" else "Ambos Marcan",
+                    value = if (isAmerican) "${p.expandedMarkets.nflSpreadHomeMinus35Prob}%" else "${p.bttsProb}%",
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = "Doble 1X / X2",
-                    value = "${p.doubleChance1X}%/${p.doubleChanceX2}%",
+                    label = if (isAmerican) "Ambos ≥14" else "Doble 1X / X2",
+                    value = if (isAmerican) "${p.bttsProb}%" else "${p.doubleChance1X}%/${p.doubleChanceX2}%",
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
@@ -2251,7 +2446,8 @@ private fun PlayerEventMiniBadges(
 @Composable
 private fun EmptySectionCard(
     title: String,
-    subtitle: String
+    subtitle: String,
+    isAmericanFootball: Boolean = false
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -2264,7 +2460,7 @@ private fun EmptySectionCard(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(
-                imageVector = Icons.Default.SportsSoccer,
+                imageVector = if (isAmericanFootball) Icons.Default.SportsFootball else Icons.Default.SportsSoccer,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(32.dp)

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsFootball
@@ -78,11 +79,13 @@ import com.example.data.FootballMatch
 import com.example.data.GridironSituation
 import com.example.data.MatchEvent
 import com.example.data.MatchStatus
+import com.example.data.PlayByPlayTranslator
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.LiveCrimsonContainer
 import com.example.ui.theme.PitchLineWhite
 import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.PitchTurfDark
@@ -98,6 +101,8 @@ fun LiveGraphicalGridironScreen(
     match: FootballMatch,
     selectedEventIndex: Int,
     onSelectEventIndex: (Int) -> Unit,
+    isLiveRefreshing: Boolean = false,
+    lastUpdatedText: String = "",
     modifier: Modifier = Modifier
 ) {
     val events = match.events
@@ -235,10 +240,11 @@ fun LiveGraphicalGridironScreen(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = when (match.status) {
-                            MatchStatus.LIVE -> "EMPARRILLADO EN VIVO • ${match.clockDisplay}"
-                            MatchStatus.POST -> "RESUMEN DE DRIVES Y JUGADAS"
-                            MatchStatus.PRE -> "CAMPO TÁCTICO • PREVIA 100 YD"
+                        text = when {
+                            match.status == MatchStatus.LIVE && isLiveRefreshing -> "EMPARRILLADO EN VIVO • Actualizando..."
+                            match.status == MatchStatus.LIVE -> "EMPARRILLADO EN VIVO • ${match.clockDisplay}"
+                            match.status == MatchStatus.POST -> "RESUMEN DE DRIVES Y JUGADAS"
+                            else -> "CAMPO TÁCTICO • PREVIA 100 YD"
                         },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
@@ -281,9 +287,48 @@ fun LiveGraphicalGridironScreen(
                 }
             }
 
+            // Red Zone pulsing visual alert when active
+            AnimatedVisibility(visible = situation?.isRedZone == true) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .testTag("gridiron_redzone_alert"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = LiveCrimsonContainer,
+                    border = BorderStroke(1.2.dp, LiveCrimson.copy(alpha = 0.55f + 0.45f * (1f - pulseProgress)))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocalFireDepartment,
+                            contentDescription = "Alerta de Zona Roja",
+                            tint = LiveCrimson,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        val attTeam = if (situation?.possessionIsHome == true) match.homeTeam.shortName else match.awayTeam.shortName
+                        Text(
+                            text = "ALERTA ZONA ROJA • $attTeam a ≤20 yardas del Touchdown",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = LiveCrimson,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             Spacer(Modifier.height(8.dp))
 
-            // Side Yardage & Possession Strip
+            // Side Yardage & Active Possession Strip
+            val homeHasBall = situation?.possessionIsHome == true && match.status == MatchStatus.LIVE
+            val awayHasBall = situation?.possessionIsHome == false && match.status == MatchStatus.LIVE
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -298,20 +343,34 @@ fun LiveGraphicalGridironScreen(
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "${match.homeTeam.abbreviation} ($homeTotalYards Yd)",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        text = buildString {
+                            if (homeHasBall) append("🏈 ")
+                            append("${match.homeTeam.abbreviation} ($homeTotalYards Yd)")
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (homeHasBall) FontWeight.ExtraBold else FontWeight.Bold
+                        ),
                         color = TurfEmerald
                     )
                 }
                 Text(
-                    text = if (situation?.isRedZone == true) "🔥 ZONA ROJA" else "100 YARDAS",
+                    text = when {
+                        situation?.isRedZone == true -> "ZONA ROJA"
+                        lastUpdatedText.isNotBlank() && match.status == MatchStatus.LIVE -> lastUpdatedText
+                        else -> "100 YARDAS"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = if (situation?.isRedZone == true) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "($awayTotalYards Yd) ${match.awayTeam.abbreviation}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        text = buildString {
+                            append("($awayTotalYards Yd) ${match.awayTeam.abbreviation}")
+                            if (awayHasBall) append(" 🏈")
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (awayHasBall) FontWeight.ExtraBold else FontWeight.Bold
+                        ),
                         color = TacticalCyan
                     )
                     Spacer(Modifier.width(5.dp))
@@ -373,14 +432,28 @@ fun LiveGraphicalGridironScreen(
                         )
                     }
 
-                    // 4. Red Zone Highlight (yards <= 20 or >= 80 when live or active)
+                    // 4. Red Zone Highlight (target 20 yards before the defended goal line)
                     if (situation?.isRedZone == true) {
-                        val rzLeft = situation.yardLineFromHomeGoal <= 25
+                        val rzLeft = !situation.possessionIsHome
                         val rzStart = if (rzLeft) playX else playX + playW * 0.80f
                         drawRect(
-                            color = LiveCrimson.copy(alpha = 0.16f),
+                            color = LiveCrimson.copy(alpha = 0.22f),
                             topLeft = Offset(rzStart, padY),
                             size = Size(playW * 0.20f, fieldH)
+                        )
+                        drawRect(
+                            color = LiveCrimson.copy(alpha = 0.75f),
+                            topLeft = Offset(rzStart, padY),
+                            size = Size(playW * 0.20f, fieldH),
+                            style = Stroke(width = 2.4f)
+                        )
+                        val rzTag = textMeasurer.measure(
+                            "ZONA ROJA",
+                            yardTextStyle.copy(color = LiveCrimson, fontWeight = FontWeight.ExtraBold, fontSize = 8.sp)
+                        )
+                        drawText(
+                            textLayoutResult = rzTag,
+                            topLeft = Offset(rzStart + (playW * 0.20f - rzTag.size.width) / 2f, padY + 4f)
                         )
                     }
 
@@ -400,7 +473,7 @@ fun LiveGraphicalGridironScreen(
                         endZoneStyle = endZoneStyle
                     )
 
-                    // 6. Line of Scrimmage (Blue) & First Down Line (Gold)
+                    // 6. Line of Scrimmage (Blue) & First Down Line (Gold) + Drive Direction Arrow
                     val ballX = playX + playW * (animatedYard / 100f).coerceIn(0f, 1f)
                     val ballY = padY + fieldH * animatedBallY
 
@@ -420,6 +493,17 @@ fun LiveGraphicalGridironScreen(
                             end = Offset(fdX, padY + fieldH),
                             strokeWidth = 3.2f
                         )
+                        // Subtle directional chevron showing attack direction
+                        val dirSign = if (situation.possessionIsHome) 1f else -1f
+                        val arrowCenterX = ballX + dirSign * 22f
+                        val arrowPath = Path().apply {
+                            moveTo(arrowCenterX + dirSign * 7f, ballY)
+                            lineTo(arrowCenterX - dirSign * 4f, ballY - 6f)
+                            lineTo(arrowCenterX - dirSign * 4f, ballY + 6f)
+                            close()
+                        }
+                        val possColor = if (situation.possessionIsHome) TurfEmerald else TacticalCyan
+                        drawPath(path = arrowPath, color = possColor.copy(alpha = 0.85f))
                     }
 
                     // 7. Drive / Scoring Pass-Run Trajectory Arc
@@ -516,6 +600,62 @@ fun LiveGraphicalGridironScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 7.dp)
+                )
+            }
+
+            // 3-Pill Tactical Gridiron HUD: Posesión, Down & Distancia, Yarda Actual
+            Spacer(Modifier.height(8.dp))
+            val possLabel = when {
+                situation != null -> {
+                    val pAbbr = if (situation.possessionIsHome) match.homeTeam.abbreviation else match.awayTeam.abbreviation
+                    val dirArrow = if (situation.possessionIsHome) "→" else "←"
+                    "$pAbbr $dirArrow"
+                }
+                match.status == MatchStatus.PRE -> "Por iniciar"
+                else -> "Final"
+            }
+            val possColor = when {
+                situation == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                situation.possessionIsHome -> TurfEmerald
+                else -> TacticalCyan
+            }
+            val downDistLabel = situation?.downDistanceText?.ifBlank { null }
+                ?.let { PlayByPlayTranslator.translateDownAndDistance(it) }
+                ?: if (match.status == MatchStatus.PRE) "Inicio ${match.localTimeDisplay}" else "—"
+            val yardDisplayLabel = situation?.yardLineDisplay?.ifBlank { null }
+                ?: situation?.let { sit ->
+                    val y = sit.yardLineFromHomeGoal
+                    when {
+                        y == 50 -> "50"
+                        y < 50 -> "${match.homeTeam.abbreviation} $y"
+                        else -> "${match.awayTeam.abbreviation} ${100 - y}"
+                    }
+                }
+                ?: "50"
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gridiron_tactical_hud"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MetricPill(
+                    label = "POSESIÓN",
+                    value = possLabel,
+                    accent = possColor,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricPill(
+                    label = "DOWN & DIST.",
+                    value = downDistLabel,
+                    accent = if (situation?.isRedZone == true) LiveCrimson else AmberGold,
+                    modifier = Modifier.weight(1.1f)
+                )
+                MetricPill(
+                    label = "YARDA ACTUAL",
+                    value = yardDisplayLabel,
+                    accent = TacticalCyan,
+                    modifier = Modifier.weight(1f)
                 )
             }
 
@@ -625,8 +765,9 @@ fun LiveGraphicalGridironScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = situation?.lastPlayText?.ifBlank { null }
+                                        ?.let { PlayByPlayTranslator.translateAmericanPlayText(it) }
                                         ?: if (match.status == MatchStatus.PRE) {
-                                            "Esperando kickoff (${match.localTimeDisplay})"
+                                            "Esperando patada inicial (${match.localTimeDisplay})"
                                         } else {
                                             "Siguiendo avance ofensivo en el emparrillado"
                                         },
@@ -809,7 +950,8 @@ private fun resolveGridironSituationPill(
     if (situation != null && situation.downDistanceText.isNotBlank()) {
         val possAbbr = if (situation.possessionIsHome) match.homeTeam.abbreviation else match.awayTeam.abbreviation
         val rz = if (situation.isRedZone) " • ZONA ROJA" else ""
-        return "🏈 $possAbbr • ${situation.downDistanceText}$rz"
+        val translatedDown = PlayByPlayTranslator.translateDownAndDistance(situation.downDistanceText)
+        return "🏈 $possAbbr • $translatedDown$rz"
     }
     return if (match.status == MatchStatus.LIVE) "🏈 Siguiendo drive en vivo" else null
 }

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.FootballMatch
 import com.example.data.InjuredPlayerInfo
 import com.example.data.PlayerInjuryStatus
+import com.example.data.SportMode
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -139,25 +140,26 @@ fun HeadToHeadSection(
                     )
                 }
 
+                val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
                 Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     MetricPill(
-                        label = "Prom. Goles",
+                        label = if (isAmerican) "Prom. Pts" else "Prom. Goles",
                         value = "${h2h.avgTotalGoals}/p",
                         accent = TurfEmerald,
                         modifier = Modifier.weight(1f)
                     )
                     MetricPill(
-                        label = "Más 2.5",
+                        label = if (isAmerican) "+44.5 Pts" else "Más 2.5",
                         value = "${h2h.over25RatePct}%",
                         accent = AmberGold,
                         modifier = Modifier.weight(1f)
                     )
                     MetricPill(
-                        label = "Ambos Marcan",
+                        label = if (isAmerican) "Ambos ≥14" else "Ambos Marcan",
                         value = "${h2h.bttsRatePct}%",
                         accent = TacticalCyan,
                         modifier = Modifier.weight(1f)

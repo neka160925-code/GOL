@@ -21,9 +21,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SportsFootball
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarOutline
@@ -52,12 +54,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
 import com.example.data.LeagueTeamOption
+import com.example.data.MatchStatus
+import com.example.data.SportMode
+import com.example.ui.components.AmericanFootballLinesRow
+import com.example.ui.components.AmericanFootballLiveSituationStrip
+import com.example.ui.components.AmericanFootballQuarterTable
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.MatchesListShimmerSkeleton
 import com.example.ui.components.MetricPill
 import com.example.ui.components.ProbabilityTriBar
 import com.example.ui.components.TeamCrest
+import com.example.ui.components.resolveAmericanRecordText
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -108,11 +116,17 @@ fun LiveMatchesScreen(
                     }
                 }
                 Spacer(Modifier.height(2.dp))
+                val hasLiveNow = uiState.matches.any { it.status == MatchStatus.LIVE }
                 Text(
-                    text = if (uiState.lastUpdatedText.isNotBlank()) {
-                        "Actualización automática • ${uiState.lastUpdatedText}"
-                    } else {
-                        "Monitoreando ligas y selecciones en directo"
+                    text = when {
+                        hasLiveNow && uiState.lastUpdatedText.isNotBlank() ->
+                            "Auto-refresco en vivo (35s) • ${uiState.lastUpdatedText}"
+                        hasLiveNow ->
+                            "Monitoreando partidos en directo cada 35s"
+                        uiState.lastUpdatedText.isNotBlank() ->
+                            "Sin juegos activos • Actualización manual (${uiState.lastUpdatedText})"
+                        else ->
+                            "Sin juegos en vivo • Actualización manual"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -146,6 +160,42 @@ fun LiveMatchesScreen(
                 color = LiveCrimson,
                 trackColor = CarbonElevated
             )
+        }
+
+        if (uiState.isShowingCachedData) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .testTag("live_cached_data_banner"),
+                shape = RoundedCornerShape(10.dp),
+                color = CarbonElevated,
+                border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CloudOff,
+                        contentDescription = null,
+                        tint = AmberGold,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = if (uiState.cachedDataTimestampText.isNotBlank()) {
+                            "Mostrando datos guardados (${uiState.cachedDataTimestampText})"
+                        } else {
+                            "Mostrando datos guardados"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AmberGold
+                    )
+                }
+            }
         }
 
         when {
@@ -190,7 +240,11 @@ fun LiveMatchesScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Default.SportsSoccer,
+                            imageVector = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
+                                Icons.Default.SportsFootball
+                            } else {
+                                Icons.Default.SportsSoccer
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(52.dp)
@@ -298,6 +352,7 @@ private fun LiveMatchCard(
 
             Spacer(Modifier.height(14.dp))
 
+            val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
             val isHomeFav = match.homeTeam.id in favoriteTeamIds
             val isAwayFav = match.awayTeam.id in favoriteTeamIds
 
@@ -309,12 +364,27 @@ private fun LiveMatchCard(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.Start
                 ) {
-                    TeamCrest(
-                        logoUrl = match.homeTeam.logoUrl,
-                        abbreviation = match.homeTeam.abbreviation,
-                        size = 38.dp,
-                        accentColor = TurfEmerald
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TeamCrest(
+                            logoUrl = match.homeTeam.logoUrl,
+                            abbreviation = match.homeTeam.abbreviation,
+                            size = 38.dp,
+                            accentColor = TurfEmerald
+                        )
+                        if (isAmerican) {
+                            val rec = resolveAmericanRecordText(match.homeTeam, match.homeStanding)
+                            if (rec.isNotBlank()) {
+                                Text(
+                                    text = rec,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TurfEmerald
+                                )
+                            }
+                        }
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
@@ -382,12 +452,27 @@ private fun LiveMatchCard(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.End
                 ) {
-                    TeamCrest(
-                        logoUrl = match.awayTeam.logoUrl,
-                        abbreviation = match.awayTeam.abbreviation,
-                        size = 38.dp,
-                        accentColor = TacticalCyan
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (isAmerican) {
+                            val rec = resolveAmericanRecordText(match.awayTeam, match.awayStanding)
+                            if (rec.isNotBlank()) {
+                                Text(
+                                    text = rec,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TacticalCyan
+                                )
+                            }
+                        }
+                        TeamCrest(
+                            logoUrl = match.awayTeam.logoUrl,
+                            abbreviation = match.awayTeam.abbreviation,
+                            size = 38.dp,
+                            accentColor = TacticalCyan
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.End,
@@ -436,49 +521,60 @@ private fun LiveMatchCard(
                 }
             }
 
-            // Live Quick Telemetry Strip if stats are present
-            val poss = match.stats.firstOrNull { it.key == "possessionPct" }
-            val shotsTarget = match.stats.firstOrNull { it.key == "shotsOnTarget" }
-            val corners = match.stats.firstOrNull { it.key == "wonCorners" }
-            val fouls = match.stats.firstOrNull { it.key == "foulsCommitted" }
-
-            if (poss != null || shotsTarget != null || corners != null || fouls != null) {
+            if (isAmerican) {
+                if (match.gridironSituation != null) {
+                    Spacer(Modifier.height(10.dp))
+                    AmericanFootballLiveSituationStrip(match = match)
+                }
                 Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    poss?.let {
-                        MetricPill(
-                            label = "Posesión",
-                            value = "${it.homeDisplay}-${it.awayDisplay}",
-                            accent = TurfEmerald,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    shotsTarget?.let {
-                        MetricPill(
-                            label = "Al Arco",
-                            value = "${it.homeDisplay} - ${it.awayDisplay}",
-                            accent = TacticalCyan,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    corners?.let {
-                        MetricPill(
-                            label = "Córners",
-                            value = "${it.homeDisplay} - ${it.awayDisplay}",
-                            accent = AmberGold,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    fouls?.let {
-                        MetricPill(
-                            label = "Faltas",
-                            value = "${it.homeDisplay} - ${it.awayDisplay}",
-                            accent = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
+                AmericanFootballQuarterTable(match = match, compact = true)
+                Spacer(Modifier.height(8.dp))
+                AmericanFootballLinesRow(match = match)
+            } else {
+                // Live Quick Telemetry Strip if stats are present
+                val poss = match.stats.firstOrNull { it.key == "possessionPct" }
+                val shotsTarget = match.stats.firstOrNull { it.key == "shotsOnTarget" }
+                val corners = match.stats.firstOrNull { it.key == "wonCorners" }
+                val fouls = match.stats.firstOrNull { it.key == "foulsCommitted" }
+
+                if (poss != null || shotsTarget != null || corners != null || fouls != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        poss?.let {
+                            MetricPill(
+                                label = "Posesión",
+                                value = "${it.homeDisplay}-${it.awayDisplay}",
+                                accent = TurfEmerald,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        shotsTarget?.let {
+                            MetricPill(
+                                label = "Al Arco",
+                                value = "${it.homeDisplay} - ${it.awayDisplay}",
+                                accent = TacticalCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        corners?.let {
+                            MetricPill(
+                                label = "Córners",
+                                value = "${it.homeDisplay} - ${it.awayDisplay}",
+                                accent = AmberGold,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        fouls?.let {
+                            MetricPill(
+                                label = "Faltas",
+                                value = "${it.homeDisplay} - ${it.awayDisplay}",
+                                accent = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
@@ -488,7 +584,8 @@ private fun LiveMatchCard(
                 prediction = match.prediction,
                 homeShortName = match.homeTeam.abbreviation,
                 awayShortName = match.awayTeam.abbreviation,
-                compact = true
+                compact = true,
+                isAmericanFootball = isAmerican
             )
 
             Spacer(Modifier.height(10.dp))

@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
+import com.example.data.SportMode
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
 import com.example.ui.components.StandingsShimmerSkeleton
@@ -111,37 +112,39 @@ fun StandingsScreen(
             }
         }
 
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(LeagueCategory.entries, key = { it.name }) { category ->
-                val selected = uiState.selectedLeagueCategory == category
-                FilterChip(
-                    selected = selected,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelectLeagueCategory(category)
-                    },
-                    label = {
-                        Text(
-                            text = category.label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+        if (uiState.selectedSport == SportMode.SOCCER) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(LeagueCategory.entries, key = { it.name }) { category ->
+                    val selected = uiState.selectedLeagueCategory == category
+                    FilterChip(
+                        selected = selected,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectLeagueCategory(category)
+                        },
+                        label = {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
+                            selectedLabelColor = TacticalCyan,
+                            containerColor = CarbonElevated,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TacticalCyan.copy(alpha = 0.2f),
-                        selectedLabelColor = TacticalCyan,
-                        containerColor = CarbonElevated,
-                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                )
+                }
             }
+
+            Spacer(Modifier.height(4.dp))
         }
 
-        Spacer(Modifier.height(4.dp))
-
-        val visibleLeagues = SupportedLeagues.byCategory(uiState.selectedLeagueCategory)
+        val visibleLeagues = SupportedLeagues.leaguesFor(uiState.selectedSport, uiState.selectedLeagueCategory)
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)

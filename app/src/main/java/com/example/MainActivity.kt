@@ -1,6 +1,9 @@
 package com.example
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -68,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -78,6 +82,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -86,6 +93,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ai.configureAppCheck
+import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.ShimmerBlock
 import com.example.ui.screens.AccuracyHistoryScreen
 import com.example.ui.screens.FavoritosCalendarScreen
@@ -217,8 +225,28 @@ fun GolMetricsApp(
     val parlayLegs by viewModel.parlayLegs.collectAsStateWithLifecycle()
     val parlayCandidatePool by viewModel.parlayCandidatePool.collectAsStateWithLifecycle()
     val isLoadingParlayCandidates by viewModel.isLoadingParlayCandidates.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            val resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            viewModel.setForegroundResumed(resumed)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        viewModel.setForegroundResumed(
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(currentRoute) {
+        viewModel.onRouteChanged(currentRoute)
+    }
+
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
         delay(1050L)
@@ -272,7 +300,11 @@ fun GolMetricsApp(
                                     }
                                 },
                                 icon = {
-                                    val liveCount = liveMatchesState.matches.size
+                                    val liveCount = if (liveMatchesState.matches.isNotEmpty()) {
+                                        liveMatchesState.matches.size
+                                    } else {
+                                        matchesState.liveCount
+                                    }
                                     val favCount = alertPreferences.favoriteTeamIds.size
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -406,6 +438,7 @@ fun GolMetricsApp(
                         composable(ROUTE_MATCHES) {
                             MatchesScreen(
                                 uiState = matchesState,
+                                onSelectSport = viewModel::selectSport,
                                 onSelectLeagueCategory = viewModel::selectMatchesLeagueCategory,
                                 onSelectLeague = viewModel::selectLeague,
                                 onSelectDate = viewModel::selectDateOption,
@@ -486,7 +519,8 @@ fun GolMetricsApp(
                                 onSelectTeam = viewModel::selectPlayersTeam,
                                 onSelectPositionFilter = viewModel::selectPlayerPositionFilter,
                                 onSearchChange = viewModel::updatePlayerSearchQuery,
-                                onRefresh = viewModel::refreshPlayers
+                                onRefresh = viewModel::refreshPlayers,
+                                onAnalyzePlayerWithAi = viewModel::analyzeStandalonePlayerWithAi
                             )
                         }
 
@@ -514,8 +548,10 @@ fun GolMetricsApp(
                                     navController.popBackStack()
                                 },
                                 onRefreshNow = viewModel::refreshMatchDetailNow,
-                                onAnalyzeWithAi = viewModel::analyzeCurrentMatchWithAi,
+                                onAnalyzeWithAi = { viewModel.analyzeCurrentMatchWithAi(forceRefresh = false) },
+                                onForceReanalyzeWithAi = { viewModel.analyzeCurrentMatchWithAi(forceRefresh = true) },
                                 onAnalyzePlayerWithAi = viewModel::analyzePlayerWithAi,
+                                onAnalyzeTop3WithAi = viewModel::analyzeTop3PlayersWithAi,
                                 onSendChatQuestion = viewModel::sendMatchChatQuestion,
                                 onClearChat = viewModel::clearMatchChat,
                                 onRunWhatIfSimulation = viewModel::runWhatIfSimulation,
@@ -546,7 +582,10 @@ fun GolMetricsApp(
                                 onSetPressureScopeAllLive = viewModel::setPressureScopeAllLive,
                                 onSetBackgroundInstantAlerts = viewModel::setBackgroundInstantAlerts,
                                 onNotificationPermissionGranted = { viewModel.syncBackgroundAlertService() },
-                                onSendTestAlert = viewModel::sendTestNotification
+                                onSendTestAlert = viewModel::sendTestNotification,
+                                appUpdateState = appUpdateState,
+                                onSaveGithubRepoAndCheck = viewModel::saveGithubRepoAndCheckUpdate,
+                                onCheckUpdateNow = { viewModel.checkForAppUpdate(silent = false) }
                             )
                         }
 
@@ -578,6 +617,32 @@ fun GolMetricsApp(
                     }
                 }
             }
+        }
+
+        val pendingUpdate = appUpdateState.availableUpdate
+        if (!showSplash && appUpdateState.isDialogVisible && pendingUpdate != null) {
+            AppUpdateDialog(
+                updateInfo = pendingUpdate,
+                installedVersion = appUpdateState.installedVersion,
+                onUpdateNowClick = {
+                    viewModel.acknowledgeAndStartUpdateDownload()
+                    val targetUrl = pendingUpdate.apkDownloadUrl.ifBlank { pendingUpdate.htmlUrl }
+                    val launched = runCatching {
+                        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(viewIntent)
+                    }.isSuccess
+                    if (!launched) {
+                        Toast.makeText(
+                            context,
+                            "No se pudo abrir el navegador para descargar el APK.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onDismissClick = viewModel::dismissAppUpdateDialog
+            )
         }
 
         TactiQSplashOverlay(visible = showSplash)

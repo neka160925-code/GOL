@@ -55,8 +55,19 @@ internal object AmericanFootballParser {
 
         val homeTeam = parseCompetitor(homeComp, status != MatchStatus.PRE)
         val awayTeam = parseCompetitor(awayComp, status != MatchStatus.PRE)
-        val situation = parseSituation(comp.optJSONObject("situation"), period, homeTeam.id, awayTeam.id)
-        val oddsDetails = comp.optJSONArray("odds")?.optJSONObject(0)?.optString("details").orEmpty()
+        val situation = parseSituation(
+            sit = comp.optJSONObject("situation"),
+            quarter = period,
+            homeId = homeTeam.id,
+            awayId = awayTeam.id,
+            homeAbbr = homeTeam.abbreviation,
+            awayAbbr = awayTeam.abbreviation
+        )
+        val (oddsDetails, spreadLine, overUnderLine) = extractOddsLines(
+            oddsArr = comp.optJSONArray("odds"),
+            homeAbbr = homeTeam.abbreviation,
+            awayAbbr = awayTeam.abbreviation
+        )
         val (stageLabel, isKnockout) = extractPlayoffStage(ev, comp, null)
 
         val pred = AmericanFootballPredictionEngine.calculatePrediction(
@@ -87,6 +98,8 @@ internal object AmericanFootballParser {
             awayTeam = awayTeam,
             prediction = pred,
             oddsDetails = oddsDetails,
+            spreadLine = spreadLine,
+            overUnderLine = overUnderLine,
             stageLabel = stageLabel,
             isKnockoutStage = isKnockout,
             sport = SportMode.AMERICAN_FOOTBALL,
@@ -146,12 +159,18 @@ internal object AmericanFootballParser {
         val venue = gameInfo?.optJSONObject("venue")?.optString("fullName").orEmpty()
         val attendance = gameInfo?.optInt("attendance", 0) ?: 0
         val referee = gameInfo?.optJSONArray("officials")?.optJSONObject(0)?.optString("displayName").orEmpty()
-        val oddsDetails = root.optJSONArray("pickcenter")?.optJSONObject(0)?.optString("details").orEmpty()
-            .ifBlank { root.optJSONArray("odds")?.optJSONObject(0)?.optString("details").orEmpty() }
+        val oddsSource = root.optJSONArray("pickcenter")
+            ?: root.optJSONArray("odds")
+            ?: comp.optJSONArray("odds")
+        val (oddsDetails, spreadLine, overUnderLine) = extractOddsLines(
+            oddsArr = oddsSource,
+            homeAbbr = homeTeam.abbreviation,
+            awayAbbr = awayTeam.abbreviation
+        )
 
         val stats = parseBoxscoreTeamStats(root.optJSONObject("boxscore"), homeTeam.id, awayTeam.id)
         val events = parseScoringAndDriveEvents(root, homeTeam.id, awayTeam.id)
-        val situation = parseSituationFromSummary(root, period, homeTeam.id, awayTeam.id)
+        val situation = parseSituationFromSummary(root, period, homeTeam.id, awayTeam.id, homeTeam.abbreviation, awayTeam.abbreviation)
         val (stageLabel, isKnockout) = extractPlayoffStage(null, comp, header)
 
         val pred = AmericanFootballPredictionEngine.calculatePrediction(
@@ -188,6 +207,8 @@ internal object AmericanFootballParser {
             referee = referee,
             attendance = attendance,
             oddsDetails = oddsDetails,
+            spreadLine = spreadLine,
+            overUnderLine = overUnderLine,
             stageLabel = stageLabel,
             isKnockoutStage = isKnockout,
             sport = SportMode.AMERICAN_FOOTBALL,
@@ -212,6 +233,17 @@ internal object AmericanFootballParser {
         val scoreVal = if (includeScore) {
             comp.optString("score").toIntOrNull() ?: comp.optJSONObject("score")?.optString("displayValue")?.toIntOrNull()
         } else null
+        val quarterScores = if (includeScore) {
+            val ls = comp.optJSONArray("linescores")
+            if (ls != null) {
+                (0 until ls.length()).mapNotNull { idx ->
+                    val item = ls.optJSONObject(idx) ?: return@mapNotNull null
+                    val v = item.optDouble("value", Double.NaN)
+                    if (!v.isNaN()) v.roundToInt()
+                    else item.optString("displayValue").trim().toIntOrNull()
+                }
+            } else emptyList()
+        } else emptyList()
         return TeamSummary(
             id = id,
             name = name,
@@ -220,15 +252,51 @@ internal object AmericanFootballParser {
             logoUrl = logo,
             colorHex = color,
             recordSummary = record,
-            score = scoreVal
+            score = scoreVal,
+            quarterScores = quarterScores
         )
+    }
+
+    private fun extractOddsLines(
+        oddsArr: JSONArray?,
+        homeAbbr: String,
+        awayAbbr: String
+    ): Triple<String, String, String> {
+        val oddsObj = oddsArr?.optJSONObject(0) ?: return Triple("", "", "")
+        val details = oddsObj.optString("details").trim()
+        val spreadVal = oddsObj.optDouble("spread", Double.NaN)
+        val overUnderVal = oddsObj.optDouble("overUnder", Double.NaN)
+
+        fun fmtLine(v: Double): String {
+            val rounded = (v * 10.0).roundToInt() / 10.0
+            return if (rounded % 1.0 == 0.0) rounded.toInt().toString() else String.format(Locale.US, "%.1f", rounded)
+        }
+
+        val spreadLine = when {
+            details.isNotBlank() && !details.equals("EVEN", ignoreCase = true) -> details
+            details.equals("EVEN", ignoreCase = true) -> "PK (Empate)"
+            !spreadVal.isNaN() && spreadVal != 0.0 -> {
+                if (spreadVal < 0) "$homeAbbr ${fmtLine(spreadVal)}" else "$awayAbbr -${fmtLine(spreadVal)}"
+            }
+            else -> ""
+        }
+        val overUnderLine = if (!overUnderVal.isNaN() && overUnderVal > 0.0) {
+            "O/U ${fmtLine(overUnderVal)}"
+        } else ""
+        val combined = listOfNotNull(
+            spreadLine.takeIf { it.isNotBlank() },
+            overUnderLine.takeIf { it.isNotBlank() }
+        ).joinToString(" • ")
+        return Triple(combined, spreadLine, overUnderLine)
     }
 
     private fun parseSituation(
         sit: JSONObject?,
         quarter: Int,
         homeId: String,
-        awayId: String
+        awayId: String,
+        homeAbbr: String,
+        awayAbbr: String
     ): GridironSituation? {
         if (sit == null) return null
         val possId = sit.optString("possession").ifBlank {
@@ -244,14 +312,28 @@ internal object AmericanFootballParser {
         val rawYard = sit.optInt("yardLine", 50).coerceIn(0, 100)
         // ESPN scoreboard situation.yardLine is yards to opponent's goal line (0..100). Convert to 0..100 from Home End Zone:
         val fromHomeGoal = if (possIsHome) (100 - rawYard).coerceIn(1, 99) else rawYard.coerceIn(1, 99)
-        val downText = sit.optString("shortDownDistanceText").ifBlank { sit.optString("downDistanceText") }
-        val possText = sit.optString("possessionText")
-        val lastPlay = sit.optJSONObject("lastPlay")?.optString("text").orEmpty()
+        val rawDownText = sit.optString("shortDownDistanceText").ifBlank { sit.optString("downDistanceText") }
+        val downText = if (rawDownText.isNotBlank()) {
+            PlayByPlayTranslator.translateDownAndDistance(rawDownText)
+        } else if (down in 1..4) {
+            formatOrdinalDown(down, distance, rawYard)
+        } else {
+            ""
+        }
+        val possText = sit.optString("possessionText").trim()
+        val lastPlay = PlayByPlayTranslator.translateAmericanPlayText(
+            sit.optJSONObject("lastPlay")?.optString("text").orEmpty()
+        )
         val isRedZone = sit.optBoolean("isRedZone", false) || rawYard <= 20
-        val combinedText = listOfNotNull(
-            downText.takeIf { it.isNotBlank() },
-            possText.takeIf { it.isNotBlank() }
-        ).joinToString(" • ")
+        val yardDisplay = possText.ifBlank {
+            val sideAbbr = if (rawYard <= 50) {
+                if (possIsHome) awayAbbr else homeAbbr
+            } else {
+                if (possIsHome) homeAbbr else awayAbbr
+            }
+            val displayYd = if (rawYard <= 50) rawYard else 100 - rawYard
+            "$sideAbbr $displayYd"
+        }
 
         return GridironSituation(
             quarter = quarter,
@@ -261,8 +343,9 @@ internal object AmericanFootballParser {
             possessionTeamId = possId,
             possessionIsHome = possIsHome,
             isRedZone = isRedZone,
-            downDistanceText = combinedText,
-            lastPlayText = lastPlay
+            downDistanceText = downText,
+            lastPlayText = lastPlay,
+            yardLineDisplay = yardDisplay
         )
     }
 
@@ -270,7 +353,9 @@ internal object AmericanFootballParser {
         root: JSONObject,
         quarter: Int,
         homeId: String,
-        awayId: String
+        awayId: String,
+        homeAbbr: String,
+        awayAbbr: String
     ): GridironSituation? {
         val curDrive = root.optJSONObject("drives")?.optJSONObject("current")
         val plays = curDrive?.optJSONArray("plays")
@@ -286,10 +371,27 @@ internal object AmericanFootballParser {
         val distance = endObj?.optInt("distance", 10) ?: 10
         val yardsToEndzone = endObj?.optInt("yardsToEndzone", 50)?.coerceIn(0, 100) ?: 50
         val fromHomeGoal = if (possIsHome) (100 - yardsToEndzone).coerceIn(1, 99) else yardsToEndzone.coerceIn(1, 99)
-        val text = lastPlayObj?.optString("text").orEmpty()
-        val downText = endObj?.optString("shortDownDistanceText").orEmpty()
-            .ifBlank { if (down in 1..4) "${down}º y $distance" else "" }
+        val rawText = lastPlayObj?.optString("text").orEmpty()
+        val text = PlayByPlayTranslator.translateAmericanPlayText(rawText)
+        val rawDownText = endObj?.optString("shortDownDistanceText").orEmpty()
+            .ifBlank { endObj?.optString("downDistanceText").orEmpty() }
+        val downText = if (rawDownText.isNotBlank()) {
+            PlayByPlayTranslator.translateDownAndDistance(rawDownText)
+        } else if (down in 1..4) {
+            formatOrdinalDown(down, distance, yardsToEndzone)
+        } else {
+            ""
+        }
         if (down == 0 && text.isBlank()) return null
+        val possText = endObj?.optString("possessionText").orEmpty().ifBlank {
+            val sideAbbr = if (yardsToEndzone <= 50) {
+                if (possIsHome) awayAbbr else homeAbbr
+            } else {
+                if (possIsHome) homeAbbr else awayAbbr
+            }
+            val displayYd = if (yardsToEndzone <= 50) yardsToEndzone else 100 - yardsToEndzone
+            "$sideAbbr $displayYd"
+        }
 
         return GridironSituation(
             quarter = quarter,
@@ -300,9 +402,13 @@ internal object AmericanFootballParser {
             possessionIsHome = possIsHome,
             isRedZone = yardsToEndzone <= 20,
             downDistanceText = downText,
-            lastPlayText = text
+            lastPlayText = text,
+            yardLineDisplay = possText
         )
     }
+
+    private fun formatOrdinalDown(down: Int, distance: Int, yardsToEndzone: Int): String =
+        PlayByPlayTranslator.formatSpanishDown(down, distance, yardsToEndzone)
 
     private fun parseBoxscoreTeamStats(
         boxscore: JSONObject?,
@@ -339,18 +445,21 @@ internal object AmericanFootballParser {
 
         val desired = listOf(
             Triple("totalYards", "totalYards", "Yardas Totales"),
-            Triple("netPassingYards", "netPassingYards", "Yardas por Pase"),
+            Triple("netPassingYards", "netPassingYards", "Yardas por Pase (Aéreo)"),
+            Triple("yardsPerPass", "yardsPerPass", "Yardas por Pase (Eficiencia)"),
+            Triple("completionAttempts", "completionAttempts", "Pases Completos / Intentos"),
             Triple("rushingYards", "rushingYards", "Yardas Terrestres"),
+            Triple("yardsPerRushAttempt", "yardsPerRushAttempt", "Yardas por Acarreo"),
             Triple("firstDowns", "firstDowns", "Primeras Oportunidades (1st Downs)"),
-            Triple("thirdDownEff", "thirdDownEff", "Eficiencia 3er Down"),
-            Triple("fourthDownEff", "fourthDownEff", "Eficiencia 4to Down"),
+            Triple("thirdDownEff", "thirdDownEff", "Efectividad 3ra Oportunidad"),
+            Triple("fourthDownEff", "fourthDownEff", "Efectividad 4ta Oportunidad"),
+            Triple("redZoneAttempts", "redZoneAttempts", "Zona Roja (TD / Viajes)"),
             Triple("turnovers", "turnovers", "Pérdidas de Balón (Turnovers)"),
             Triple("interceptions", "interceptions", "Intercepciones Lanzadas"),
             Triple("fumblesLost", "fumblesLost", "Balones Sueltos Perdidos"),
             Triple("sacksYardsLost", "sacksYardsLost", "Capturas Recibidas (Sacks)"),
             Triple("totalPenaltiesYards", "totalPenaltiesYards", "Castigos - Yardas"),
-            Triple("possessionTime", "possessionTime", "Tiempo de Posesión"),
-            Triple("redZoneAttempts", "redZoneAttempts", "Zona Roja (TD/Int)")
+            Triple("possessionTime", "possessionTime", "Tiempo de Posesión")
         )
 
         return desired.mapNotNull { (key, espnKey, label) ->
@@ -363,6 +472,61 @@ internal object AmericanFootballParser {
                 awayDisplay = ad,
                 homeValue = extractNumericMetric(espnKey, hd),
                 awayValue = extractNumericMetric(espnKey, ad)
+            )
+        }
+    }
+
+    fun parseTeamSeasonEfficiencyStats(homeJson: String?, awayJson: String?): List<MatchStatItem> {
+        fun extractStatMap(raw: String?): Map<String, Pair<String, Float>> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+            val categories = root.optJSONObject("results")?.optJSONObject("stats")?.optJSONArray("categories")
+                ?: root.optJSONArray("splits")?.optJSONObject(0)?.optJSONArray("categories")
+                ?: root.optJSONObject("statistics")?.optJSONObject("splits")?.optJSONArray("categories")
+                ?: return emptyMap()
+            val map = mutableMapOf<String, Pair<String, Float>>()
+            for (i in 0 until categories.length()) {
+                val cat = categories.optJSONObject(i) ?: continue
+                val statsArr = cat.optJSONArray("stats") ?: continue
+                for (j in 0 until statsArr.length()) {
+                    val st = statsArr.optJSONObject(j) ?: continue
+                    val name = st.optString("name").trim()
+                    val display = st.optString("displayValue").trim()
+                    val valNum = st.optDouble("value", Double.NaN)
+                    if (name.isNotBlank() && display.isNotBlank()) {
+                        val floatVal = if (!valNum.isNaN()) valNum.toFloat() else extractNumericMetric(name, display)
+                        map[name] = display to floatVal
+                    }
+                }
+            }
+            return map
+        }
+
+        val hMap = extractStatMap(homeJson)
+        val aMap = extractStatMap(awayJson)
+        if (hMap.isEmpty() && aMap.isEmpty()) return emptyList()
+
+        val desired = listOf(
+            Triple("seasonPassingYpg", listOf("netPassingYardsPerGame", "passingYardsPerGame"), "Prom. Aéreo / Juego (Temp.)"),
+            Triple("seasonYardsPerPass", listOf("yardsPerPassAttempt", "yardsPerCompletion"), "Eficiencia Aérea (Yds/Int.)"),
+            Triple("seasonRushingYpg", listOf("rushingYardsPerGame"), "Prom. Terrestre / Juego (Temp.)"),
+            Triple("seasonYardsPerRush", listOf("yardsPerRushAttempt"), "Eficiencia Terrestre (Yds/Acarreo)"),
+            Triple("seasonThirdDownPct", listOf("thirdDownConvPct"), "3ra Oportunidad % (Temp.)"),
+            Triple("seasonRedZonePct", listOf("redZoneScoringPct", "redZoneEfficiencyPct", "redZoneTouchdownPct"), "Zona Roja % (Temp.)"),
+            Triple("seasonTurnoverDiff", listOf("turnOverDifferential", "turnoverDifferential"), "Diferencial Turnovers (Temp.)")
+        )
+
+        return desired.mapNotNull { (key, candidates, label) ->
+            val hPair = candidates.firstNotNullOfOrNull { hMap[it] }
+            val aPair = candidates.firstNotNullOfOrNull { aMap[it] }
+            if (hPair == null && aPair == null) return@mapNotNull null
+            MatchStatItem(
+                key = key,
+                label = label,
+                homeDisplay = hPair?.first ?: "-",
+                awayDisplay = aPair?.first ?: "-",
+                homeValue = hPair?.second ?: 0f,
+                awayValue = aPair?.second ?: 0f
             )
         }
     }
@@ -390,86 +554,133 @@ internal object AmericanFootballParser {
         homeId: String,
         awayId: String
     ): List<MatchEvent> {
-        val list = mutableListOf<MatchEvent>()
+        data class SortableEvent(val sortSeconds: Int, val order: Int, val event: MatchEvent)
+
+        fun computeClockAndMinutes(qtr: Int, clock: String): Pair<Int, Int> {
+            val parts = clock.split(":")
+            val remMin = parts.getOrNull(0)?.toIntOrNull() ?: 0
+            val remSec = parts.getOrNull(1)?.toIntOrNull() ?: 0
+            val totalRemSec = (remMin * 60 + remSec).coerceIn(0, 900)
+            val minuteValue = (qtr - 1) * 15 + (15 - remMin).coerceIn(0, 15)
+            val sortSeconds = (qtr - 1) * 900 + (900 - totalRemSec)
+            return minuteValue to sortSeconds
+        }
+
+        val list = mutableListOf<SortableEvent>()
+        val seenIds = mutableSetOf<String>()
+        var seqCounter = 0
+
         val scoringPlays = root.optJSONArray("scoringPlays")
         if (scoringPlays != null) {
             for (i in 0 until scoringPlays.length()) {
                 val sp = scoringPlays.optJSONObject(i) ?: continue
                 val id = sp.optString("id").ifBlank { "sp_$i" }
+                seenIds.add(id)
                 val teamId = sp.optJSONObject("team")?.optString("id").orEmpty()
                 val isHome = teamId == homeId || (teamId != awayId)
                 val qtr = sp.optJSONObject("period")?.optInt("number", 1) ?: 1
                 val clock = sp.optJSONObject("clock")?.optString("displayValue").orEmpty()
-                val text = sp.optString("text")
+                val rawText = sp.optString("text")
                 val typeText = sp.optJSONObject("type")?.optString("text").orEmpty()
                 val kind = when {
                     typeText.contains("field goal", true) -> EventKind.SHOT
                     typeText.contains("safety", true) -> EventKind.PENALTY_GOAL
                     else -> EventKind.GOAL
                 }
-                val espTag = when (kind) {
-                    EventKind.SHOT -> "Gol de Campo (FG)"
-                    EventKind.PENALTY_GOAL -> "Safety / Anotación"
-                    else -> "TOUCHDOWN"
-                }
+                val espTag = PlayByPlayTranslator.translateAmericanActionHeader(typeText, kind)
+                val translatedText = PlayByPlayTranslator.translateAmericanPlayText(rawText)
                 val hSc = sp.optInt("homeScore", 0)
                 val aSc = sp.optInt("awayScore", 0)
+                val (minuteValue, sortSeconds) = computeClockAndMinutes(qtr, clock)
                 list.add(
-                    MatchEvent(
-                        id = id,
-                        minuteDisplay = if (clock.isNotBlank()) "Q$qtr $clock" else "Q$qtr",
-                        minuteValue = (qtr - 1) * 15 + (15 - (clock.substringBefore(":").toIntOrNull() ?: 0)),
-                        kind = kind,
-                        teamId = teamId,
-                        isHome = isHome,
-                        playerName = espTag,
-                        detailText = "$text ($hSc-$aSc)"
+                    SortableEvent(
+                        sortSeconds = sortSeconds,
+                        order = seqCounter++,
+                        event = MatchEvent(
+                            id = id,
+                            minuteDisplay = if (clock.isNotBlank()) "Q$qtr $clock" else "Q$qtr",
+                            minuteValue = minuteValue,
+                            kind = kind,
+                            teamId = teamId,
+                            isHome = isHome,
+                            playerName = espTag,
+                            detailText = "$translatedText ($hSc-$aSc)".trim()
+                        )
                     )
                 )
             }
         }
 
-        // Add latest non-scoring drive plays for live momentum context
-        val curPlays = root.optJSONObject("drives")?.optJSONObject("current")?.optJSONArray("plays")
-        if (curPlays != null) {
-            val startIdx = (curPlays.length() - 6).coerceAtLeast(0)
-            for (i in curPlays.length() - 1 downTo startIdx) {
-                val p = curPlays.optJSONObject(i) ?: continue
-                val id = p.optString("id").ifBlank { "play_$i" }
-                if (list.any { it.id == id }) continue
-                val text = p.optString("text")
-                if (text.isBlank()) continue
+        fun collectPlaysFromDrive(driveObj: JSONObject?, maxPlays: Int) {
+            val plays = driveObj?.optJSONArray("plays") ?: return
+            val teamId = driveObj.optJSONObject("team")?.optString("id").orEmpty()
+            val startIdx = (plays.length() - maxPlays).coerceAtLeast(0)
+            for (i in plays.length() - 1 downTo startIdx) {
+                val p = plays.optJSONObject(i) ?: continue
+                val id = p.optString("id").ifBlank { "play_${driveObj.optString("id")}_$i" }
+                if (!seenIds.add(id)) continue
+                val rawText = p.optString("text")
+                if (rawText.isBlank()) continue
                 val qtr = p.optJSONObject("period")?.optInt("number", 1) ?: 1
                 val clock = p.optJSONObject("clock")?.optString("displayValue").orEmpty()
-                val teamId = root.optJSONObject("drives")?.optJSONObject("current")?.optJSONObject("team")?.optString("id").orEmpty()
-                val lower = text.lowercase()
+                val rawType = p.optJSONObject("type")?.optString("text").orEmpty()
+                val lower = "$rawType $rawText".lowercase()
                 val kind = when {
                     "intercept" in lower || "fumble" in lower -> EventKind.RED_CARD
                     "penalty" in lower -> EventKind.YELLOW_CARD
-                    "punt" in lower || "kickoff" in lower -> EventKind.KICKOFF_OR_STATUS
+                    "field goal" in lower -> EventKind.SHOT
+                    "safety" in lower -> EventKind.PENALTY_GOAL
+                    "touchdown" in lower -> EventKind.GOAL
+                    "punt" in lower || "kickoff" in lower || "end period" in lower || "end of" in lower || "timeout" in lower || "two-minute" in lower ->
+                        EventKind.KICKOFF_OR_STATUS
                     else -> EventKind.CORNER
                 }
+                val translatedHeader = PlayByPlayTranslator.translateAmericanActionHeader(rawType, kind)
+                val translatedDetail = PlayByPlayTranslator.translateAmericanPlayText(rawText)
+                val (minuteValue, sortSeconds) = computeClockAndMinutes(qtr, clock)
                 list.add(
-                    MatchEvent(
-                        id = id,
-                        minuteDisplay = if (clock.isNotBlank()) "Q$qtr $clock" else "Q$qtr",
-                        minuteValue = (qtr - 1) * 15 + (15 - (clock.substringBefore(":").toIntOrNull() ?: 0)),
-                        kind = kind,
-                        teamId = teamId,
-                        isHome = teamId == homeId,
-                        playerName = p.optJSONObject("type")?.optString("text").orEmpty().ifBlank { "Jugada" },
-                        detailText = text
+                    SortableEvent(
+                        sortSeconds = sortSeconds,
+                        order = seqCounter++,
+                        event = MatchEvent(
+                            id = id,
+                            minuteDisplay = if (clock.isNotBlank()) "Q$qtr $clock" else "Q$qtr",
+                            minuteValue = minuteValue,
+                            kind = kind,
+                            teamId = teamId,
+                            isHome = teamId == homeId,
+                            playerName = translatedHeader,
+                            detailText = translatedDetail
+                        )
                     )
                 )
             }
         }
-        return list.sortedByDescending { it.minuteValue }
+
+        // Add latest plays from current drive, and fallback/supplement with recent previous drives
+        val drivesObj = root.optJSONObject("drives")
+        val curDrive = drivesObj?.optJSONObject("current")
+        collectPlaysFromDrive(curDrive, maxPlays = 12)
+        val prevDrives = drivesObj?.optJSONArray("previous")
+        if (prevDrives != null && prevDrives.length() > 0) {
+            val fromIdx = (prevDrives.length() - 2).coerceAtLeast(0)
+            for (dIdx in prevDrives.length() - 1 downTo fromIdx) {
+                collectPlaysFromDrive(prevDrives.optJSONObject(dIdx), maxPlays = 8)
+            }
+        }
+
+        return list
+            .sortedWith(compareByDescending<SortableEvent> { it.sortSeconds }.thenBy { it.order })
+            .map { it.event }
     }
 
     fun parseBoxscorePlayers(
         root: JSONObject,
         homeTeam: TeamSummary,
-        awayTeam: TeamSummary
+        awayTeam: TeamSummary,
+        eventId: String = "",
+        dateDisplay: String = "",
+        matchScoreDisplay: String = ""
     ): Pair<List<FeaturedPlayerSummary>, List<FeaturedPlayerSummary>> {
         val playersTeams = root.optJSONObject("boxscore")?.optJSONArray("players")
             ?: return emptyList<FeaturedPlayerSummary>() to emptyList()
@@ -483,6 +694,7 @@ internal object AmericanFootballParser {
             val isHome = tId == homeTeam.id
             val tName = if (isHome) homeTeam.shortName else awayTeam.shortName
             val tAbbr = if (isHome) homeTeam.abbreviation else awayTeam.abbreviation
+            val oppName = if (isHome) awayTeam.shortName else homeTeam.shortName
 
             val statsGroups = block.optJSONArray("statistics") ?: continue
             for (gIdx in 0 until statsGroups.length()) {
@@ -504,7 +716,7 @@ internal object AmericanFootballParser {
                             "passing" -> "QB"
                             "rushing" -> "RB"
                             "receiving" -> "WR"
-                            "defensive" -> "DEF"
+                            "defensive", "interceptions" -> "DEF"
                             "kicking" -> "K"
                             else -> "JUG"
                         }
@@ -518,10 +730,10 @@ internal object AmericanFootballParser {
 
                     val existing = map[pId]
                     val prevLine = existing?.currentMatchStats ?: PlayerMatchStatLine(
-                        eventId = "",
-                        dateDisplay = "",
-                        opponentName = "",
-                        matchScoreDisplay = "",
+                        eventId = eventId,
+                        dateDisplay = dateDisplay,
+                        opponentName = oppName,
+                        matchScoreDisplay = matchScoreDisplay,
                         isHomeMatch = isHome,
                         starter = true,
                         subbedIn = false,
@@ -532,50 +744,47 @@ internal object AmericanFootballParser {
                     val td = valMap["TD"]?.toIntOrNull() ?: 0
                     val ints = valMap["INT"]?.toIntOrNull() ?: 0
                     val rec = valMap["REC"]?.toIntOrNull() ?: 0
-                    val tot = valMap["TOT"]?.toIntOrNull() ?: 0
+                    val carries = valMap["CAR"]?.toIntOrNull() ?: valMap["ATT"]?.toIntOrNull() ?: 0
+                    val tgts = valMap["TGTS"]?.toIntOrNull() ?: valMap["TAR"]?.toIntOrNull() ?: valMap["TRG"]?.toIntOrNull() ?: 0
+                    val tot = valMap["TOT"]?.toIntOrNull() ?: valMap["SOLO"]?.toIntOrNull() ?: 0
                     val sacks = valMap["SACKS"]?.toDoubleOrNull() ?: 0.0
+
+                    val (cmp, att) = parseCompletionsAttempts(valMap)
 
                     val updatedLine = when (grpName) {
                         "passing" -> prevLine.copy(
                             passingYards = prevLine.passingYards + yds,
+                            completions = prevLine.completions + cmp,
+                            passAttempts = prevLine.passAttempts + att,
+                            passingTouchdowns = prevLine.passingTouchdowns + td,
                             touchdowns = prevLine.touchdowns + td,
                             interceptions = prevLine.interceptions + ints
                         )
                         "rushing" -> prevLine.copy(
                             rushingYards = prevLine.rushingYards + yds,
+                            rushingAttempts = prevLine.rushingAttempts + carries,
                             touchdowns = prevLine.touchdowns + td
                         )
                         "receiving" -> prevLine.copy(
                             receivingYards = prevLine.receivingYards + yds,
                             receptions = prevLine.receptions + rec,
+                            targets = prevLine.targets + tgts,
                             touchdowns = prevLine.touchdowns + td
                         )
                         "defensive" -> prevLine.copy(
                             tackles = prevLine.tackles + tot,
                             sacks = prevLine.sacks + sacks,
-                            interceptions = prevLine.interceptions + ints
+                            interceptions = prevLine.interceptions + ints,
+                            touchdowns = prevLine.touchdowns + td
                         )
-                        else -> prevLine.copy(touchdowns = prevLine.touchdowns + td)
+                        "interceptions" -> prevLine.copy(
+                            interceptions = prevLine.interceptions + ints,
+                            touchdowns = prevLine.touchdowns + td
+                        )
+                        else -> prevLine
                     }
 
-                    val tag = buildString {
-                        if (updatedLine.passingYards > 0) append("${updatedLine.passingYards} Yd Pase")
-                        if (updatedLine.rushingYards > 0) {
-                            if (isNotEmpty()) append(" • ")
-                            append("${updatedLine.rushingYards} Yd Corr")
-                        }
-                        if (updatedLine.receivingYards > 0) {
-                            if (isNotEmpty()) append(" • ")
-                            append("${updatedLine.receivingYards} Yd Rec")
-                        }
-                        if (updatedLine.touchdowns > 0) {
-                            if (isNotEmpty()) append(" • ")
-                            append("${updatedLine.touchdowns} TD")
-                        }
-                        if (isEmpty() && updatedLine.tackles > 0) {
-                            append("${updatedLine.tackles} Tck")
-                        }
-                    }
+                    val tag = buildAmericanHighlightTag(pos, updatedLine)
 
                     map[pId] = (existing ?: FeaturedPlayerSummary(
                         id = pId,
@@ -592,13 +801,20 @@ internal object AmericanFootballParser {
                     )).copy(
                         currentMatchStats = updatedLine,
                         highlightTag = tag,
-                        impactRankScore = updatedLine.impactScore,
+                        impactRankScore = updatedLine.impactScoreFor(pos),
                         seasonPassingYards = updatedLine.passingYards,
+                        seasonCompletions = updatedLine.completions,
+                        seasonPassAttempts = updatedLine.passAttempts,
+                        seasonPassingTouchdowns = updatedLine.passingTouchdowns,
                         seasonRushingYards = updatedLine.rushingYards,
+                        seasonRushingAttempts = updatedLine.rushingAttempts,
                         seasonReceivingYards = updatedLine.receivingYards,
+                        seasonReceptions = updatedLine.receptions,
+                        seasonTargets = updatedLine.targets,
                         seasonTouchdowns = updatedLine.touchdowns,
                         seasonTackles = updatedLine.tackles,
-                        seasonSacks = updatedLine.sacks
+                        seasonSacks = updatedLine.sacks,
+                        seasonInterceptions = updatedLine.interceptions
                     )
                 }
             }
@@ -606,6 +822,59 @@ internal object AmericanFootballParser {
 
         val all = map.values.toList()
         return all.filter { it.isHome } to all.filter { !it.isHome }
+    }
+
+    private fun parseCompletionsAttempts(valMap: Map<String, String>): Pair<Int, Int> {
+        val slashRaw = valMap["C/ATT"] ?: valMap["CMP/ATT"] ?: valMap["COMP/ATT"]
+        if (!slashRaw.isNullOrBlank() && slashRaw.contains("/")) {
+            val parts = slashRaw.split("/")
+            if (parts.size == 2) {
+                val c = parts[0].trim().toIntOrNull() ?: 0
+                val a = parts[1].trim().toIntOrNull() ?: 0
+                return c to a
+            }
+        }
+        val cmp = valMap["CMP"]?.toIntOrNull() ?: valMap["COMP"]?.toIntOrNull() ?: 0
+        val att = valMap["ATT"]?.toIntOrNull() ?: 0
+        return cmp to att
+    }
+
+    fun buildAmericanHighlightTag(position: String, line: PlayerMatchStatLine): String {
+        return when (resolveAmericanPosGroup(position, line)) {
+            AmericanFootballPosGroup.QB -> buildString {
+                append("${line.passingYards} Yd Pase")
+                if (line.passingTouchdowns > 0) append(" • ${line.passingTouchdowns} TD")
+                if (line.passAttempts > 0) append(" • ${String.format(Locale.US, "%.0f", line.completionPct)}%")
+            }
+            AmericanFootballPosGroup.SKILL_OFFENSE -> buildString {
+                if (line.rushingYards > 0) append("${line.rushingYards} Terr")
+                if (line.receivingYards > 0) {
+                    if (isNotEmpty()) append(" • ")
+                    append("${line.receivingYards} Rec")
+                }
+                if (line.receptions > 0) {
+                    if (isNotEmpty()) append(" • ")
+                    append("${line.receptions} Recep")
+                }
+                if (line.touchdowns > 0) {
+                    if (isNotEmpty()) append(" • ")
+                    append("${line.touchdowns} TD")
+                }
+            }
+            AmericanFootballPosGroup.DEFENSE -> buildString {
+                if (line.tackles > 0) append("${line.tackles} Tck")
+                if (line.sacks > 0.0) {
+                    if (isNotEmpty()) append(" • ")
+                    val sacksTxt = if (line.sacks % 1.0 == 0.0) "${line.sacks.toInt()}" else String.format(Locale.US, "%.1f", line.sacks)
+                    append("$sacksTxt Sck")
+                }
+                if (line.interceptions > 0) {
+                    if (isNotEmpty()) append(" • ")
+                    append("${line.interceptions} INT")
+                }
+            }
+            AmericanFootballPosGroup.SPECIAL_OTHER -> ""
+        }
     }
 
     fun parseRoster(body: String, team: TeamSummary, isHome: Boolean): List<FeaturedPlayerSummary> {
@@ -842,6 +1111,33 @@ internal object AmericanFootballParser {
         )
     }
 
+    fun parseNextUpcomingMatch(
+        body: String,
+        teamId: String,
+        leagueSlug: String,
+        parseIso: (String) -> Long?,
+        formatLocal: (String, Long) -> Pair<String, String>
+    ): FootballMatch? {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
+        val events = root.optJSONArray("events") ?: return null
+        val leagueName = SupportedLeagues.bySlug(leagueSlug).name
+        val now = System.currentTimeMillis()
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val comp = ev.optJSONArray("competitions")?.optJSONObject(0) ?: continue
+            val completed = comp.optJSONObject("status")?.optJSONObject("type")?.optBoolean("completed") == true
+            if (completed) continue
+            val dateIso = ev.optString("date")
+            val epochMs = parseIso(dateIso) ?: 0L
+            if (epochMs > 0L && epochMs < now - 6 * 3600_000L) continue
+            val parsed = parseScoreboardEvent(ev, leagueSlug, leagueName, parseIso, formatLocal)
+            if (parsed != null && (parsed.homeTeam.id == teamId || parsed.awayTeam.id == teamId)) {
+                return parsed
+            }
+        }
+        return null
+    }
+
     fun parseHeadToHead(
         root: JSONObject,
         currentEventId: String,
@@ -988,16 +1284,7 @@ internal object AmericanFootballParser {
         rawDetail: String,
         clockDisplay: String,
         localTime: String
-    ): String = when (status) {
-        MatchStatus.PRE -> "Programado $localTime"
-        MatchStatus.POST -> if (period > 4 || rawDetail.contains("OT", true)) "Finalizado (TE)" else "Finalizado"
-        MatchStatus.LIVE -> when {
-            rawDetail.contains("Halftime", true) -> "Medio Tiempo"
-            rawDetail.contains("End of", true) -> "Fin Q$period"
-            period > 4 -> "TE • $clockDisplay"
-            else -> "Q$period • $clockDisplay"
-        }
-    }
+    ): String = PlayByPlayTranslator.translateAmericanStatus(status, period, rawDetail, clockDisplay, localTime)
 
     private fun extractPlayoffStage(ev: JSONObject?, comp: JSONObject, header: JSONObject?): Pair<String, Boolean> {
         val candidates = listOfNotNull(

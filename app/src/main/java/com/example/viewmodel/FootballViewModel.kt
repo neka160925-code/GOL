@@ -4,7 +4,9 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.ai.MatchAiRepository
+import com.example.data.AMERICAN_DEFENSE_POSITIONS
 import com.example.data.AccuracySummaryStats
 import com.example.data.AiMatchAnalysis
 import com.example.data.AiPlayerProjection
@@ -18,6 +20,8 @@ import com.example.data.FavoriteTeamCalendarData
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
 import com.example.data.FootballRepository
+import com.example.data.GitHubAppUpdateInfo
+import com.example.data.GitHubUpdateRepository
 import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchChatMessage
@@ -26,15 +30,22 @@ import com.example.data.MatchStatus
 import com.example.data.ParlayLeg
 import com.example.data.PoissonPredictionEngine
 import com.example.data.SportMode
+import com.example.data.UpdateCheckOutcome
 import com.example.data.WhatIfSimulationResult
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
 import com.example.data.TeamPlayersOverview
 import com.example.data.TeamScheduledFixture
 import com.example.data.TeamSummary
+import com.example.data.Top3ComparisonAiResult
+import com.example.data.Top3MatchupBuilder
 import com.example.data.probabilityFor
+import com.example.data.local.AiPredictionCacheRepository
+import com.example.data.local.AppUpdatePreferencesRepository
+import com.example.data.local.AppUpdatePrefs
 import com.example.data.local.FavoritesPreferencesRepository
 import com.example.data.local.GolMetricsDatabase
+import com.example.data.local.MatchesCacheRepository
 import com.example.data.local.PredictionHistoryRepository
 import com.example.data.local.PredictionRecordEntity
 import com.example.notifications.LiveAlertMonitorService
@@ -69,7 +80,11 @@ enum class MatchStatusFilter(val label: String) {
 sealed interface AiAnalysisUiState {
     data object Idle : AiAnalysisUiState
     data object Loading : AiAnalysisUiState
-    data class Success(val analysis: AiMatchAnalysis) : AiAnalysisUiState
+    data class Success(
+        val analysis: AiMatchAnalysis,
+        val isFromCache: Boolean = false,
+        val cachedAtDisplay: String = ""
+    ) : AiAnalysisUiState
     data class Error(val message: String) : AiAnalysisUiState
 }
 
@@ -78,6 +93,13 @@ sealed interface PlayerAiUiState {
     data object Loading : PlayerAiUiState
     data class Success(val projection: AiPlayerProjection) : PlayerAiUiState
     data class Error(val message: String) : PlayerAiUiState
+}
+
+sealed interface Top3AiUiState {
+    data object Idle : Top3AiUiState
+    data object Loading : Top3AiUiState
+    data class Success(val result: Top3ComparisonAiResult) : Top3AiUiState
+    data class Error(val message: String) : Top3AiUiState
 }
 
 sealed interface WhatIfUiState {
@@ -93,6 +115,16 @@ sealed interface TeamAiSummaryUiState {
     data class Success(val summary: FavoriteTeamAiSummary) : TeamAiSummaryUiState
     data class Error(val message: String) : TeamAiSummaryUiState
 }
+
+data class AppUpdateUiState(
+    val configuredRepo: String = "",
+    val installedVersion: String = BuildConfig.VERSION_NAME,
+    val lastDownloadedTag: String = "",
+    val availableUpdate: GitHubAppUpdateInfo? = null,
+    val isDialogVisible: Boolean = false,
+    val isChecking: Boolean = false,
+    val statusMessage: String = ""
+)
 
 data class FavoritesCalendarUiState(
     val favoriteTeams: List<LeagueTeamOption> = emptyList(),
@@ -121,7 +153,9 @@ data class MatchesUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
-    val lastUpdatedText: String = ""
+    val lastUpdatedText: String = "",
+    val isShowingCachedData: Boolean = false,
+    val cachedDataTimestampText: String = ""
 ) {
     private fun isFavoriteMatch(match: FootballMatch): Boolean =
         match.homeTeam.id in favoriteTeamIds ||
@@ -233,6 +267,7 @@ data class MatchDetailUiState(
     val lastUpdatedText: String = "",
     val aiState: AiAnalysisUiState = AiAnalysisUiState.Idle,
     val playerAiStates: Map<String, PlayerAiUiState> = emptyMap(),
+    val top3AiState: Top3AiUiState = Top3AiUiState.Idle,
     val chatMessages: List<MatchChatMessage> = emptyList(),
     val isChatLoading: Boolean = false,
     val chatError: String? = null,
@@ -246,7 +281,9 @@ data class LiveMatchesUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val errorMessage: String? = null,
-    val lastUpdatedText: String = ""
+    val lastUpdatedText: String = "",
+    val isShowingCachedData: Boolean = false,
+    val cachedDataTimestampText: String = ""
 )
 
 data class StandingsUiState(
@@ -281,7 +318,7 @@ enum class PlayerPositionFilter(val label: String) {
     QB("QB"),
     RB("RB"),
     WR_TE("WR / TE"),
-    DEF_K("DEF / K");
+    DEF_K("Defensiva");
 
     companion object {
         fun entriesForSport(sport: SportMode): List<PlayerPositionFilter> = when (sport) {
@@ -302,7 +339,8 @@ data class PlayersUiState(
     val searchQuery: String = "",
     val isLoadingTeams: Boolean = false,
     val isLoadingPlayers: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val playerAiStates: Map<String, PlayerAiUiState> = emptyMap()
 ) {
     val filteredPlayers: List<FeaturedPlayerSummary>
         get() {
@@ -322,10 +360,7 @@ data class PlayersUiState(
                     PlayerPositionFilter.QB -> posUpper == "QB"
                     PlayerPositionFilter.RB -> posUpper in setOf("RB", "FB", "HB")
                     PlayerPositionFilter.WR_TE -> posUpper in setOf("WR", "TE")
-                    PlayerPositionFilter.DEF_K -> posUpper in setOf(
-                        "DEF", "DL", "DE", "DT", "NT", "LB", "ILB", "OLB", "MLB",
-                        "DB", "CB", "S", "SS", "FS", "K", "PK", "P", "LS"
-                    )
+                    PlayerPositionFilter.DEF_K -> posUpper in AMERICAN_DEFENSE_POSITIONS
                 }
                 val matchesQuery = q.isEmpty() ||
                     player.name.contains(q, ignoreCase = true) ||
@@ -345,6 +380,10 @@ class FootballViewModel(
     private val americanRepository: AmericanFootballRepository = AmericanFootballRepository()
     private val aiRepository: MatchAiRepository = MatchAiRepository()
     private val favoritesRepository = FavoritesPreferencesRepository(application)
+    private val matchesCacheRepository = MatchesCacheRepository(application)
+    private val aiCacheRepository = AiPredictionCacheRepository(application)
+    private val appUpdateRepository = GitHubUpdateRepository()
+    private val appUpdatePrefsRepository = AppUpdatePreferencesRepository(application)
     private val historyRepository = PredictionHistoryRepository(
         dao = GolMetricsDatabase.getInstance(application).predictionRecordDao(),
         footballRepository = repository,
@@ -355,10 +394,14 @@ class FootballViewModel(
 
     companion object {
         private const val TAG = "FootballViewModel"
-        private const val LIVE_DETAIL_POLL_MS = 15_000L
-        private const val LIVE_LIST_POLL_MS = 10_000L
-        private const val LIVE_CENTER_POLL_MS = 10_000L
-        private const val INSTANT_ALERTS_POLL_MS = 6_000L
+        const val LIVE_POLL_INTERVAL_MS = 35_000L
+        private const val ROUTE_MATCHES = "matches"
+        private const val ROUTE_LIVE = "live"
+        private const val ROUTE_FAVORITES_CALENDAR = "favorites_calendar"
+        private const val ROUTE_PREDICTOR = "predictor"
+        private const val ROUTE_PLAYERS = "players"
+        private const val ROUTE_STANDINGS = "standings"
+        private const val ROUTE_MATCH_DETAIL = "match_detail"
     }
 
     val alertPreferences: StateFlow<AlertPreferences> = favoritesRepository.preferencesFlow
@@ -377,7 +420,7 @@ class FootballViewModel(
     private val _matchesState = MutableStateFlow(MatchesUiState())
     val matchesState: StateFlow<MatchesUiState> = _matchesState.asStateFlow()
 
-    private val _liveMatchesState = MutableStateFlow(LiveMatchesUiState())
+    private val _liveMatchesState = MutableStateFlow(LiveMatchesUiState(isLoading = false))
     val liveMatchesState: StateFlow<LiveMatchesUiState> = _liveMatchesState.asStateFlow()
 
     private val _detailState = MutableStateFlow(MatchDetailUiState())
@@ -404,7 +447,17 @@ class FootballViewModel(
     private val _favoritesCalendarState = MutableStateFlow(FavoritesCalendarUiState())
     val favoritesCalendarState: StateFlow<FavoritesCalendarUiState> = _favoritesCalendarState.asStateFlow()
 
+    private val _appUpdateState = MutableStateFlow(
+        AppUpdateUiState(
+            configuredRepo = readBuildConfigGithubRepo(),
+            installedVersion = BuildConfig.VERSION_NAME
+        )
+    )
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
     private var matchesLoadJob: Job? = null
+    private var liveLoadJob: Job? = null
+    private var detailLoadJob: Job? = null
     private var matchesSearchJob: Job? = null
     private var favoritesSearchJob: Job? = null
     private val favoriteCalendarJobs = mutableMapOf<String, Job>()
@@ -416,14 +469,26 @@ class FootballViewModel(
     private var liveCenterPollingJob: Job? = null
     private var detailPollingJob: Job? = null
     private var detailAiJob: Job? = null
+    private var top3AiJob: Job? = null
     private var matchChatJob: Job? = null
     private var whatIfJob: Job? = null
     private val playerAiJobs = mutableMapOf<String, Job>()
+    private val standalonePlayerAiJobs = mutableMapOf<String, Job>()
     private var labAiJob: Job? = null
     private var playersJob: Job? = null
     private var instantAlertsJob: Job? = null
+
     @Volatile
     private var latestAlertPrefs: AlertPreferences = AlertPreferences()
+
+    @Volatile
+    private var isForegroundResumed: Boolean = true
+
+    @Volatile
+    private var currentRoute: String = ROUTE_MATCHES
+
+    private var hasLoadedLiveForCurrentSport: Boolean = false
+    private var loadedMatchesScopeKey: String? = null
 
     init {
         viewModelScope.launch {
@@ -436,8 +501,12 @@ class FootballViewModel(
                         scheduledAlertMatchIds = prefs.scheduledAlertMatchIds
                     )
                 }
-                syncFavoriteTeamsCalendars(prefs.favoriteTeamsMeta)
+                syncFavoriteTeamsMetadata(prefs.favoriteTeamsMeta)
+                if (currentRoute == ROUTE_FAVORITES_CALENDAR) {
+                    syncFavoriteTeamsCalendars(prefs.favoriteTeamsMeta)
+                }
                 syncBackgroundAlertService(prefs)
+                evaluatePollingState()
             }
         }
         viewModelScope.launch {
@@ -448,17 +517,278 @@ class FootballViewModel(
                 }
             }
         }
-        startInstantAlertsWatcher()
-        loadMatches(showFullLoader = true)
-        loadLiveMatches(showFullLoader = true)
-        loadStandings("esp.1")
-        loadPredictorLeague("esp.1")
-        loadPlayersLeague("esp.1")
+        viewModelScope.launch {
+            appUpdatePrefsRepository.prefsFlow.collect { updPrefs ->
+                val effectiveRepo = resolveEffectiveGithubRepo(updPrefs)
+                _appUpdateState.update {
+                    it.copy(
+                        configuredRepo = effectiveRepo,
+                        lastDownloadedTag = updPrefs.lastDownloadedTag
+                    )
+                }
+            }
+        }
+        // Verificación silenciosa de actualización en GitHub Releases al iniciar
+        checkForAppUpdate(silent = true)
+        // Carga inicial bajo demanda: únicamente la pestaña principal del deporte activo
+        loadMatches(showFullLoader = true, forceRefresh = false)
+    }
+
+    private fun readBuildConfigGithubRepo(): String {
+        val raw = runCatching {
+            BuildConfig::class.java.getField("GITHUB_RELEASES_REPO").get(null) as? String
+        }.getOrNull().orEmpty().trim()
+        return if (raw.isBlank() || raw.equals(GitHubUpdateRepository.DEFAULT_GITHUB_BASE_URL, ignoreCase = true)) {
+            GitHubUpdateRepository.DEFAULT_GITHUB_REPO_URL
+        } else {
+            raw
+        }
+    }
+
+    private fun resolveEffectiveGithubRepo(prefs: AppUpdatePrefs): String {
+        val saved = prefs.githubRepoSlug.trim()
+        return if (saved.isBlank() || saved.equals(GitHubUpdateRepository.DEFAULT_GITHUB_BASE_URL, ignoreCase = true)) {
+            readBuildConfigGithubRepo()
+        } else {
+            saved
+        }
+    }
+
+    fun checkForAppUpdate(silent: Boolean = false) {
+        viewModelScope.launch {
+            val prefs = appUpdatePrefsRepository.getSnapshot()
+            val repo = resolveEffectiveGithubRepo(prefs)
+            if (repo.isBlank()) {
+                if (!silent) {
+                    _appUpdateState.update {
+                        it.copy(
+                            isChecking = false,
+                            statusMessage = "Ingresa tu repositorio de GitHub (ej. neka160925-code/GOL) para verificar."
+                        )
+                    }
+                }
+                return@launch
+            }
+            if (!silent) {
+                _appUpdateState.update { it.copy(isChecking = true, statusMessage = "") }
+            }
+            when (
+                val outcome = appUpdateRepository.checkForUpdate(
+                    repoOrUrl = repo,
+                    installedVersionName = BuildConfig.VERSION_NAME,
+                    lastDownloadedTag = prefs.lastDownloadedTag
+                )
+            ) {
+                is UpdateCheckOutcome.UpdateAvailable -> {
+                    _appUpdateState.update {
+                        it.copy(
+                            configuredRepo = repo,
+                            lastDownloadedTag = prefs.lastDownloadedTag,
+                            availableUpdate = outcome.info,
+                            isDialogVisible = true,
+                            isChecking = false,
+                            statusMessage = "Nueva versión disponible: ${outcome.info.tagName}"
+                        )
+                    }
+                }
+                is UpdateCheckOutcome.UpToDate -> {
+                    if (!silent) {
+                        _appUpdateState.update {
+                            it.copy(
+                                isChecking = false,
+                                statusMessage = "Ya estás al día (${outcome.latestTag})."
+                            )
+                        }
+                    }
+                }
+                is UpdateCheckOutcome.NotConfigured -> {
+                    if (!silent) {
+                        _appUpdateState.update {
+                            it.copy(
+                                isChecking = false,
+                                statusMessage = "Agrega tu repositorio al enlace (ej. https://github.com/neka160925-code/GOL)."
+                            )
+                        }
+                    }
+                }
+                is UpdateCheckOutcome.Failed -> {
+                    if (!silent) {
+                        _appUpdateState.update {
+                            it.copy(
+                                isChecking = false,
+                                statusMessage = "No se pudo consultar GitHub Releases (${outcome.reason})."
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun saveGithubRepoAndCheckUpdate(repoInput: String) {
+        val normalized = GitHubUpdateRepository.normalizeRepoDisplay(repoInput)
+        viewModelScope.launch {
+            appUpdatePrefsRepository.saveGithubRepoSlug(normalized)
+            _appUpdateState.update { it.copy(configuredRepo = normalized) }
+            checkForAppUpdate(silent = false)
+        }
+    }
+
+    fun dismissAppUpdateDialog() {
+        _appUpdateState.update { it.copy(isDialogVisible = false) }
+    }
+
+    fun acknowledgeAndStartUpdateDownload() {
+        val tag = _appUpdateState.value.availableUpdate?.tagName.orEmpty()
+        _appUpdateState.update {
+            it.copy(
+                isDialogVisible = false,
+                lastDownloadedTag = tag.ifBlank { it.lastDownloadedTag }
+            )
+        }
+        if (tag.isNotBlank()) {
+            viewModelScope.launch {
+                appUpdatePrefsRepository.saveLastDownloadedTag(tag)
+            }
+        }
+    }
+
+    fun setForegroundResumed(resumed: Boolean) {
+        if (isForegroundResumed == resumed) return
+        isForegroundResumed = resumed
+        evaluatePollingState()
+    }
+
+    fun onRouteChanged(route: String) {
+        if (currentRoute == route) return
+        currentRoute = route
+        ensureTabDataLoadedForCurrentSport(route)
+        evaluatePollingState()
+    }
+
+    private fun ensureTabDataLoadedForCurrentSport(route: String) {
+        val activeSport = _selectedSport.value
+        val defaultLeagueSlug = if (activeSport == SportMode.AMERICAN_FOOTBALL) "nfl" else "esp.1"
+        when (route) {
+            ROUTE_MATCHES -> {
+                val scopeKey = "${activeSport.name}_${_matchesState.value.selectedLeagueSlug}_${_matchesState.value.selectedDateOption.name}"
+                if ((_matchesState.value.selectedSport != activeSport || loadedMatchesScopeKey != scopeKey) &&
+                    matchesLoadJob?.isActive != true
+                ) {
+                    loadMatches(showFullLoader = _matchesState.value.matches.isEmpty(), forceRefresh = false)
+                }
+            }
+            ROUTE_LIVE -> {
+                if ((_liveMatchesState.value.selectedSport != activeSport || !hasLoadedLiveForCurrentSport) &&
+                    liveLoadJob?.isActive != true
+                ) {
+                    loadLiveMatches(showFullLoader = _liveMatchesState.value.matches.isEmpty())
+                }
+            }
+            ROUTE_FAVORITES_CALENDAR -> {
+                syncFavoriteTeamsCalendars(latestAlertPrefs.favoriteTeamsMeta)
+            }
+            ROUTE_STANDINGS -> {
+                if ((_standingsState.value.selectedSport != activeSport || _standingsState.value.rows.isEmpty()) &&
+                    standingsJob?.isActive != true
+                ) {
+                    val slug = if (_standingsState.value.selectedSport == activeSport) {
+                        _standingsState.value.selectedLeagueSlug
+                    } else defaultLeagueSlug
+                    loadStandings(slug)
+                }
+            }
+            ROUTE_PREDICTOR -> {
+                if ((_predictorState.value.selectedSport != activeSport || _predictorState.value.teams.isEmpty()) &&
+                    predictorJob?.isActive != true
+                ) {
+                    val slug = if (_predictorState.value.selectedSport == activeSport) {
+                        _predictorState.value.selectedLeagueSlug
+                    } else defaultLeagueSlug
+                    loadPredictorLeague(slug)
+                }
+            }
+            ROUTE_PLAYERS -> {
+                if ((_playersState.value.selectedSport != activeSport || _playersState.value.teams.isEmpty()) &&
+                    playersJob?.isActive != true
+                ) {
+                    val slug = if (_playersState.value.selectedSport == activeSport) {
+                        _playersState.value.selectedLeagueSlug
+                    } else defaultLeagueSlug
+                    loadPlayersLeague(slug)
+                }
+            }
+        }
+    }
+
+    private fun evaluatePollingState() {
+        val resumed = isForegroundResumed
+        val route = currentRoute
+        val sport = _selectedSport.value
+
+        // 1. Lista principal de partidos: solo si está en primer plano, en pestaña Partidos y hay al menos 1 partido EN VIVO
+        val matchesHasLive = _matchesState.value.matches.any { it.status == MatchStatus.LIVE }
+        if (resumed && route == ROUTE_MATCHES && matchesHasLive) {
+            startListPollingIfNeeded(sport)
+        } else {
+            listPollingJob?.cancel()
+            listPollingJob = null
+        }
+
+        // 2. Centro En Vivo: solo si está en primer plano, en pestaña En Vivo y hay al menos 1 partido EN VIVO
+        val liveCenterHasLive = _liveMatchesState.value.matches.any { it.status == MatchStatus.LIVE }
+        if (resumed && route == ROUTE_LIVE && liveCenterHasLive) {
+            startLiveCenterPollingIfNeeded(sport)
+        } else {
+            liveCenterPollingJob?.cancel()
+            liveCenterPollingJob = null
+        }
+
+        // 3. Detalle del partido: solo si está en primer plano, en Detalle y ese partido está EN VIVO
+        val detailMatch = _detailState.value.match
+        if (resumed && route == ROUTE_MATCH_DETAIL && detailMatch != null && detailMatch.status == MatchStatus.LIVE) {
+            startDetailPollingIfNeeded(detailMatch.leagueSlug, detailMatch.id)
+        } else {
+            detailPollingJob?.cancel()
+            detailPollingJob = null
+        }
+
+        // 4. Vigilante de alertas instantáneas en primer plano: solo deporte activo, cada 35s y si hay partidos en vivo o próximos al arranque
+        val prefs = latestAlertPrefs
+        val hasAlertTargets = prefs.favoriteTeamIds.isNotEmpty() ||
+            prefs.favoriteLeagueSlugs.isNotEmpty() ||
+            (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
+        val nowMs = System.currentTimeMillis()
+        val hasNearKickoffMatch = _matchesState.value.matches.any { match ->
+            match.status == MatchStatus.PRE &&
+                match.dateEpochMs > 0L &&
+                kotlin.math.abs(match.dateEpochMs - nowMs) <= 15 * 60_000L
+        }
+        val hasActiveLiveAnywhere = matchesHasLive || liveCenterHasLive || detailMatch?.status == MatchStatus.LIVE
+        if (resumed && prefs.notificationsEnabled && hasAlertTargets && (hasActiveLiveAnywhere || hasNearKickoffMatch)) {
+            startInstantAlertsWatcherIfNeeded(sport)
+        } else {
+            instantAlertsJob?.cancel()
+            instantAlertsJob = null
+        }
     }
 
     fun selectSport(sport: SportMode) {
         if (_selectedSport.value == sport) return
+        matchesLoadJob?.cancel()
+        liveLoadJob?.cancel()
+        standingsJob?.cancel()
+        predictorJob?.cancel()
+        playersJob?.cancel()
+        listPollingJob?.cancel()
+        liveCenterPollingJob?.cancel()
+        instantAlertsJob?.cancel()
+        matchesSearchJob?.cancel()
+
         _selectedSport.value = sport
+        hasLoadedLiveForCurrentSport = false
+        loadedMatchesScopeKey = null
+
         val defaultAllSlug = SupportedLeagues.allChipFor(sport).slug
         val defaultLeagueSlug = if (sport == SportMode.AMERICAN_FOOTBALL) "nfl" else "esp.1"
 
@@ -470,16 +800,22 @@ class FootballViewModel(
                 selectedStatusFilter = MatchStatusFilter.ALL,
                 searchQuery = "",
                 matches = emptyList(),
-                isLoading = true,
-                errorMessage = null
+                isLoading = currentRoute == ROUTE_MATCHES,
+                isRefreshing = false,
+                errorMessage = null,
+                isShowingCachedData = false,
+                cachedDataTimestampText = ""
             )
         }
         _liveMatchesState.update {
             it.copy(
                 selectedSport = sport,
                 matches = emptyList(),
-                isLoading = true,
-                errorMessage = null
+                isLoading = currentRoute == ROUTE_LIVE,
+                isRefreshing = false,
+                errorMessage = null,
+                isShowingCachedData = false,
+                cachedDataTimestampText = ""
             )
         }
         _standingsState.update {
@@ -488,7 +824,7 @@ class FootballViewModel(
                 selectedLeagueCategory = LeagueCategory.ALL,
                 selectedLeagueSlug = defaultLeagueSlug,
                 rows = emptyList(),
-                isLoading = true,
+                isLoading = currentRoute == ROUTE_STANDINGS,
                 errorMessage = null
             )
         }
@@ -502,10 +838,12 @@ class FootballViewModel(
                 awayTeam = null,
                 simulatedMatch = null,
                 aiState = AiAnalysisUiState.Idle,
-                isLoadingTeams = true,
+                isLoadingTeams = currentRoute == ROUTE_PREDICTOR,
                 errorMessage = null
             )
         }
+        standalonePlayerAiJobs.values.forEach { it.cancel() }
+        standalonePlayerAiJobs.clear()
         _playersState.update {
             it.copy(
                 selectedSport = sport,
@@ -516,19 +854,17 @@ class FootballViewModel(
                 overview = null,
                 positionFilter = PlayerPositionFilter.ALL,
                 searchQuery = "",
-                isLoadingTeams = true,
-                isLoadingPlayers = true,
-                errorMessage = null
+                isLoadingTeams = currentRoute == ROUTE_PLAYERS,
+                isLoadingPlayers = currentRoute == ROUTE_PLAYERS,
+                errorMessage = null,
+                playerAiStates = emptyMap()
             )
         }
         _parlayCandidatePool.value = emptyList()
 
-        loadMatches(showFullLoader = true)
-        loadLiveMatches(showFullLoader = true)
-        loadStandings(defaultLeagueSlug)
-        loadPredictorLeague(defaultLeagueSlug)
-        loadPlayersLeague(defaultLeagueSlug)
-        ensureParlayCandidatesLoaded(forceRefresh = true)
+        // Cargar bajo demanda únicamente la pestaña activa
+        ensureTabDataLoadedForCurrentSport(currentRoute)
+        evaluatePollingState()
     }
 
     fun selectMatchesLeagueCategory(category: LeagueCategory) {
@@ -681,7 +1017,7 @@ class FootballViewModel(
         }
     }
 
-    private fun syncFavoriteTeamsCalendars(favoriteTeams: List<LeagueTeamOption>) {
+    private fun syncFavoriteTeamsMetadata(favoriteTeams: List<LeagueTeamOption>) {
         val favIds = favoriteTeams.map { it.teamId }.toSet()
         _favoritesCalendarState.update { current ->
             current.copy(
@@ -696,9 +1032,13 @@ class FootballViewModel(
                 favoriteAiJobs.remove(id)?.cancel()
             }
         }
+    }
+
+    private fun syncFavoriteTeamsCalendars(favoriteTeams: List<LeagueTeamOption>) {
+        syncFavoriteTeamsMetadata(favoriteTeams)
         favoriteTeams.forEach { team ->
             val existing = _favoritesCalendarState.value.calendarsByTeamId[team.teamId]
-            if (existing == null) {
+            if (existing == null && favoriteCalendarJobs[team.teamId]?.isActive != true) {
                 loadFavoriteTeamCalendar(team)
             }
         }
@@ -772,13 +1112,23 @@ class FootballViewModel(
             }
             return
         }
+        val activeSport = _selectedSport.value
         favoritesSearchJob = viewModelScope.launch {
             _favoritesCalendarState.update { it.copy(isSearchingClubs = true) }
             delay(280)
             try {
-                val pool = (_matchesState.value.matches + _liveMatchesState.value.matches + _matchesState.value.upcomingSearchMatches)
-                    .distinctBy { it.id }
-                val results = repository.searchTeamsWorldwide(trimmed, pool)
+                val results = if (activeSport == SportMode.AMERICAN_FOOTBALL) {
+                    val nfl = runCatching { americanRepository.fetchLeagueTeams("nfl") }.getOrDefault(emptyList())
+                    val ncaa = runCatching { americanRepository.fetchLeagueTeams("college-football") }.getOrDefault(emptyList())
+                    (nfl + ncaa).filter {
+                        it.name.contains(trimmed, ignoreCase = true) ||
+                            it.shortName.contains(trimmed, ignoreCase = true)
+                    }.distinctBy { it.teamId }.take(20)
+                } else {
+                    val pool = (_matchesState.value.matches + _liveMatchesState.value.matches + _matchesState.value.upcomingSearchMatches)
+                        .distinctBy { it.id }
+                    repository.searchTeamsWorldwide(trimmed, pool)
+                }
                 _favoritesCalendarState.update {
                     it.copy(clubSearchResults = results, isSearchingClubs = false)
                 }
@@ -880,7 +1230,10 @@ class FootballViewModel(
     }
 
     fun refreshMatches() {
-        loadMatches(showFullLoader = _matchesState.value.matches.isEmpty())
+        loadMatches(
+            showFullLoader = _matchesState.value.matches.isEmpty(),
+            forceRefresh = true
+        )
     }
 
     fun refreshLiveMatches() {
@@ -888,9 +1241,11 @@ class FootballViewModel(
     }
 
     private fun loadLiveMatches(showFullLoader: Boolean) {
+        liveLoadJob?.cancel()
         liveCenterPollingJob?.cancel()
+        liveCenterPollingJob = null
         val targetSport = _selectedSport.value
-        liveCenterPollingJob = viewModelScope.launch {
+        liveLoadJob = viewModelScope.launch {
             _liveMatchesState.update {
                 it.copy(
                     selectedSport = targetSport,
@@ -905,7 +1260,9 @@ class FootballViewModel(
                 } else {
                     repository.fetchLiveMatchesAllLeagues()
                 }
-                if (_selectedSport.value == targetSport) {
+                if (_selectedSport.value != targetSport) return@launch
+                hasLoadedLiveForCurrentSport = true
+                if (liveList.isNotEmpty()) {
                     alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
                     _liveMatchesState.update {
                         it.copy(
@@ -913,8 +1270,36 @@ class FootballViewModel(
                             isLoading = false,
                             isRefreshing = false,
                             errorMessage = null,
-                            lastUpdatedText = nowTimeString()
+                            lastUpdatedText = nowTimeString(),
+                            isShowingCachedData = false,
+                            cachedDataTimestampText = ""
                         )
+                    }
+                } else {
+                    val cachedLive = matchesCacheRepository.loadLiveFallback(targetSport)
+                    if (cachedLive != null && cachedLive.matches.isNotEmpty()) {
+                        _liveMatchesState.update {
+                            it.copy(
+                                matches = cachedLive.matches,
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null,
+                                isShowingCachedData = true,
+                                cachedDataTimestampText = cachedLive.savedAtDisplay
+                            )
+                        }
+                    } else {
+                        _liveMatchesState.update {
+                            it.copy(
+                                matches = emptyList(),
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null,
+                                lastUpdatedText = nowTimeString(),
+                                isShowingCachedData = false,
+                                cachedDataTimestampText = ""
+                            )
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -922,19 +1307,44 @@ class FootballViewModel(
             } catch (e: Exception) {
                 Log.e(TAG, "Error loading live matches", e)
                 if (_selectedSport.value == targetSport) {
+                    val cachedLive = matchesCacheRepository.loadLiveFallback(targetSport)
+                    val fallbackList = _liveMatchesState.value.matches.ifEmpty { cachedLive?.matches.orEmpty() }
                     _liveMatchesState.update {
                         it.copy(
+                            matches = fallbackList,
                             isLoading = false,
                             isRefreshing = false,
-                            errorMessage = "No pudimos actualizar los partidos en vivo."
+                            errorMessage = if (fallbackList.isEmpty()) "No pudimos actualizar los partidos en vivo." else null,
+                            isShowingCachedData = fallbackList.isNotEmpty(),
+                            cachedDataTimestampText = cachedLive?.savedAtDisplay ?: it.cachedDataTimestampText
                         )
                     }
                 }
             }
+            evaluatePollingState()
+        }
+    }
 
-            // Keep refreshing live center automatically every 10s
-            while (isActive && _selectedSport.value == targetSport) {
-                delay(LIVE_CENTER_POLL_MS)
+    private fun startLiveCenterPollingIfNeeded(targetSport: SportMode) {
+        if (liveCenterPollingJob?.isActive == true) return
+        if (!isForegroundResumed || currentRoute != ROUTE_LIVE) return
+        if (_liveMatchesState.value.matches.none { it.status == MatchStatus.LIVE }) return
+
+        liveCenterPollingJob = viewModelScope.launch {
+            while (
+                isActive &&
+                isForegroundResumed &&
+                currentRoute == ROUTE_LIVE &&
+                _selectedSport.value == targetSport &&
+                _liveMatchesState.value.matches.any { it.status == MatchStatus.LIVE }
+            ) {
+                delay(LIVE_POLL_INTERVAL_MS)
+                if (!isForegroundResumed || currentRoute != ROUTE_LIVE || _selectedSport.value != targetSport) {
+                    break
+                }
+                if (_liveMatchesState.value.matches.none { it.status == MatchStatus.LIVE }) {
+                    break
+                }
                 try {
                     _liveMatchesState.update { it.copy(isRefreshing = true) }
                     val liveList = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
@@ -949,8 +1359,13 @@ class FootballViewModel(
                                 matches = liveList,
                                 isRefreshing = false,
                                 errorMessage = null,
-                                lastUpdatedText = nowTimeString()
+                                lastUpdatedText = nowTimeString(),
+                                isShowingCachedData = false,
+                                cachedDataTimestampText = ""
                             )
+                        }
+                        if (liveList.none { it.status == MatchStatus.LIVE }) {
+                            break
                         }
                     }
                 } catch (e: CancellationException) {
@@ -963,11 +1378,38 @@ class FootballViewModel(
         }
     }
 
-    private fun loadMatches(showFullLoader: Boolean) {
+    private fun loadMatches(showFullLoader: Boolean, forceRefresh: Boolean = false) {
         listPollingJob?.cancel()
+        listPollingJob = null
         matchesLoadJob?.cancel()
         val targetSport = _selectedSport.value
+        val league = _matchesState.value.selectedLeagueSlug
+        val dateOpt = _matchesState.value.selectedDateOption
+        val scopeKey = "${targetSport.name}_${league}_${dateOpt.name}"
+
         matchesLoadJob = viewModelScope.launch {
+            if (!forceRefresh) {
+                // Regla 3: Caché local de horarios y resultados durante 4 horas para programados y finalizados
+                val freshCache = matchesCacheRepository.loadFreshScheduleCache(targetSport, league, dateOpt)
+                if (freshCache != null && freshCache.matches.isNotEmpty() && _selectedSport.value == targetSport) {
+                    loadedMatchesScopeKey = scopeKey
+                    _matchesState.update {
+                        it.copy(
+                            selectedSport = targetSport,
+                            matches = freshCache.matches,
+                            isLoading = false,
+                            isRefreshing = false,
+                            errorMessage = null,
+                            lastUpdatedText = "Caché 4h (${freshCache.savedAtDisplay})",
+                            isShowingCachedData = false,
+                            cachedDataTimestampText = ""
+                        )
+                    }
+                    evaluatePollingState()
+                    return@launch
+                }
+            }
+
             _matchesState.update {
                 it.copy(
                     selectedSport = targetSport,
@@ -977,52 +1419,112 @@ class FootballViewModel(
                 )
             }
             try {
-                val league = _matchesState.value.selectedLeagueSlug
-                val dateOpt = _matchesState.value.selectedDateOption
                 val fetched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
                     americanRepository.fetchMatches(league, dateOpt)
                 } else {
                     repository.fetchMatches(league, dateOpt)
                 }
                 if (_selectedSport.value != targetSport) return@launch
-                alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
-                runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
-                _matchesState.update {
-                    it.copy(
-                        matches = fetched,
-                        isLoading = false,
-                        isRefreshing = false,
-                        errorMessage = null,
-                        lastUpdatedText = nowTimeString()
-                    )
+                loadedMatchesScopeKey = scopeKey
+                if (fetched.isNotEmpty()) {
+                    matchesCacheRepository.saveMatches(targetSport, league, dateOpt, fetched)
+                    alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
+                    runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
+                    _matchesState.update {
+                        it.copy(
+                            matches = fetched,
+                            isLoading = false,
+                            isRefreshing = false,
+                            errorMessage = null,
+                            lastUpdatedText = nowTimeString(),
+                            isShowingCachedData = false,
+                            cachedDataTimestampText = ""
+                        )
+                    }
+                } else {
+                    val cached = matchesCacheRepository.loadMatches(targetSport, league, dateOpt)
+                    if (cached != null && cached.matches.isNotEmpty()) {
+                        _matchesState.update {
+                            it.copy(
+                                matches = cached.matches,
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null,
+                                isShowingCachedData = true,
+                                cachedDataTimestampText = cached.savedAtDisplay
+                            )
+                        }
+                    } else {
+                        _matchesState.update {
+                            it.copy(
+                                matches = emptyList(),
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null,
+                                lastUpdatedText = nowTimeString(),
+                                isShowingCachedData = false,
+                                cachedDataTimestampText = ""
+                            )
+                        }
+                    }
                 }
-                startListPollingIfNeeded()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error loading matches", e)
                 if (_selectedSport.value == targetSport) {
-                    _matchesState.update {
-                        it.copy(
-                            isLoading = false,
-                            isRefreshing = false,
-                            errorMessage = "No pudimos cargar los partidos. Verifica tu conexión."
-                        )
+                    val cached = matchesCacheRepository.loadMatches(targetSport, league, dateOpt)
+                    val existingForSameScope = _matchesState.value.matches.takeIf {
+                        !showFullLoader && _matchesState.value.selectedLeagueSlug == league
+                    }
+                    val fallbackMatches = cached?.matches?.takeIf { it.isNotEmpty() } ?: existingForSameScope.orEmpty()
+                    if (fallbackMatches.isNotEmpty()) {
+                        _matchesState.update {
+                            it.copy(
+                                matches = fallbackMatches,
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = null,
+                                isShowingCachedData = true,
+                                cachedDataTimestampText = cached?.savedAtDisplay ?: it.cachedDataTimestampText.ifBlank { "reciente" }
+                            )
+                        }
+                    } else {
+                        _matchesState.update {
+                            it.copy(
+                                isLoading = false,
+                                isRefreshing = false,
+                                errorMessage = "No pudimos cargar los partidos. Verifica tu conexión.",
+                                isShowingCachedData = false
+                            )
+                        }
                     }
                 }
             }
+            evaluatePollingState()
         }
     }
 
-    private fun startListPollingIfNeeded() {
-        listPollingJob?.cancel()
-        val hasLiveOrToday = _matchesState.value.selectedDateOption == DateFilterOption.TODAY
-        if (!hasLiveOrToday) return
-        val targetSport = _selectedSport.value
+    private fun startListPollingIfNeeded(targetSport: SportMode) {
+        if (listPollingJob?.isActive == true) return
+        if (!isForegroundResumed || currentRoute != ROUTE_MATCHES) return
+        if (_matchesState.value.matches.none { it.status == MatchStatus.LIVE }) return
 
         listPollingJob = viewModelScope.launch {
-            while (isActive && _selectedSport.value == targetSport) {
-                delay(LIVE_LIST_POLL_MS)
+            while (
+                isActive &&
+                isForegroundResumed &&
+                currentRoute == ROUTE_MATCHES &&
+                _selectedSport.value == targetSport &&
+                _matchesState.value.matches.any { it.status == MatchStatus.LIVE }
+            ) {
+                delay(LIVE_POLL_INTERVAL_MS)
+                if (!isForegroundResumed || currentRoute != ROUTE_MATCHES || _selectedSport.value != targetSport) {
+                    break
+                }
+                if (_matchesState.value.matches.none { it.status == MatchStatus.LIVE }) {
+                    break
+                }
                 try {
                     val league = _matchesState.value.selectedLeagueSlug
                     val dateOpt = _matchesState.value.selectedDateOption
@@ -1032,13 +1534,19 @@ class FootballViewModel(
                         repository.fetchMatches(league, dateOpt)
                     }
                     if (fetched.isNotEmpty() && _selectedSport.value == targetSport) {
+                        matchesCacheRepository.saveMatches(targetSport, league, dateOpt, fetched)
                         alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
                         runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
                         _matchesState.update {
                             it.copy(
                                 matches = fetched,
-                                lastUpdatedText = nowTimeString()
+                                lastUpdatedText = nowTimeString(),
+                                isShowingCachedData = false,
+                                cachedDataTimestampText = ""
                             )
+                        }
+                        if (fetched.none { it.status == MatchStatus.LIVE }) {
+                            break
                         }
                     }
                 } catch (e: CancellationException) {
@@ -1051,8 +1559,10 @@ class FootballViewModel(
     }
 
     fun openMatchDetail(match: FootballMatch) {
+        detailLoadJob?.cancel()
         detailPollingJob?.cancel()
         detailAiJob?.cancel()
+        top3AiJob?.cancel()
         matchChatJob?.cancel()
         whatIfJob?.cancel()
         playerAiJobs.values.forEach { it.cancel() }
@@ -1063,13 +1573,30 @@ class FootballViewModel(
             lastUpdatedText = nowTimeString(),
             aiState = AiAnalysisUiState.Idle,
             playerAiStates = emptyMap(),
+            top3AiState = Top3AiUiState.Idle,
             chatMessages = emptyList(),
             isChatLoading = false,
             chatError = null,
             whatIfState = WhatIfUiState.Idle,
             activeWhatIfScenario = ""
         )
-        fetchAndPollMatchDetail(match.leagueSlug, match.id)
+        viewModelScope.launch {
+            val cachedAi = aiCacheRepository.loadFreshAiAnalysis(match.id)
+            if (cachedAi != null) {
+                _detailState.update { state ->
+                    if (state.match?.id == match.id && state.aiState is AiAnalysisUiState.Idle) {
+                        state.copy(
+                            aiState = AiAnalysisUiState.Success(
+                                analysis = cachedAi.analysis,
+                                isFromCache = true,
+                                cachedAtDisplay = cachedAi.savedAtDisplay
+                            )
+                        )
+                    } else state
+                }
+            }
+        }
+        fetchInitialMatchDetail(match.leagueSlug, match.id)
     }
 
     fun refreshMatchDetailNow() {
@@ -1095,6 +1622,7 @@ class FootballViewModel(
                             lastUpdatedText = nowTimeString()
                         )
                     }
+                    evaluatePollingState()
                 } else {
                     _detailState.update { it.copy(isLiveRefreshing = false) }
                 }
@@ -1108,13 +1636,15 @@ class FootballViewModel(
     }
 
     fun stopMatchDetailPolling() {
+        detailLoadJob?.cancel()
+        detailLoadJob = null
         detailPollingJob?.cancel()
         detailPollingJob = null
     }
 
-    private fun fetchAndPollMatchDetail(leagueSlug: String, matchId: String) {
+    private fun fetchInitialMatchDetail(leagueSlug: String, matchId: String) {
         val isAmerican = SupportedLeagues.sportOf(leagueSlug) == SportMode.AMERICAN_FOOTBALL
-        detailPollingJob = viewModelScope.launch {
+        detailLoadJob = viewModelScope.launch {
             try {
                 val detail = if (isAmerican) {
                     americanRepository.fetchMatchDetail(leagueSlug, matchId)
@@ -1143,12 +1673,29 @@ class FootballViewModel(
                     )
                 }
             }
+            evaluatePollingState()
+        }
+    }
 
-            // Continuous live polling every 15 seconds while the match is LIVE (or PRE near kickoff)
-            while (isActive) {
-                val status = _detailState.value.match?.status
-                if (status == MatchStatus.POST) break
-                delay(LIVE_DETAIL_POLL_MS)
+    private fun startDetailPollingIfNeeded(leagueSlug: String, matchId: String) {
+        if (detailPollingJob?.isActive == true) return
+        if (!isForegroundResumed || currentRoute != ROUTE_MATCH_DETAIL) return
+        if (_detailState.value.match?.status != MatchStatus.LIVE) return
+        val isAmerican = SupportedLeagues.sportOf(leagueSlug) == SportMode.AMERICAN_FOOTBALL
+
+        detailPollingJob = viewModelScope.launch {
+            while (
+                isActive &&
+                isForegroundResumed &&
+                currentRoute == ROUTE_MATCH_DETAIL &&
+                _detailState.value.match?.id == matchId &&
+                _detailState.value.match?.status == MatchStatus.LIVE
+            ) {
+                delay(LIVE_POLL_INTERVAL_MS)
+                if (!isForegroundResumed || currentRoute != ROUTE_MATCH_DETAIL) break
+                val current = _detailState.value.match
+                if (current == null || current.id != matchId || current.status != MatchStatus.LIVE) break
+
                 _detailState.update { it.copy(isLiveRefreshing = true) }
                 try {
                     val refreshed = if (isAmerican) {
@@ -1166,6 +1713,7 @@ class FootballViewModel(
                                 lastUpdatedText = nowTimeString()
                             )
                         }
+                        if (refreshed.status != MatchStatus.LIVE) break
                     } else {
                         _detailState.update { it.copy(isLiveRefreshing = false) }
                     }
@@ -1179,10 +1727,26 @@ class FootballViewModel(
         }
     }
 
-    fun analyzeCurrentMatchWithAi() {
+    fun analyzeCurrentMatchWithAi(forceRefresh: Boolean = false) {
         val initialMatch = _detailState.value.match ?: return
         detailAiJob?.cancel()
         detailAiJob = viewModelScope.launch {
+            if (!forceRefresh) {
+                val cachedAi = aiCacheRepository.loadFreshAiAnalysis(initialMatch.id)
+                if (cachedAi != null) {
+                    _detailState.update {
+                        it.copy(
+                            aiState = AiAnalysisUiState.Success(
+                                analysis = cachedAi.analysis,
+                                isFromCache = true,
+                                cachedAtDisplay = cachedAi.savedAtDisplay
+                            )
+                        )
+                    }
+                    return@launch
+                }
+            }
+
             _detailState.update { it.copy(aiState = AiAnalysisUiState.Loading) }
             try {
                 val isAmerican = initialMatch.sport == SportMode.AMERICAN_FOOTBALL ||
@@ -1215,7 +1779,17 @@ class FootballViewModel(
                 }
 
                 val result = aiRepository.analyzeMatch(richMatch)
-                _detailState.update { it.copy(aiState = AiAnalysisUiState.Success(result)) }
+                aiCacheRepository.saveAiAnalysis(richMatch.id, result)
+                val shortNow = nowTimeString().take(5)
+                _detailState.update {
+                    it.copy(
+                        aiState = AiAnalysisUiState.Success(
+                            analysis = result,
+                            isFromCache = false,
+                            cachedAtDisplay = shortNow
+                        )
+                    )
+                }
                 // Log both Gemini AI and Poisson forecast head-to-head in Accuracy History
                 runCatching {
                     historyRepository.savePoissonPrediction(richMatch)
@@ -1271,6 +1845,36 @@ class FootballViewModel(
                     state.copy(
                         playerAiStates = state.playerAiStates + (key to PlayerAiUiState.Error(formatAiError(e)))
                     )
+                }
+            }
+        }
+    }
+
+    fun analyzeTop3PlayersWithAi() {
+        val match = _detailState.value.match ?: return
+        val pairs = Top3MatchupBuilder.buildPairs(match)
+        if (pairs.isEmpty()) return
+        top3AiJob?.cancel()
+        top3AiJob = viewModelScope.launch {
+            _detailState.update { it.copy(top3AiState = Top3AiUiState.Loading) }
+            try {
+                val res = aiRepository.analyzeTop3Comparison(match, pairs)
+                _detailState.update { it.copy(top3AiState = Top3AiUiState.Success(res)) }
+            } catch (e: TimeoutCancellationException) {
+                Log.w(TAG, "Top 3 AI analysis timed out", e)
+                _detailState.update {
+                    it.copy(
+                        top3AiState = Top3AiUiState.Error(
+                            "El cálculo IA tardó demasiado; mostrando modelo estadístico base."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Top 3 AI analysis failed", e)
+                _detailState.update {
+                    it.copy(top3AiState = Top3AiUiState.Error(formatAiError(e)))
                 }
             }
         }
@@ -1594,43 +2198,44 @@ class FootballViewModel(
         }
     }
 
-    private fun startInstantAlertsWatcher() {
-        instantAlertsJob?.cancel()
+    private fun startInstantAlertsWatcherIfNeeded(targetSport: SportMode) {
+        if (instantAlertsJob?.isActive == true) return
+        if (!isForegroundResumed) return
         instantAlertsJob = viewModelScope.launch {
-            while (isActive) {
+            while (isActive && isForegroundResumed && _selectedSport.value == targetSport) {
+                delay(LIVE_POLL_INTERVAL_MS)
+                if (!isForegroundResumed || _selectedSport.value != targetSport) break
                 val prefs = latestAlertPrefs
                 val hasTargets = prefs.favoriteTeamIds.isNotEmpty() ||
                     prefs.favoriteLeagueSlugs.isNotEmpty() ||
                     (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
-                if (prefs.notificationsEnabled && hasTargets) {
-                    try {
-                        val hasAmericanFav = prefs.favoriteLeagueSlugs.any { it in SupportedLeagues.AMERICAN_SLUGS }
-                        val watchedSoccer = if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
+                if (!prefs.notificationsEnabled || !hasTargets) break
+
+                // Solo consultar el deporte activo en este momento, nunca ambos al mismo tiempo
+                try {
+                    val watched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                        if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
+                            val favs = americanRepository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val live = americanRepository.fetchLiveMatchesAllLeagues()
+                            (favs + live).distinctBy { it.id }
+                        } else {
+                            americanRepository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                        }
+                    } else {
+                        if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
                             val favs = repository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
                             val live = repository.fetchLiveMatchesAllLeagues()
                             (favs + live).distinctBy { it.id }
                         } else {
                             repository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
                         }
-                        val watchedAmerican = when {
-                            prefs.notifyLivePressure && prefs.pressureScopeAllLive -> {
-                                val favs = americanRepository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
-                                val live = americanRepository.fetchLiveMatchesAllLeagues()
-                                (favs + live).distinctBy { it.id }
-                            }
-                            hasAmericanFav || _selectedSport.value == SportMode.AMERICAN_FOOTBALL || prefs.favoriteTeamIds.isNotEmpty() -> {
-                                americanRepository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
-                            }
-                            else -> emptyList()
-                        }
-                        alertNotifier.evaluateLiveAlerts((watchedSoccer + watchedAmerican).distinctBy { it.id }, prefs)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Instant alert poll skipped: ${e.message}")
                     }
+                    alertNotifier.evaluateLiveAlerts(watched, prefs)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Instant alert poll skipped: ${e.message}")
                 }
-                delay(INSTANT_ALERTS_POLL_MS)
             }
         }
     }
@@ -1700,6 +2305,8 @@ class FootballViewModel(
 
     fun loadPlayersLeague(leagueSlug: String, forceRefresh: Boolean = false) {
         playersJob?.cancel()
+        standalonePlayerAiJobs.values.forEach { it.cancel() }
+        standalonePlayerAiJobs.clear()
         val sport = SupportedLeagues.sportOf(leagueSlug)
         playersJob = viewModelScope.launch {
             _playersState.update {
@@ -1708,7 +2315,8 @@ class FootballViewModel(
                     selectedLeagueSlug = leagueSlug,
                     isLoadingTeams = true,
                     isLoadingPlayers = true,
-                    errorMessage = null
+                    errorMessage = null,
+                    playerAiStates = emptyMap()
                 )
             }
             try {
@@ -1758,6 +2366,8 @@ class FootballViewModel(
 
     fun selectPlayersTeam(team: LeagueTeamOption, forceRefresh: Boolean = false) {
         playersJob?.cancel()
+        standalonePlayerAiJobs.values.forEach { it.cancel() }
+        standalonePlayerAiJobs.clear()
         val leagueSlug = _playersState.value.selectedLeagueSlug
         val sport = SupportedLeagues.sportOf(leagueSlug)
         playersJob = viewModelScope.launch {
@@ -1765,7 +2375,8 @@ class FootballViewModel(
                 it.copy(
                     selectedTeam = team,
                     isLoadingPlayers = true,
-                    errorMessage = null
+                    errorMessage = null,
+                    playerAiStates = emptyMap()
                 )
             }
             try {
@@ -1810,6 +2421,116 @@ class FootballViewModel(
             selectPlayersTeam(team, forceRefresh = true)
         } else {
             loadPlayersLeague(current.selectedLeagueSlug, forceRefresh = true)
+        }
+    }
+
+    fun analyzeStandalonePlayerWithAi(player: FeaturedPlayerSummary) {
+        val stateSnap = _playersState.value
+        val leagueSlug = stateSnap.selectedLeagueSlug
+        val sport = stateSnap.selectedSport
+        val team = stateSnap.selectedTeam ?: LeagueTeamOption(
+            teamId = player.teamId,
+            name = player.teamName,
+            shortName = player.teamName,
+            logoUrl = "",
+            leagueSlug = leagueSlug
+        )
+        val key = "${player.teamId}_${player.id}"
+        standalonePlayerAiJobs[key]?.cancel()
+        standalonePlayerAiJobs[key] = viewModelScope.launch {
+            _playersState.update { st ->
+                st.copy(playerAiStates = st.playerAiStates + (key to PlayerAiUiState.Loading))
+            }
+            try {
+                val contextMatch = if (sport == SportMode.AMERICAN_FOOTBALL) {
+                    americanRepository.buildTeamContextMatchForAi(leagueSlug, team)
+                } else {
+                    val existing = (_liveMatchesState.value.matches + _matchesState.value.matches)
+                        .firstOrNull {
+                            it.sport == SportMode.SOCCER &&
+                                (it.homeTeam.id == team.teamId || it.awayTeam.id == team.teamId) &&
+                                it.status != MatchStatus.POST
+                        }
+                    if (existing != null) {
+                        existing
+                    } else {
+                        val cal = runCatching {
+                            repository.fetchTeamCalendarOverview(team, _matchesState.value.matches)
+                        }.getOrNull()
+                        val nextFx = cal?.upcomingMatches?.firstOrNull()
+                        if (nextFx != null) {
+                            buildMatchSeedFromFixture(nextFx)
+                        } else {
+                            val tSum = TeamSummary(
+                                id = team.teamId,
+                                name = team.name,
+                                shortName = team.shortName,
+                                abbreviation = team.shortName.take(3).uppercase(),
+                                logoUrl = team.logoUrl,
+                                colorHex = "00E676"
+                            )
+                            val oppSum = TeamSummary(
+                                id = "next_opp",
+                                name = "Próximo Rival",
+                                shortName = "Próximo Rival",
+                                abbreviation = "RIV",
+                                logoUrl = "",
+                                colorHex = "00B0FF"
+                            )
+                            FootballMatch(
+                                id = "ctx_${leagueSlug}_${team.teamId}",
+                                leagueSlug = leagueSlug,
+                                leagueName = SupportedLeagues.bySlug(leagueSlug).name,
+                                dateIso = "",
+                                localTimeDisplay = "Próximo Juego",
+                                localDateDisplay = "Temporada",
+                                status = MatchStatus.PRE,
+                                statusDetail = "Proyección de temporada",
+                                clockDisplay = "0'",
+                                currentMinute = 0,
+                                venue = "",
+                                homeTeam = tSum,
+                                awayTeam = oppSum,
+                                prediction = PoissonPredictionEngine.calculatePrediction(
+                                    homeTeam = tSum,
+                                    awayTeam = oppSum,
+                                    homeStanding = null,
+                                    awayStanding = null,
+                                    status = MatchStatus.PRE,
+                                    currentMinute = 0,
+                                    liveStats = emptyList()
+                                ),
+                                sport = SportMode.SOCCER
+                            )
+                        }
+                    }
+                }
+                val alignedPlayer = player.copy(
+                    isHome = contextMatch.homeTeam.id == player.teamId
+                )
+                val projection = aiRepository.analyzePlayerProjection(contextMatch, alignedPlayer)
+                _playersState.update { st ->
+                    st.copy(playerAiStates = st.playerAiStates + (key to PlayerAiUiState.Success(projection)))
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Standalone player AI timed out", e)
+                _playersState.update { st ->
+                    st.copy(
+                        playerAiStates = st.playerAiStates + (key to PlayerAiUiState.Error(
+                            "La proyección tardó demasiado en responder. Reintenta."
+                        ))
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Standalone player AI failed", e)
+                _playersState.update { st ->
+                    st.copy(
+                        playerAiStates = st.playerAiStates + (key to PlayerAiUiState.Error(formatAiError(e)))
+                    )
+                }
+            }
         }
     }
 

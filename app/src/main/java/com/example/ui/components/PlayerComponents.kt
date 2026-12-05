@@ -70,9 +70,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import com.example.data.AiPlayerProjection
+import com.example.data.AmericanFootballPosGroup
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.PlayerMatchStatLine
 import com.example.data.SportMode
+import com.example.data.americanPosGroup
+import com.example.data.resolveAmericanPosGroup
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.AmberGoldContainer
 import com.example.ui.theme.BorderSubtle
@@ -275,67 +278,171 @@ fun FeaturedPlayerSpotlightCard(
 
             Spacer(Modifier.height(8.dp))
 
-            val mainGoals = cur?.goals ?: player.seasonGoals
-            val mainAssists = cur?.assists ?: player.seasonAssists
-            val thirdLabel: String
-            val thirdVal: Int
-            if (isGoalkeeper) {
-                thirdLabel = "Ataj."
-                thirdVal = cur?.saves ?: player.seasonSaves
-            } else {
-                thirdLabel = "Arco"
-                thirdVal = cur?.shotsOnTarget ?: player.seasonShotsOnTarget
-            }
-            val scopeCaption = if (cur != null) "Hoy" else "Temp."
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                MiniPlayerStatBox(
-                    label = if (isGoalkeeper) "Ataj. ($scopeCaption)" else "Goles ($scopeCaption)",
-                    value = if (isGoalkeeper) "$thirdVal" else "$mainGoals",
-                    accent = TurfEmerald,
-                    modifier = Modifier.weight(1f)
-                )
-                MiniPlayerStatBox(
-                    label = "Asist.",
-                    value = "$mainAssists",
-                    accent = TacticalCyan,
-                    modifier = Modifier.weight(1f)
-                )
-                MiniPlayerStatBox(
-                    label = if (isGoalkeeper) "G. Rec." else thirdLabel,
-                    value = if (isGoalkeeper) "${cur?.goalsConceded ?: 0}" else "$thirdVal",
-                    accent = AmberGold,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
             val recent5 = player.recentMatches.take(5)
-            if (recent5.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                val summaryLine = if (isGoalkeeper) {
-                    val savesAvg = recent5.sumOf { it.saves }.toDouble() / recent5.size
-                    val cs = recent5.count { it.isCleanSheet }
-                    "Últ. ${recent5.size} PJ: ${String.format(Locale.US, "%.1f", savesAvg)} ataj/p • $cs P. a 0"
-                } else {
-                    val recGoals = recent5.sumOf { it.goals }
-                    val recAssists = recent5.sumOf { it.assists }
-                    val recOnTarget = recent5.sumOf { it.shotsOnTarget }
-                    "Últ. ${recent5.size} PJ: $recGoals G • $recAssists A • $recOnTarget al arco"
+            if (player.sport == SportMode.AMERICAN_FOOTBALL) {
+                val posGroup = player.americanPosGroup()
+                val source = if (cur != null) listOf(cur) else recent5
+                val scopeCaption = if (cur != null) "Hoy" else if (recent5.isNotEmpty()) "${recent5.size}J" else "Temp."
+                val denom = source.size.coerceAtLeast(1).toDouble()
+
+                when (posGroup) {
+                    AmericanFootballPosGroup.QB -> {
+                        val passYds = cur?.passingYards ?: player.seasonPassingYards
+                        val passTd = cur?.passingTouchdowns ?: player.seasonPassingTouchdowns
+                        val cmp = cur?.completions ?: player.seasonCompletions
+                        val att = cur?.passAttempts ?: player.seasonPassAttempts
+                        val ints = cur?.interceptions ?: player.seasonInterceptions
+                        val pct = if (att > 0) (cmp * 100.0 / att) else 0.0
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("Yds ($scopeCaption)", "$passYds", TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("TD Pase", "$passTd", TacticalCyan, Modifier.weight(1f))
+                            MiniPlayerStatBox("% Comp.", if (att > 0) "${String.format(Locale.US, "%.0f", pct)}%" else "-", AmberGold, Modifier.weight(1f))
+                        }
+                        if (recent5.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            val ypg = String.format(Locale.US, "%.1f", recent5.sumOf { it.passingYards } / recent5.size.toDouble())
+                            Text(
+                                text = "Últ. ${recent5.size}J: $ypg Yd/p • $passTd TD • $ints INT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    AmericanFootballPosGroup.SKILL_OFFENSE -> {
+                        val rushYds = cur?.rushingYards ?: player.seasonRushingYards
+                        val recYds = cur?.receivingYards ?: player.seasonReceivingYards
+                        val recs = cur?.receptions ?: player.seasonReceptions
+                        val tds = cur?.touchdowns ?: player.seasonTouchdowns
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("Terr. ($scopeCaption)", "$rushYds", TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("Rec. Yd", "$recYds", TacticalCyan, Modifier.weight(1f))
+                            MiniPlayerStatBox("TDs", "$tds", AmberGold, Modifier.weight(1f))
+                        }
+                        if (recent5.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            val totalAvg = String.format(Locale.US, "%.1f", (recent5.sumOf { it.rushingYards + it.receivingYards }) / denom)
+                            Text(
+                                text = "Últ. ${recent5.size}J: $totalAvg Yd/p • $recs Recep • $tds TD",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    AmericanFootballPosGroup.DEFENSE -> {
+                        val sacks = cur?.sacks ?: player.seasonSacks
+                        val tackles = cur?.tackles ?: player.seasonTackles
+                        val ints = cur?.interceptions ?: player.seasonInterceptions
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("Sacks", formatSacksValue(sacks), TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("Tacleadas", "$tackles", TacticalCyan, Modifier.weight(1f))
+                            MiniPlayerStatBox("INT", "$ints", AmberGold, Modifier.weight(1f))
+                        }
+                        if (recent5.isNotEmpty()) {
+                            Spacer(Modifier.height(6.dp))
+                            val tpg = String.format(Locale.US, "%.1f", recent5.sumOf { it.tackles } / recent5.size.toDouble())
+                            Text(
+                                text = "Últ. ${recent5.size}J: $tpg Tck/p • ${formatSacksValue(sacks)} Sck • $ints INT",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    AmericanFootballPosGroup.SPECIAL_OTHER -> {
+                        val tackles = cur?.tackles ?: player.seasonTackles
+                        val tds = cur?.touchdowns ?: player.seasonTouchdowns
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("Juegos", "${recent5.size}", TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("TDs", "$tds", TacticalCyan, Modifier.weight(1f))
+                            MiniPlayerStatBox("Tacleadas", "$tackles", AmberGold, Modifier.weight(1f))
+                        }
+                    }
                 }
-                Text(
-                    text = summaryLine,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            } else {
+                val mainGoals = cur?.goals ?: player.seasonGoals
+                val mainAssists = cur?.assists ?: player.seasonAssists
+                val thirdLabel: String
+                val thirdVal: Int
+                if (isGoalkeeper) {
+                    thirdLabel = "Ataj."
+                    thirdVal = cur?.saves ?: player.seasonSaves
+                } else {
+                    thirdLabel = "Arco"
+                    thirdVal = cur?.shotsOnTarget ?: player.seasonShotsOnTarget
+                }
+                val scopeCaption = if (cur != null) "Hoy" else "Temp."
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniPlayerStatBox(
+                        label = if (isGoalkeeper) "Ataj. ($scopeCaption)" else "Goles ($scopeCaption)",
+                        value = if (isGoalkeeper) "$thirdVal" else "$mainGoals",
+                        accent = TurfEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniPlayerStatBox(
+                        label = "Asist.",
+                        value = "$mainAssists",
+                        accent = TacticalCyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniPlayerStatBox(
+                        label = if (isGoalkeeper) "G. Rec." else thirdLabel,
+                        value = if (isGoalkeeper) "${cur?.goalsConceded ?: 0}" else "$thirdVal",
+                        accent = AmberGold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (recent5.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    val summaryLine = if (isGoalkeeper) {
+                        val savesAvg = recent5.sumOf { it.saves }.toDouble() / recent5.size
+                        val cs = recent5.count { it.isCleanSheet }
+                        "Últ. ${recent5.size} PJ: ${String.format(Locale.US, "%.1f", savesAvg)} ataj/p • $cs P. a 0"
+                    } else {
+                        val recGoals = recent5.sumOf { it.goals }
+                        val recAssists = recent5.sumOf { it.assists }
+                        val recOnTarget = recent5.sumOf { it.shotsOnTarget }
+                        "Últ. ${recent5.size} PJ: $recGoals G • $recAssists A • $recOnTarget al arco"
+                    }
+                    Text(
+                        text = summaryLine,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
 }
+
+private fun formatSacksValue(sacks: Double): String =
+    if (sacks % 1.0 == 0.0) "${sacks.toInt()}" else String.format(Locale.US, "%.1f", sacks)
 
 private fun FeaturedPlayerSummary.isGoalkeeperPosition(): Boolean =
     position.trim().uppercase() in setOf("POR", "GK", "G", "ARQ", "PT")
@@ -351,13 +458,41 @@ private fun computeNeonStreakTags(player: FeaturedPlayerSummary): List<NeonStrea
     val tags = mutableListOf<NeonStreakTag>()
 
     if (player.sport == SportMode.AMERICAN_FOOTBALL) {
-        val tds = recent5.sumOf { it.touchdowns }
-        val passYds = recent5.sumOf { it.passingYards }
-        val rushRecYds = recent5.sumOf { it.rushingYards + it.receivingYards }
-        if (tds >= 3) tags += NeonStreakTag("🔥 Racha TD ($tds)", TurfEmerald)
-        else if (tds >= 1) tags += NeonStreakTag("🏈 $tds TD reciente", TurfEmerald)
-        if (passYds >= 900) tags += NeonStreakTag("🚀 $passYds Yds Pase", TacticalCyan)
-        if (rushRecYds >= 250) tags += NeonStreakTag("⚡ $rushRecYds Yds Tot.", AmberGold)
+        when (player.americanPosGroup()) {
+            AmericanFootballPosGroup.QB -> {
+                val passYds = recent5.sumOf { it.passingYards }
+                val passTd = recent5.sumOf { it.passingTouchdowns }
+                val cmp = recent5.sumOf { it.completions }
+                val att = recent5.sumOf { it.passAttempts }
+                val pct = if (att > 0) (cmp * 100.0 / att) else 0.0
+                if (passTd >= 6) tags += NeonStreakTag("🔥 $passTd TD Pase", TurfEmerald)
+                else if (passTd >= 1) tags += NeonStreakTag("🏈 $passTd TD Pase", TurfEmerald)
+                if (passYds >= 700) tags += NeonStreakTag("🚀 $passYds Yds Pase", TacticalCyan)
+                if (att >= 20 && pct >= 64.0) tags += NeonStreakTag("🎯 ${String.format(Locale.US, "%.1f", pct)}% Comp.", AmberGold)
+            }
+            AmericanFootballPosGroup.SKILL_OFFENSE -> {
+                val rushYds = recent5.sumOf { it.rushingYards }
+                val recYds = recent5.sumOf { it.receivingYards }
+                val recs = recent5.sumOf { it.receptions }
+                val tds = recent5.sumOf { it.touchdowns }
+                if (tds >= 3) tags += NeonStreakTag("🔥 Racha TD ($tds)", TurfEmerald)
+                else if (tds >= 1) tags += NeonStreakTag("🏈 $tds TD reciente", TurfEmerald)
+                if (rushYds >= 200) tags += NeonStreakTag("⚡ $rushYds Yds Terr.", TacticalCyan)
+                if (recYds >= 200) tags += NeonStreakTag("🎯 $recYds Yds Rec.", TacticalCyan)
+                if (recs >= 15) tags += NeonStreakTag("🙌 $recs Recep.", AmberGold)
+            }
+            AmericanFootballPosGroup.DEFENSE -> {
+                val sacks = recent5.sumOf { it.sacks }
+                val tackles = recent5.sumOf { it.tackles }
+                val ints = recent5.sumOf { it.interceptions }
+                if (sacks >= 2.0) tags += NeonStreakTag("💥 ${formatSacksValue(sacks)} Sacks", TurfEmerald)
+                if (tackles >= 20) tags += NeonStreakTag("🛡️ $tackles Tacleadas", TacticalCyan)
+                if (ints >= 1) tags += NeonStreakTag("🦅 $ints INT", AmberGold)
+            }
+            AmericanFootballPosGroup.SPECIAL_OTHER -> {
+                if (recent5.isNotEmpty()) tags += NeonStreakTag("🏈 ${recent5.size} Juegos", TacticalCyan)
+            }
+        }
     } else if (isGoalkeeper) {
         val cleanSheets = recent5.count { it.isCleanSheet }
         val totalSaves = recent5.sumOf { it.saves }
@@ -585,9 +720,16 @@ fun PlayerDetailStatCard(
                 }
             }
 
-            // Visual Dashboard: Mini-bars (last 5 ratings) + Mini-pitch Heatmap
-            if (player.sport != SportMode.AMERICAN_FOOTBALL) {
-                Spacer(Modifier.height(10.dp))
+            // Visual Dashboard: Mini-bars (last 5 ratings) + Mini-pitch Heatmap (pitch for Soccer, full-width bars for NFL)
+            Spacer(Modifier.height(10.dp))
+            if (player.sport == SportMode.AMERICAN_FOOTBALL) {
+                PlayerRecentRatingBars(
+                    recentMatches = recent5,
+                    accentColor = accentColor,
+                    playerPosition = player.position,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -595,6 +737,7 @@ fun PlayerDetailStatCard(
                     PlayerRecentRatingBars(
                         recentMatches = recent5,
                         accentColor = accentColor,
+                        playerPosition = player.position,
                         modifier = Modifier.weight(1.22f)
                     )
                     PlayerMiniHeatmapPitch(
@@ -644,41 +787,48 @@ fun PlayerDetailStatCard(
                             )
                         }
                         Spacer(Modifier.height(6.dp))
-                        MatchStatChipsRow(line = cur)
+                        MatchStatChipsRow(line = cur, playerPosition = player.position)
                     }
                 }
             }
 
-            // Season statistics strip
+            // Season / Averages statistics strip
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                MiniPlayerStatBox(
-                    label = "Temp. PJ",
-                    value = "${player.seasonAppearances}",
-                    accent = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
+            if (player.sport == SportMode.AMERICAN_FOOTBALL) {
+                AmericanPlayerAveragesStrip(
+                    player = player,
+                    recent5 = recent5
                 )
-                MiniPlayerStatBox(
-                    label = "Goles",
-                    value = "${player.seasonGoals}",
-                    accent = TurfEmerald,
-                    modifier = Modifier.weight(1f)
-                )
-                MiniPlayerStatBox(
-                    label = "Asist.",
-                    value = "${player.seasonAssists}",
-                    accent = TacticalCyan,
-                    modifier = Modifier.weight(1f)
-                )
-                MiniPlayerStatBox(
-                    label = if (isGoalkeeper) "Ataj." else "Al Arco",
-                    value = if (isGoalkeeper) "${player.seasonSaves}" else "${player.seasonShotsOnTarget}/${player.seasonShots}",
-                    accent = AmberGold,
-                    modifier = Modifier.weight(1f)
-                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniPlayerStatBox(
+                        label = "Temp. PJ",
+                        value = "${player.seasonAppearances}",
+                        accent = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniPlayerStatBox(
+                        label = "Goles",
+                        value = "${player.seasonGoals}",
+                        accent = TurfEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniPlayerStatBox(
+                        label = "Asist.",
+                        value = "${player.seasonAssists}",
+                        accent = TacticalCyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MiniPlayerStatBox(
+                        label = if (isGoalkeeper) "Ataj." else "Al Arco",
+                        value = if (isGoalkeeper) "${player.seasonSaves}" else "${player.seasonShotsOnTarget}/${player.seasonShots}",
+                        accent = AmberGold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             // Advanced metrics strip (xG vs Goles, Min/Part., Faltas, Ataj. Área % for GK)
@@ -691,7 +841,7 @@ fun PlayerDetailStatCard(
                 )
             }
 
-            // Individual AI Projection action & result (when wired from MatchDetailScreen)
+            // Individual AI Projection action & result
             if (onAnalyzeWithAi != null) {
                 Spacer(Modifier.height(10.dp))
                 PlayerAiProjectionSection(
@@ -735,10 +885,94 @@ fun PlayerDetailStatCard(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             recent5.forEach { prev ->
-                                PlayerPreviousMatchRow(line = prev)
+                                PlayerPreviousMatchRow(
+                                    line = prev,
+                                    playerPosition = player.position
+                                )
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AmericanPlayerAveragesStrip(
+    player: FeaturedPlayerSummary,
+    recent5: List<PlayerMatchStatLine>
+) {
+    val hasGames = recent5.isNotEmpty()
+    val denom = recent5.size.coerceAtLeast(1).toDouble()
+    fun avg1(total: Double): String = if (hasGames) String.format(Locale.US, "%.1f", total / denom) else "-"
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = if (hasGames) "Promedios por juego (últ. ${recent5.size} partidos)" else "Promedios por juego",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        when (player.americanPosGroup()) {
+            AmericanFootballPosGroup.QB -> {
+                val passYds = recent5.sumOf { it.passingYards }
+                val passTd = recent5.sumOf { it.passingTouchdowns }
+                val ints = recent5.sumOf { it.interceptions }
+                val cmp = recent5.sumOf { it.completions }
+                val att = recent5.sumOf { it.passAttempts }
+                val pct = if (att > 0) String.format(Locale.US, "%.1f%%", cmp * 100.0 / att) else "-"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniPlayerStatBox("Yds/Juego", avg1(passYds.toDouble()), TurfEmerald, Modifier.weight(1f))
+                    MiniPlayerStatBox("TD/Juego", avg1(passTd.toDouble()), TacticalCyan, Modifier.weight(1f))
+                    MiniPlayerStatBox("INT/Juego", avg1(ints.toDouble()), AmberGold, Modifier.weight(1f))
+                    MiniPlayerStatBox("% Comp.", pct, MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                }
+            }
+
+            AmericanFootballPosGroup.SKILL_OFFENSE -> {
+                val rushYds = recent5.sumOf { it.rushingYards }
+                val recYds = recent5.sumOf { it.receivingYards }
+                val recs = recent5.sumOf { it.receptions }
+                val tds = recent5.sumOf { it.touchdowns }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniPlayerStatBox("Terr./J", avg1(rushYds.toDouble()), TurfEmerald, Modifier.weight(1f))
+                    MiniPlayerStatBox("Rec. Yd/J", avg1(recYds.toDouble()), TacticalCyan, Modifier.weight(1f))
+                    MiniPlayerStatBox("Recep./J", avg1(recs.toDouble()), AmberGold, Modifier.weight(1f))
+                    MiniPlayerStatBox("TD/J", avg1(tds.toDouble()), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                }
+            }
+
+            AmericanFootballPosGroup.DEFENSE -> {
+                val sacks = recent5.sumOf { it.sacks }
+                val tackles = recent5.sumOf { it.tackles }
+                val ints = recent5.sumOf { it.interceptions }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniPlayerStatBox("Juegos", if (hasGames) "${recent5.size}" else "-", MaterialTheme.colorScheme.onSurface, Modifier.weight(0.8f))
+                    MiniPlayerStatBox("Sacks/J", avg1(sacks), TurfEmerald, Modifier.weight(1f))
+                    MiniPlayerStatBox("Tacl./J", avg1(tackles.toDouble()), TacticalCyan, Modifier.weight(1f))
+                    MiniPlayerStatBox("INT/J", avg1(ints.toDouble()), AmberGold, Modifier.weight(1f))
+                }
+            }
+
+            AmericanFootballPosGroup.SPECIAL_OTHER -> {
+                val tackles = recent5.sumOf { it.tackles }
+                val tds = recent5.sumOf { it.touchdowns }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MiniPlayerStatBox("Juegos", if (hasGames) "${recent5.size}" else "-", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                    MiniPlayerStatBox("Tacl./J", avg1(tackles.toDouble()), TacticalCyan, Modifier.weight(1f))
+                    MiniPlayerStatBox("TD/J", avg1(tds.toDouble()), TurfEmerald, Modifier.weight(1f))
                 }
             }
         }
@@ -764,30 +998,87 @@ private fun RecentFiveGamesPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Rendimiento Reciente ($countLabel)",
+                    text = if (player.sport == SportMode.AMERICAN_FOOTBALL) {
+                        "Acumulado ($countLabel)"
+                    } else {
+                        "Rendimiento Reciente ($countLabel)"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                     color = TurfEmerald
                 )
                 Text(
-                    text = if (isGoalkeeper) "Arquero" else if (player.sport == SportMode.AMERICAN_FOOTBALL) "Gridiron" else "Campo",
+                    text = when {
+                        player.sport == SportMode.AMERICAN_FOOTBALL -> player.americanPosGroup().label
+                        isGoalkeeper -> "Arquero"
+                        else -> "Campo"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = TacticalCyan
                 )
             }
             Spacer(Modifier.height(8.dp))
             if (player.sport == SportMode.AMERICAN_FOOTBALL) {
-                val tds = recent5.sumOf { it.touchdowns }
-                val passYds = recent5.sumOf { it.passingYards }
-                val rushRecYds = recent5.sumOf { it.rushingYards + it.receivingYards }
-                val tacklesSacks = recent5.sumOf { it.tackles }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MiniPlayerStatBox("TDs", "$tds", TurfEmerald, Modifier.weight(1f))
-                    MiniPlayerStatBox("Yds Pase", "$passYds", TacticalCyan, Modifier.weight(1f))
-                    MiniPlayerStatBox("Yds Acum.", "$rushRecYds", AmberGold, Modifier.weight(1f))
-                    MiniPlayerStatBox("Tackles", "$tacklesSacks", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                val hasGames = recent5.isNotEmpty()
+                when (player.americanPosGroup()) {
+                    AmericanFootballPosGroup.QB -> {
+                        val passYds = recent5.sumOf { it.passingYards }
+                        val passTd = recent5.sumOf { it.passingTouchdowns }
+                        val ints = recent5.sumOf { it.interceptions }
+                        val cmp = recent5.sumOf { it.completions }
+                        val att = recent5.sumOf { it.passAttempts }
+                        val pctText = if (att > 0) "${String.format(Locale.US, "%.1f", cmp * 100.0 / att)}%" else "-"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("Yds Pase", if (hasGames) "$passYds" else "-", TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("TD Pase", if (hasGames) "$passTd" else "-", TacticalCyan, Modifier.weight(1f))
+                            MiniPlayerStatBox("INT", if (hasGames) "$ints" else "-", AmberGold, Modifier.weight(1f))
+                            MiniPlayerStatBox("% Comp.", pctText, MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        }
+                    }
+
+                    AmericanFootballPosGroup.SKILL_OFFENSE -> {
+                        val rushYds = recent5.sumOf { it.rushingYards }
+                        val recYds = recent5.sumOf { it.receivingYards }
+                        val recs = recent5.sumOf { it.receptions }
+                        val tds = recent5.sumOf { it.touchdowns }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("Yds Terr.", if (hasGames) "$rushYds" else "-", TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("Yds Rec.", if (hasGames) "$recYds" else "-", TacticalCyan, Modifier.weight(1f))
+                            MiniPlayerStatBox("Recep.", if (hasGames) "$recs" else "-", AmberGold, Modifier.weight(1f))
+                            MiniPlayerStatBox("TDs", if (hasGames) "$tds" else "-", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        }
+                    }
+
+                    AmericanFootballPosGroup.DEFENSE -> {
+                        val sacks = recent5.sumOf { it.sacks }
+                        val tackles = recent5.sumOf { it.tackles }
+                        val ints = recent5.sumOf { it.interceptions }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("Sacks", if (hasGames) formatSacksValue(sacks) else "-", TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("Tacleadas", if (hasGames) "$tackles" else "-", TacticalCyan, Modifier.weight(1f))
+                            MiniPlayerStatBox("INT", if (hasGames) "$ints" else "-", AmberGold, Modifier.weight(1f))
+                        }
+                    }
+
+                    AmericanFootballPosGroup.SPECIAL_OTHER -> {
+                        val tackles = recent5.sumOf { it.tackles }
+                        val tds = recent5.sumOf { it.touchdowns }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MiniPlayerStatBox("TDs", if (hasGames) "$tds" else "-", TurfEmerald, Modifier.weight(1f))
+                            MiniPlayerStatBox("Tacleadas", if (hasGames) "$tackles" else "-", TacticalCyan, Modifier.weight(1f))
+                        }
+                    }
                 }
             } else if (isGoalkeeper) {
                 val totalSaves = recent5.sumOf { it.saves }
@@ -861,7 +1152,11 @@ private fun RecentFiveGamesPanel(
             if (recent5.isEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Sin minutos registrados en los últimos 5 juegos.",
+                    text = if (player.sport == SportMode.AMERICAN_FOOTBALL) {
+                        "Sin estadísticas registradas en los últimos 5 juegos."
+                    } else {
+                        "Sin minutos registrados en los últimos 5 juegos."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1155,7 +1450,10 @@ private fun PlayerAiProjectionResultCard(
 }
 
 @Composable
-private fun PlayerPreviousMatchRow(line: PlayerMatchStatLine) {
+private fun PlayerPreviousMatchRow(
+    line: PlayerMatchStatLine,
+    playerPosition: String = ""
+) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = CarbonElevated,
@@ -1206,6 +1504,7 @@ private fun PlayerPreviousMatchRow(line: PlayerMatchStatLine) {
             ) {
                 Text(
                     text = when {
+                        line.sport == SportMode.AMERICAN_FOOTBALL -> "Actividad Oficial"
                         line.starter -> "Titular"
                         line.subbedIn -> "Suplente (Ingresó)"
                         else -> "Participó"
@@ -1225,13 +1524,122 @@ private fun PlayerPreviousMatchRow(line: PlayerMatchStatLine) {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            MatchStatChipsRow(line = line)
+            MatchStatChipsRow(line = line, playerPosition = playerPosition)
         }
     }
 }
 
 @Composable
-private fun MatchStatChipsRow(line: PlayerMatchStatLine) {
+private fun MatchStatChipsRow(
+    line: PlayerMatchStatLine,
+    playerPosition: String = ""
+) {
+    if (line.sport == SportMode.AMERICAN_FOOTBALL) {
+        when (resolveAmericanPosGroup(playerPosition, line)) {
+            AmericanFootballPosGroup.QB -> {
+                val pctTxt = if (line.passAttempts > 0) "${String.format(Locale.US, "%.0f", line.completionPct)}%" else "-"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatTagPill(
+                        text = "Pase: ${line.passingYards} yd",
+                        accent = if (line.passingYards >= 200) TurfEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.passingYards >= 200,
+                        modifier = Modifier.weight(1.1f)
+                    )
+                    StatTagPill(
+                        text = "TD: ${line.passingTouchdowns}",
+                        accent = if (line.passingTouchdowns > 0) TacticalCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.passingTouchdowns > 0,
+                        modifier = Modifier.weight(0.7f)
+                    )
+                    StatTagPill(
+                        text = "INT: ${line.interceptions}",
+                        accent = if (line.interceptions > 0) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = false,
+                        modifier = Modifier.weight(0.75f)
+                    )
+                    StatTagPill(
+                        text = "Comp: $pctTxt",
+                        accent = if (line.completionPct >= 62.0) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.completionPct >= 65.0,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            AmericanFootballPosGroup.SKILL_OFFENSE -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatTagPill(
+                        text = "Terr: ${line.rushingYards}",
+                        accent = if (line.rushingYards >= 50) TurfEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.rushingYards >= 50,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatTagPill(
+                        text = "Rec: ${line.receivingYards}",
+                        accent = if (line.receivingYards >= 50) TacticalCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.receivingYards >= 50,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatTagPill(
+                        text = "Recep: ${line.receptions}",
+                        accent = if (line.receptions >= 4) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.receptions >= 4,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatTagPill(
+                        text = "TD: ${line.touchdowns}",
+                        accent = if (line.touchdowns > 0) TurfEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.touchdowns > 0,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+            }
+
+            AmericanFootballPosGroup.DEFENSE -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatTagPill(
+                        text = "Sacks: ${formatSacksValue(line.sacks)}",
+                        accent = if (line.sacks > 0.0) TurfEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.sacks > 0.0,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatTagPill(
+                        text = "Tacl: ${line.tackles}",
+                        accent = if (line.tackles >= 5) TacticalCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.tackles >= 5,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatTagPill(
+                        text = "INT: ${line.interceptions}",
+                        accent = if (line.interceptions > 0) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        highlighted = line.interceptions > 0,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                }
+            }
+
+            AmericanFootballPosGroup.SPECIAL_OTHER -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatTagPill("Tacl: ${line.tackles}", MaterialTheme.colorScheme.onSurfaceVariant, false, Modifier.weight(1f))
+                    StatTagPill("TD: ${line.touchdowns}", if (line.touchdowns > 0) TurfEmerald else MaterialTheme.colorScheme.onSurfaceVariant, line.touchdowns > 0, Modifier.weight(1f))
+                }
+            }
+        }
+        return
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1379,11 +1787,12 @@ private fun SpecialRoleBadgePill(
 fun PlayerRecentRatingBars(
     recentMatches: List<PlayerMatchStatLine>,
     accentColor: Color,
+    playerPosition: String = "",
     modifier: Modifier = Modifier
 ) {
     val chronological = recentMatches.take(5).reversed()
     val avgRating = if (chronological.isNotEmpty()) {
-        chronological.map { it.computedRating }.average()
+        chronological.map { it.computedRatingFor(playerPosition) }.average()
     } else 0.0
 
     Surface(
@@ -1439,7 +1848,7 @@ fun PlayerRecentRatingBars(
                     verticalAlignment = Alignment.Bottom
                 ) {
                     chronological.forEach { game ->
-                        val rating = game.computedRating
+                        val rating = game.computedRatingFor(playerPosition)
                         val barColor = when {
                             rating >= 7.5 -> TurfEmerald
                             rating >= 6.6 -> TacticalCyan

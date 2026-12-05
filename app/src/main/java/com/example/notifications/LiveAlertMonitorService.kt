@@ -33,7 +33,7 @@ class LiveAlertMonitorService : Service() {
         private const val TAG = "LiveAlertMonitorService"
         private const val FOREGROUND_NOTIFICATION_ID = 4201
         private const val ACTION_STOP = "com.example.notifications.ACTION_STOP_MONITOR"
-        private const val POLL_INTERVAL_MS = 8_000L
+        private const val POLL_INTERVAL_MS = 35_000L
 
         fun startIfEligible(context: Context) {
             val intent = Intent(context, LiveAlertMonitorService::class.java)
@@ -100,23 +100,29 @@ class LiveAlertMonitorService : Service() {
                         stopSelf()
                         break
                     }
-                    val hasAmericanLeagueFav = prefs.favoriteLeagueSlugs.any { it in SupportedLeagues.AMERICAN_SLUGS }
-                    val watchedSoccer = if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
-                        val favs = footballRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
-                        val live = footballRepo.fetchLiveMatchesAllLeagues()
-                        (favs + live).distinctBy { it.id }
-                    } else {
-                        footballRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                    val hasAmericanFav = prefs.favoriteLeagueSlugs.any { it in SupportedLeagues.AMERICAN_SLUGS } ||
+                        prefs.favoriteTeamsMeta.any { it.leagueSlug in SupportedLeagues.AMERICAN_SLUGS }
+                    val hasSoccerFav = prefs.favoriteLeagueSlugs.any { it !in SupportedLeagues.AMERICAN_SLUGS } ||
+                        prefs.favoriteTeamsMeta.any { it.leagueSlug !in SupportedLeagues.AMERICAN_SLUGS }
+                    val watchAllLive = prefs.notifyLivePressure && prefs.pressureScopeAllLive
+
+                    val watchedSoccer = when {
+                        hasSoccerFav && watchAllLive -> {
+                            val favs = footballRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val live = footballRepo.fetchLiveMatchesAllLeagues()
+                            (favs + live).distinctBy { it.id }
+                        }
+                        hasSoccerFav -> footballRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                        watchAllLive && !hasAmericanFav -> footballRepo.fetchLiveMatchesAllLeagues()
+                        else -> emptyList()
                     }
                     val watchedAmerican = when {
-                        prefs.notifyLivePressure && prefs.pressureScopeAllLive -> {
+                        hasAmericanFav && watchAllLive -> {
                             val favs = americanRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
                             val live = americanRepo.fetchLiveMatchesAllLeagues()
                             (favs + live).distinctBy { it.id }
                         }
-                        hasAmericanLeagueFav || prefs.favoriteTeamIds.isNotEmpty() -> {
-                            americanRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
-                        }
+                        hasAmericanFav -> americanRepo.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
                         else -> emptyList()
                     }
                     notifier.evaluateLiveAlerts((watchedSoccer + watchedAmerican).distinctBy { it.id }, prefs)

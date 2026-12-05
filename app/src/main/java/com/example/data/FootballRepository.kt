@@ -194,7 +194,7 @@ class FootballRepository {
                         (listOf(null) + dateParams).distinct()
                     }
                     dateOption == DateFilterOption.NEXT_DAYS && leagueSlug == "all" -> {
-                        (0..7).map { espnYyyyMmDdOffset(it) }
+                        (-1..7).map { espnYyyyMmDdOffset(it) }
                     }
                     else -> dateParams
                 }
@@ -623,7 +623,7 @@ class FootballRepository {
         val sortedUpcoming = upcomingMap.values
             .sortedWith(compareBy<TeamScheduledFixture> { if (it.isLive) 0 else 1 }.thenBy { it.dateEpochMs })
             .filter { fx ->
-                val dayKey = if (fx.dateEpochMs > 0L) localDayKeyFromMillis(fx.dateEpochMs) else fx.localDateDisplay
+                val dayKey = if (fx.dateEpochMs > 0L) LocalDateWindowHelper.localDayKey(fx.dateEpochMs) else fx.localDateDisplay
                 val pairKey = "${dayKey}_${listOf(fx.homeTeamId, fx.awayTeamId).sorted().joinToString("_")}"
                 dedupDateKeySet.add(pairKey)
             }
@@ -2380,85 +2380,20 @@ class FootballRepository {
 
     private fun effectiveNowMillis(): Long = System.currentTimeMillis() + serverClockOffsetMs
 
-    private fun localDayKeyFromMillis(epochMs: Long): String {
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        fmt.timeZone = TimeZone.getDefault()
-        return fmt.format(java.util.Date(epochMs))
-    }
+    private fun espnYyyyMmDdOffset(daysOffset: Int): String =
+        LocalDateWindowHelper.espnYyyyMmDdOffset(effectiveNowMillis(), daysOffset)
 
-    private fun localDayKeyOffset(daysOffset: Int): String {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = effectiveNowMillis()
-        cal.add(Calendar.DAY_OF_YEAR, daysOffset)
-        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-        fmt.timeZone = cal.timeZone
-        return fmt.format(cal.time)
-    }
+    private fun espnYyyyMmOffset(monthsOffset: Int): String =
+        LocalDateWindowHelper.espnYyyyMmOffset(effectiveNowMillis(), monthsOffset)
 
-    private fun espnYyyyMmDdOffset(daysOffset: Int): String {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = effectiveNowMillis()
-        cal.add(Calendar.DAY_OF_YEAR, daysOffset)
-        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
-        fmt.timeZone = cal.timeZone
-        return fmt.format(cal.time)
-    }
-
-    private fun espnYyyyMmOffset(monthsOffset: Int): String {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = effectiveNowMillis()
-        cal.add(Calendar.MONTH, monthsOffset)
-        val fmt = SimpleDateFormat("yyyyMM", Locale.US)
-        fmt.timeZone = cal.timeZone
-        return fmt.format(cal.time)
-    }
-
-    private fun buildQueryDateParams(leagueSlug: String, option: DateFilterOption): List<String?> {
-        return when (option) {
-            DateFilterOption.PAST_WEEK -> (0 downTo -6).map { espnYyyyMmDdOffset(it) }
-            DateFilterOption.YESTERDAY -> {
-                if (leagueSlug == "all") listOf(espnYyyyMmDdOffset(-1), espnYyyyMmDdOffset(0))
-                else listOf(espnYyyyMmDdOffset(-1))
-            }
-            DateFilterOption.TODAY -> {
-                if (leagueSlug == "all") listOf(null, espnYyyyMmDdOffset(0))
-                else listOf(null)
-            }
-            DateFilterOption.TOMORROW -> {
-                if (leagueSlug == "all") listOf(espnYyyyMmDdOffset(1), espnYyyyMmDdOffset(2))
-                else listOf(espnYyyyMmDdOffset(1))
-            }
-            DateFilterOption.NEXT_DAYS -> (0..14).map { espnYyyyMmDdOffset(it) }
-        }
-    }
+    private fun buildQueryDateParams(leagueSlug: String, option: DateFilterOption): List<String?> =
+        LocalDateWindowHelper.buildQueryDateParams(leagueSlug, option, effectiveNowMillis())
 
     private fun filterMatchesForDateOption(
         matches: List<FootballMatch>,
         option: DateFilterOption
-    ): List<FootballMatch> {
-        val todayKey = localDayKeyOffset(0)
-        val yesterdayKey = localDayKeyOffset(-1)
-        val tomorrowKey = localDayKeyOffset(1)
-        val pastWeekKeys = (0 downTo -6).map { localDayKeyOffset(it) }.toSet()
-        val nextDaysKeys = (0..14).map { localDayKeyOffset(it) }.toSet()
-
-        return matches.filter { match ->
-            val matchEpoch = match.dateEpochMs.takeIf { it > 0L } ?: parseIsoMillis(match.dateIso)
-            val dayKey = matchEpoch?.let { localDayKeyFromMillis(it) }.orEmpty()
-            when (option) {
-                DateFilterOption.PAST_WEEK ->
-                    match.status == MatchStatus.POST && dayKey in pastWeekKeys
-                DateFilterOption.YESTERDAY ->
-                    dayKey == yesterdayKey
-                DateFilterOption.TODAY ->
-                    match.status == MatchStatus.LIVE || dayKey == todayKey
-                DateFilterOption.TOMORROW ->
-                    dayKey == tomorrowKey && match.status != MatchStatus.POST
-                DateFilterOption.NEXT_DAYS ->
-                    match.status != MatchStatus.POST && dayKey in nextDaysKeys
-            }
-        }
-    }
+    ): List<FootballMatch> =
+        LocalDateWindowHelper.filterMatchesForDateOption(matches, option, effectiveNowMillis())
 
     private fun sortMatchesForDateOption(
         matches: List<FootballMatch>,
@@ -2499,34 +2434,12 @@ class FootballRepository {
         }
     }
 
-    private fun parseIsoMillis(dateIso: String): Long? {
-        if (dateIso.isBlank()) return null
-        val patterns = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-            "yyyy-MM-dd'T'HH:mm:ss'Z'",
-            "yyyy-MM-dd'T'HH:mm'Z'",
-            "yyyy-MM-dd'T'HH:mm:ssXXX",
-            "yyyy-MM-dd'T'HH:mmXXX"
-        )
-        for (p in patterns) {
-            try {
-                val parser = SimpleDateFormat(p, Locale.US).apply {
-                    timeZone = TimeZone.getTimeZone("UTC")
-                }
-                val parsed = parser.parse(dateIso)
-                if (parsed != null) return parsed.time
-            } catch (_: Exception) {
-            }
-        }
-        return null
-    }
+    private fun parseIsoMillis(dateIso: String): Long? =
+        LocalDateWindowHelper.parseUtcIsoToEpochMillis(dateIso)
 
     private fun formatIsoToLocal(dateIso: String, cachedEpochMs: Long = 0L): Pair<String, String> {
         val epochMs = if (cachedEpochMs > 0L) cachedEpochMs else parseIsoMillis(dateIso) ?: return "--:--" to ""
-        val parsed = java.util.Date(epochMs)
-        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val dateFmt = SimpleDateFormat("dd MMM", Locale("es", "ES"))
-        return timeFmt.format(parsed) to dateFmt.format(parsed)
+        return LocalDateWindowHelper.formatEpochToLocal(epochMs)
     }
 
     private fun extractMinute(display: String, clockSec: Double): Int {
@@ -2541,237 +2454,26 @@ class FootballRepository {
         rawDetail: String,
         clockDisplay: String,
         localTime: String
-    ): String {
-        val lower = rawDetail.trim().lowercase()
-        return when (status) {
-            MatchStatus.PRE -> when {
-                "postponed" in lower -> "Pospuesto"
-                "canceled" in lower || "cancelled" in lower -> "Cancelado"
-                "delayed" in lower -> "Retrasado"
-                localTime.isNotBlank() -> localTime
-                else -> rawDetail
-            }
-            MatchStatus.POST -> when {
-                rawDetail.contains("PEN", true) -> "Final (Pen.)"
-                rawDetail.contains("AET", true) -> "Final (T.E.)"
-                else -> "Finalizado"
-            }
-            MatchStatus.LIVE -> when {
-                lower == "halftime" || lower == "ht" -> "Entretiempo"
-                "1st half" in lower || "first half" in lower -> "1er Tiempo"
-                "2nd half" in lower || "second half" in lower -> "2do Tiempo"
-                "extra time" in lower || lower == "et" -> "Tiempo Extra"
-                "penalt" in lower -> "Penales"
-                clockDisplay.isNotBlank() -> clockDisplay
-                rawDetail.isNotBlank() -> rawDetail
-                else -> "En Juego"
-            }
-        }
-    }
+    ): String = PlayByPlayTranslator.translateSoccerStatusDetail(status, rawDetail, clockDisplay, localTime)
 
-    private fun classifyEventText(text: String): EventKind {
-        val lower = text.lowercase()
-        return when {
-            "own goal" in lower || "autogol" in lower -> EventKind.OWN_GOAL
-            "penalty" in lower && ("goal" in lower || "scored" in lower) -> EventKind.PENALTY_GOAL
-            "goal!" in lower || ("goal" in lower && "goal kick" !in lower && "no goal" !in lower && "of the goal" !in lower) || "gol" in lower -> EventKind.GOAL
-            "red card" in lower || "expulsi" in lower -> EventKind.RED_CARD
-            "yellow card" in lower || "amarilla" in lower -> EventKind.YELLOW_CARD
-            "corner" in lower || "esquina" in lower -> EventKind.CORNER
-            "attempt" in lower || "shot" in lower || "remate" in lower || "saved" in lower || "missed" in lower || "hits the" in lower -> EventKind.SHOT
-            "substitution" in lower || "cambio" in lower || "replaces" in lower -> EventKind.SUBSTITUTION
-            "offside" in lower || "fuera de juego" in lower -> EventKind.OFFSIDE
-            "foul" in lower || "falta" in lower || "hand ball" in lower -> EventKind.FOUL
-            "var" in lower -> EventKind.VAR
-            "kickoff" in lower || "halftime" in lower || "full time" in lower || "half ends" in lower || "half begins" in lower || "match ends" in lower || "delay" in lower -> EventKind.KICKOFF_OR_STATUS
-            else -> EventKind.OTHER
-        }
-    }
+    private fun classifyEventText(text: String): EventKind =
+        PlayByPlayTranslator.classifySoccerEventText(text)
 
-    private fun translateEventType(kind: EventKind, rawType: String): String {
-        val lower = rawType.trim().lowercase()
-        return when (kind) {
-            EventKind.GOAL -> "Gol"
-            EventKind.PENALTY_GOAL -> "Gol de Penal"
-            EventKind.OWN_GOAL -> "Autogol"
-            EventKind.YELLOW_CARD -> "Tarjeta Amarilla"
-            EventKind.RED_CARD -> "Tarjeta Roja"
-            EventKind.CORNER -> "Tiro de Esquina"
-            EventKind.SHOT -> "Remate a Portería"
-            EventKind.SUBSTITUTION -> "Sustitución"
-            EventKind.OFFSIDE -> "Fuera de Juego"
-            EventKind.FOUL -> "Falta"
-            EventKind.VAR -> "Revisión VAR"
-            EventKind.KICKOFF_OR_STATUS -> when {
-                "halftime" in lower || lower == "ht" -> "Entretiempo"
-                "kickoff" in lower -> "Inicio del Partido"
-                "first half" in lower || "1st half" in lower -> "Primer Tiempo"
-                "second half" in lower || "2nd half" in lower -> "Segundo Tiempo"
-                "full time" in lower || "match ends" in lower -> "Final del Partido"
-                "end" in lower -> "Fin del Tiempo"
-                "extra time" in lower -> "Tiempo Extra"
-                else -> "Estado del Partido"
-            }
-            else -> translateCommentarySentence(rawType).ifBlank { "Acción del Partido" }
-        }
-    }
+    private fun translateEventType(kind: EventKind, rawType: String): String =
+        PlayByPlayTranslator.translateSoccerEventType(kind, rawType)
 
     private fun translateEventDescription(
         kind: EventKind,
         typeText: String,
         rawText: String,
         teamName: String
-    ): String {
-        val base = translateEventType(kind, typeText)
-        val translatedDetail = translateCommentarySentence(rawText)
-        return when {
-            kind == EventKind.KICKOFF_OR_STATUS -> {
-                if (translatedDetail.isNotBlank() && translatedDetail != rawText) translatedDetail else base
-            }
-            teamName.isNotBlank() && translatedDetail.isNotBlank() && translatedDetail != rawText ->
-                "$base • $translatedDetail"
-            teamName.isNotBlank() -> "$base • $teamName"
-            translatedDetail.isNotBlank() -> translatedDetail
-            else -> base
-        }
-    }
+    ): String = PlayByPlayTranslator.translateSoccerEventDescription(kind, typeText, rawText, teamName)
 
-    private fun translateCommentaryText(kind: EventKind, rawText: String): String {
-        val translated = translateCommentarySentence(rawText)
-        val lower = translated.lowercase()
-        return when (kind) {
-            EventKind.GOAL -> if ("¡gol" in lower) "⚽ $translated" else "⚽ ¡GOL! $translated"
-            EventKind.CORNER -> if ("tiro de esquina" in lower) "🚩 $translated" else "🚩 Tiro de esquina: $translated"
-            EventKind.SHOT -> if (lower.startsWith("remate") || lower.startsWith("intento")) "🎯 $translated" else "🎯 Remate: $translated"
-            EventKind.YELLOW_CARD -> if ("amarilla" in lower) "🟨 $translated" else "🟨 Amonestación: $translated"
-            EventKind.RED_CARD -> if ("roja" in lower) "🟥 $translated" else "🟥 Expulsión: $translated"
-            EventKind.OFFSIDE -> if ("fuera de juego" in lower) "⚑ $translated" else "⚑ Fuera de juego: $translated"
-            EventKind.SUBSTITUTION -> if ("sustitución" in lower) "🔄 $translated" else "🔄 Cambio: $translated"
-            EventKind.FOUL -> if ("falta" in lower || "mano" in lower) "⚠️ $translated" else "⚠️ Falta: $translated"
-            else -> translated
-        }
-    }
+    private fun translateCommentaryText(kind: EventKind, rawText: String): String =
+        PlayByPlayTranslator.translateSoccerCommentaryText(kind, rawText)
 
-    private fun translateCommentarySentence(rawText: String): String {
-        var text = rawText.trim()
-        if (text.isBlank()) return text
-
-        val phraseReplacements = listOf(
-            // Match & half status messages
-            Regex("\\bFirst Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Finaliza el 1er tiempo: ",
-            Regex("\\bSecond Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Finaliza el 2do tiempo: ",
-            Regex("\\bMatch ends,?\\s*", RegexOption.IGNORE_CASE) to "Final del partido: ",
-            Regex("\\bFirst Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 1er tiempo. ",
-            Regex("\\bSecond Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 2do tiempo: ",
-            Regex("\\bPenalty Shootout begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza la tanda de penales. ",
-            Regex("\\bDelay over\\.\\s*They are ready to continue\\.?", RegexOption.IGNORE_CASE) to "Se reanuda el partido.",
-            Regex("\\bDelay in match because of an injury", RegexOption.IGNORE_CASE) to "Juego detenido por lesión",
-            Regex("\\bDelay in match", RegexOption.IGNORE_CASE) to "Juego detenido",
-            Regex("\\bHalftime\\b", RegexOption.IGNORE_CASE) to "Entretiempo",
-            Regex("\\bKickoff\\b", RegexOption.IGNORE_CASE) to "Inicio del partido",
-            Regex("\\bFull Time\\b", RegexOption.IGNORE_CASE) to "Final del partido",
-            Regex("\\bVAR Decision:", RegexOption.IGNORE_CASE) to "Decisión del VAR:",
-
-            // Major play headers
-            Regex("\\bAttempt missed\\.", RegexOption.IGNORE_CASE) to "Remate desviado.",
-            Regex("\\bAttempt saved\\.", RegexOption.IGNORE_CASE) to "Remate atajado.",
-            Regex("\\bAttempt blocked\\.", RegexOption.IGNORE_CASE) to "Remate rechazado.",
-            Regex("\\bOwn Goal by\\b", RegexOption.IGNORE_CASE) to "Autogol de",
-            Regex("\\bGoal!", RegexOption.IGNORE_CASE) to "¡Gol!",
-            Regex("\\bPenalty saved!", RegexOption.IGNORE_CASE) to "¡Penal atajado!",
-            Regex("\\bPenalty missed!", RegexOption.IGNORE_CASE) to "¡Penal fallado!",
-            Regex("\\bCorner,\\s*", RegexOption.IGNORE_CASE) to "Tiro de esquina para ",
-            Regex("\\bConceded by\\b", RegexOption.IGNORE_CASE) to "Concedido por",
-            Regex("\\bFoul by\\b", RegexOption.IGNORE_CASE) to "Falta de",
-            Regex("\\bHand ball by\\b", RegexOption.IGNORE_CASE) to "Mano de",
-            Regex("\\bOffside,\\s*", RegexOption.IGNORE_CASE) to "Fuera de juego de ",
-            Regex("\\bSubstitution,\\s*", RegexOption.IGNORE_CASE) to "Sustitución en ",
-
-            // Actions & shot types
-            Regex("\\bleft footed shot\\b", RegexOption.IGNORE_CASE) to "remate con la izquierda",
-            Regex("\\bright footed shot\\b", RegexOption.IGNORE_CASE) to "remate con la derecha",
-            Regex("\\bleft footed free kick\\b", RegexOption.IGNORE_CASE) to "tiro libre con la izquierda",
-            Regex("\\bright footed free kick\\b", RegexOption.IGNORE_CASE) to "tiro libre con la derecha",
-            Regex("\\bconverts the penalty with a right footed shot\\b", RegexOption.IGNORE_CASE) to "convierte el penal con la derecha",
-            Regex("\\bconverts the penalty with a left footed shot\\b", RegexOption.IGNORE_CASE) to "convierte el penal con la izquierda",
-            Regex("\\bheader\\b", RegexOption.IGNORE_CASE) to "remate de cabeza",
-
-            // Locations
-            Regex("\\bfrom outside the box\\b", RegexOption.IGNORE_CASE) to "desde fuera del área",
-            Regex("\\bfrom the centre of the box\\b", RegexOption.IGNORE_CASE) to "desde el centro del área",
-            Regex("\\bfrom the left side of the box\\b", RegexOption.IGNORE_CASE) to "por el lado izquierdo del área",
-            Regex("\\bfrom the right side of the box\\b", RegexOption.IGNORE_CASE) to "por el lado derecho del área",
-            Regex("\\bfrom the left side of the six yard box\\b", RegexOption.IGNORE_CASE) to "desde el área chica izquierda",
-            Regex("\\bfrom the right side of the six yard box\\b", RegexOption.IGNORE_CASE) to "desde el área chica derecha",
-            Regex("\\bfrom very close range\\b", RegexOption.IGNORE_CASE) to "desde muy cerca",
-            Regex("\\bfrom a difficult angle on the left\\b", RegexOption.IGNORE_CASE) to "desde ángulo cerrado por la izquierda",
-            Regex("\\bfrom a difficult angle on the right\\b", RegexOption.IGNORE_CASE) to "desde ángulo cerrado por la derecha",
-            Regex("\\bfrom more than 35 yards\\b", RegexOption.IGNORE_CASE) to "desde larga distancia",
-            Regex("\\bin the defensive half\\b", RegexOption.IGNORE_CASE) to "en campo propio",
-            Regex("\\bin the attacking half\\b", RegexOption.IGNORE_CASE) to "en campo rival",
-            Regex("\\bon the left wing\\b", RegexOption.IGNORE_CASE) to "por la banda izquierda",
-            Regex("\\bon the right wing\\b", RegexOption.IGNORE_CASE) to "por la banda derecha",
-
-            // Outcomes
-            Regex("\\bis close, but misses to the left\\b", RegexOption.IGNORE_CASE) to "pasa cerca, desviado a la izquierda",
-            Regex("\\bis close, but misses to the right\\b", RegexOption.IGNORE_CASE) to "pasa cerca, desviado a la derecha",
-            Regex("\\bis close, but misses the top left corner\\b", RegexOption.IGNORE_CASE) to "pasa cerca del ángulo superior izquierdo",
-            Regex("\\bis close, but misses the top right corner\\b", RegexOption.IGNORE_CASE) to "pasa cerca del ángulo superior derecho",
-            Regex("\\bis high and wide to the left\\b", RegexOption.IGNORE_CASE) to "se va alto y desviado a la izquierda",
-            Regex("\\bis high and wide to the right\\b", RegexOption.IGNORE_CASE) to "se va alto y desviado a la derecha",
-            Regex("\\bhigh and wide to the left\\b", RegexOption.IGNORE_CASE) to "alto y desviado a la izquierda",
-            Regex("\\bhigh and wide to the right\\b", RegexOption.IGNORE_CASE) to "alto y desviado a la derecha",
-            Regex("\\bmisses to the left\\b", RegexOption.IGNORE_CASE) to "se va desviado a la izquierda",
-            Regex("\\bmisses to the right\\b", RegexOption.IGNORE_CASE) to "se va desviado a la derecha",
-            Regex("\\bis too high\\b", RegexOption.IGNORE_CASE) to "se va por encima del arco",
-            Regex("\\bhits the bar\\b", RegexOption.IGNORE_CASE) to "pega en el travesaño",
-            Regex("\\bhits the left post\\b", RegexOption.IGNORE_CASE) to "pega en el poste izquierdo",
-            Regex("\\bhits the right post\\b", RegexOption.IGNORE_CASE) to "pega en el poste derecho",
-            Regex("\\bis saved in the bottom left corner\\b", RegexOption.IGNORE_CASE) to "es atajado junto al palo izquierdo",
-            Regex("\\bis saved in the bottom right corner\\b", RegexOption.IGNORE_CASE) to "es atajado junto al palo derecho",
-            Regex("\\bis saved in the top left corner\\b", RegexOption.IGNORE_CASE) to "es atajado en el ángulo superior izquierdo",
-            Regex("\\bis saved in the top right corner\\b", RegexOption.IGNORE_CASE) to "es atajado en el ángulo superior derecho",
-            Regex("\\bis saved in the top centre of the goal\\b", RegexOption.IGNORE_CASE) to "es atajado arriba al centro",
-            Regex("\\bis saved in the centre of the goal\\b", RegexOption.IGNORE_CASE) to "es atajado al centro del arco",
-            Regex("\\bis blocked\\b", RegexOption.IGNORE_CASE) to "es rechazado por la defensa",
-            Regex("\\bto the bottom left corner\\b", RegexOption.IGNORE_CASE) to "junto al palo izquierdo",
-            Regex("\\bto the bottom right corner\\b", RegexOption.IGNORE_CASE) to "junto al palo derecho",
-            Regex("\\bto the top left corner\\b", RegexOption.IGNORE_CASE) to "al ángulo superior izquierdo",
-            Regex("\\bto the top right corner\\b", RegexOption.IGNORE_CASE) to "al ángulo superior derecho",
-            Regex("\\bto the high centre of the goal\\b", RegexOption.IGNORE_CASE) to "al centro alto del arco",
-            Regex("\\bto the centre of the goal\\b", RegexOption.IGNORE_CASE) to "al centro del arco",
-
-            // Assists, cards, fouls & misc
-            Regex("\\bAssisted by\\b", RegexOption.IGNORE_CASE) to "Asistencia de",
-            Regex("\\bwith a through ball\\b", RegexOption.IGNORE_CASE) to "con pase filtrado",
-            Regex("\\bwith a cross\\b", RegexOption.IGNORE_CASE) to "con un centro",
-            Regex("\\bwith a headed pass\\b", RegexOption.IGNORE_CASE) to "con pase de cabeza",
-            Regex("\\bfollowing a corner\\b", RegexOption.IGNORE_CASE) to "tras un tiro de esquina",
-            Regex("\\bfollowing a set piece situation\\b", RegexOption.IGNORE_CASE) to "tras jugada de balón detenido",
-            Regex("\\bfollowing a fast break\\b", RegexOption.IGNORE_CASE) to "en contragolpe",
-            Regex("\\bfrom a direct free kick\\b", RegexOption.IGNORE_CASE) to "de tiro libre directo",
-            Regex("\\bwins a free kick\\b", RegexOption.IGNORE_CASE) to "recibe falta",
-            Regex("\\bis shown the yellow card for a bad foul\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta amarilla por falta fuerte",
-            Regex("\\bis shown the yellow card\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta amarilla",
-            Regex("\\bis shown the red card\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta roja",
-            Regex("\\bsecond yellow card\\b", RegexOption.IGNORE_CASE) to "segunda tarjeta amarilla",
-            Regex("\\breplaces\\b", RegexOption.IGNORE_CASE) to "entra por",
-            Regex("\\bbecause of an injury\\b", RegexOption.IGNORE_CASE) to "por lesión",
-            Regex("\\btries a through ball, but\\b", RegexOption.IGNORE_CASE) to "intenta pase filtrado, pero",
-            Regex("\\bis caught offside\\b", RegexOption.IGNORE_CASE) to "queda en fuera de juego",
-            Regex("\\bfirst half\\b", RegexOption.IGNORE_CASE) to "primer tiempo",
-            Regex("\\bsecond half\\b", RegexOption.IGNORE_CASE) to "segundo tiempo"
-        )
-
-        for ((pattern, replacement) in phraseReplacements) {
-            text = pattern.replace(text, replacement)
-        }
-        return text.trim().trimEnd(':').let { cleaned ->
-            if (cleaned.startsWith("Comienza el 2do tiempo:") && cleaned.endsWith(":")) {
-                cleaned.removeSuffix(":") + "."
-            } else cleaned
-        }
-    }
+    private fun translateCommentarySentence(rawText: String): String =
+        PlayByPlayTranslator.translateSoccerSentence(rawText)
 
     private data class RosterPlayerSeed(
         val id: String,

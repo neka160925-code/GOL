@@ -26,9 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -37,6 +40,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -71,6 +76,7 @@ import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.ui.theme.cyberPitchBorderBrush
+import com.example.viewmodel.AppUpdateUiState
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -88,10 +94,16 @@ fun FavoritesAlertsScreen(
     onSetBackgroundInstantAlerts: (Boolean) -> Unit = {},
     onNotificationPermissionGranted: () -> Unit = {},
     onSendTestAlert: () -> Unit,
+    appUpdateState: AppUpdateUiState = AppUpdateUiState(),
+    onSaveGithubRepoAndCheck: (String) -> Unit = {},
+    onCheckUpdateNow: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var selectedCategory by remember { mutableStateOf(LeagueCategory.ALL) }
+    var repoInput by remember(appUpdateState.configuredRepo) {
+        mutableStateOf(appUpdateState.configuredRepo)
+    }
     var permissionGranted by remember {
         mutableStateOf(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -294,7 +306,7 @@ fun FavoritesAlertsScreen(
                         HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
                         AlertToggleRow(
                             title = "Monitor instantáneo en 2° plano",
-                            subtitle = "Mantiene sincronización cada 8s para avisar goles e inicios al instante con la app minimizada",
+                            subtitle = "Mantiene sincronización cada 35s para avisar goles e inicios al instante con la app minimizada",
                             checked = prefs.backgroundInstantAlerts,
                             enabled = prefs.notificationsEnabled,
                             onCheckedChange = { want ->
@@ -457,6 +469,105 @@ fun FavoritesAlertsScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // App Auto-Update (GitHub Releases)
+            item {
+                Surface(
+                    shape = MaterialTheme.shapes.large,
+                    color = CarbonSurface,
+                    border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.55f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                tint = TurfEmerald,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Actualizaciones (GitHub Releases)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        val downloadedSuffix = if (appUpdateState.lastDownloadedTag.isNotBlank()) {
+                            " • Última descargada: ${appUpdateState.lastDownloadedTag}"
+                        } else ""
+                        Text(
+                            text = "Versión instalada: v${appUpdateState.installedVersion}$downloadedSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TacticalCyan
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = repoInput,
+                            onValueChange = { repoInput = it },
+                            label = { Text("Endpoint GitHub Releases") },
+                            placeholder = { Text("https://github.com/neka160925-code/GOL") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = CarbonElevated,
+                                unfocusedContainerColor = CarbonElevated,
+                                focusedBorderColor = TurfEmerald,
+                                unfocusedBorderColor = BorderSubtle
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("github_repo_input")
+                        )
+                        if (appUpdateState.statusMessage.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = appUpdateState.statusMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Button(
+                            onClick = {
+                                val trimmed = repoInput.trim()
+                                if (trimmed != appUpdateState.configuredRepo) {
+                                    onSaveGithubRepoAndCheck(trimmed)
+                                } else {
+                                    onCheckUpdateNow()
+                                }
+                            },
+                            enabled = !appUpdateState.isChecking,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TurfEmerald,
+                                contentColor = PitchObsidian
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("check_github_update_btn")
+                        ) {
+                            if (appUpdateState.isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    color = PitchObsidian,
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Verificando...", fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Buscar Actualización", fontWeight = FontWeight.Bold)
                             }
                         }
                     }

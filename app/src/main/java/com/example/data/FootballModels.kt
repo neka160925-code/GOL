@@ -203,7 +203,8 @@ data class TeamSummary(
     val colorHex: String,
     val recordSummary: String = "",
     val form: String = "",
-    val score: Int? = null
+    val score: Int? = null,
+    val quarterScores: List<Int> = emptyList()
 )
 
 data class MatchStatItem(
@@ -284,7 +285,8 @@ data class GridironSituation(
     val possessionIsHome: Boolean = true,
     val isRedZone: Boolean = false,
     val downDistanceText: String = "",
-    val lastPlayText: String = ""
+    val lastPlayText: String = "",
+    val yardLineDisplay: String = ""
 )
 
 data class MatchPrediction(
@@ -415,8 +417,16 @@ data class PlayerMatchStatLine(
     val savesInsideBox: Int = 0,
     val shotsFacedInsideBox: Int = 0,
     val crossesOrCorners: Int = 0,
-    val penaltyGoals: Int = 0
+    val penaltyGoals: Int = 0,
+    val completions: Int = 0,
+    val passAttempts: Int = 0,
+    val passingTouchdowns: Int = 0,
+    val rushingAttempts: Int = 0,
+    val targets: Int = 0
 ) {
+    val completionPct: Double
+        get() = if (passAttempts > 0) ((completions * 1000.0 / passAttempts).toInt() / 10.0) else 0.0
+
     val effectiveMinutes: Int
         get() = when {
             minutesPlayed > 0 -> minutesPlayed.coerceIn(1, 120)
@@ -441,57 +451,80 @@ data class PlayerMatchStatLine(
         }
 
     val computedRating: Double
-        get() {
-            matchRating?.let { if (it in 4.0..10.0) return (it * 10.0).toInt() / 10.0 }
-            if (sport == SportMode.AMERICAN_FOOTBALL) {
-                val raw = 6.2 + touchdowns * 0.75 + passingYards * 0.003 +
-                    (rushingYards + receivingYards) * 0.009 + tackles * 0.14 +
-                    sacks * 0.45 - interceptions * 0.65
-                return ((raw.coerceIn(4.8, 9.8)) * 10.0).toInt() / 10.0
-            }
-            val isGk = saves > 0 && shots == 0
-            val raw = if (isGk) {
-                6.3 + saves * 0.32 + (if (isCleanSheet) 0.75 else -goalsConceded * 0.28) -
-                    yellowCards * 0.25 - redCards * 1.4
+        get() = computedRatingFor("")
+
+    fun computedRatingFor(position: String): Double {
+        matchRating?.let { if (it in 4.0..10.0) return (it * 10.0).toInt() / 10.0 }
+        if (sport == SportMode.AMERICAN_FOOTBALL) {
+            val isDefense = position.trim().uppercase() in AMERICAN_DEFENSE_POSITIONS ||
+                (passingYards == 0 && rushingYards == 0 && receivingYards == 0 && (tackles > 0 || sacks > 0.0))
+            val raw = if (isDefense) {
+                6.2 + tackles * 0.16 + sacks * 0.95 + interceptions * 1.15 + touchdowns * 0.9
             } else {
-                6.1 +
-                    goals * 1.05 +
-                    assists * 0.75 +
-                    shotsOnTarget * 0.24 +
-                    (shots - shotsOnTarget).coerceAtLeast(0) * 0.07 +
-                    accuratePasses * 0.009 +
-                    tackles * 0.14 +
-                    (if (starter) 0.25 else if (subbedIn) 0.1 else 0.0) -
-                    foulsCommitted * 0.06 -
-                    yellowCards * 0.3 -
-                    redCards * 1.4
+                val compBonus = if (passAttempts >= 10) ((completionPct - 58.0) * 0.025) else 0.0
+                6.2 + touchdowns * 0.72 + passingYards * 0.003 + compBonus +
+                    (rushingYards + receivingYards) * 0.009 + receptions * 0.08 +
+                    tackles * 0.14 + sacks * 0.45 - interceptions * 0.65
             }
             return ((raw.coerceIn(4.8, 9.8)) * 10.0).toInt() / 10.0
         }
+        val isGk = saves > 0 && shots == 0
+        val raw = if (isGk) {
+            6.3 + saves * 0.32 + (if (isCleanSheet) 0.75 else -goalsConceded * 0.28) -
+                yellowCards * 0.25 - redCards * 1.4
+        } else {
+            6.1 +
+                goals * 1.05 +
+                assists * 0.75 +
+                shotsOnTarget * 0.24 +
+                (shots - shotsOnTarget).coerceAtLeast(0) * 0.07 +
+                accuratePasses * 0.009 +
+                tackles * 0.14 +
+                (if (starter) 0.25 else if (subbedIn) 0.1 else 0.0) -
+                foulsCommitted * 0.06 -
+                yellowCards * 0.3 -
+                redCards * 1.4
+        }
+        return ((raw.coerceIn(4.8, 9.8)) * 10.0).toInt() / 10.0
+    }
 
     val impactScore: Double
-        get() = if (sport == SportMode.AMERICAN_FOOTBALL) {
-            touchdowns * 6.0 +
-                passingYards * 0.04 +
-                rushingYards * 0.1 +
-                receivingYards * 0.1 +
-                receptions * 0.5 +
-                tackles * 1.0 +
-                sacks * 2.5 -
-                interceptions * 2.0 +
-                if (starter) 1.0 else 0.0
-        } else {
-            goals * 6.0 +
-                assists * 4.0 +
-                shotsOnTarget * 1.5 +
-                shots * 0.5 +
-                saves * 1.2 +
-                accuratePasses * 0.04 +
-                tackles * 0.6 -
-                yellowCards * 1.0 -
-                redCards * 4.0 +
-                if (starter) 1.5 else if (subbedIn) 0.5 else 0.0
+        get() = impactScoreFor("")
+
+    fun impactScoreFor(position: String): Double {
+        if (sport == SportMode.AMERICAN_FOOTBALL) {
+            val isDefense = position.trim().uppercase() in AMERICAN_DEFENSE_POSITIONS ||
+                (passingYards == 0 && rushingYards == 0 && receivingYards == 0 && (tackles > 0 || sacks > 0.0))
+            return if (isDefense) {
+                tackles * 1.4 +
+                    sacks * 5.0 +
+                    interceptions * 6.5 +
+                    touchdowns * 6.0 +
+                    if (starter) 1.0 else 0.0
+            } else {
+                touchdowns * 6.0 +
+                    passingYards * 0.04 +
+                    (if (passAttempts >= 10 && completionPct >= 62.0) 1.5 else 0.0) +
+                    rushingYards * 0.1 +
+                    receivingYards * 0.1 +
+                    receptions * 0.55 +
+                    tackles * 1.0 +
+                    sacks * 2.5 -
+                    interceptions * 2.0 +
+                    if (starter) 1.0 else 0.0
+            }
         }
+        return goals * 6.0 +
+            assists * 4.0 +
+            shotsOnTarget * 1.5 +
+            shots * 0.5 +
+            saves * 1.2 +
+            accuratePasses * 0.04 +
+            tackles * 0.6 -
+            yellowCards * 1.0 -
+            redCards * 4.0 +
+            if (starter) 1.5 else if (subbedIn) 0.5 else 0.0
+    }
     val isCleanSheet: Boolean
         get() {
             if (goalsConceded > 0) return false
@@ -543,7 +576,98 @@ data class FeaturedPlayerSummary(
     val cornerTakerBadge: Boolean = false,
     val suspensionRiskBadge: Boolean = false,
     val fitnessDoubtLabel: String = "",
-    val heatmapZoneLabel: String = ""
+    val heatmapZoneLabel: String = "",
+    val seasonCompletions: Int = 0,
+    val seasonPassAttempts: Int = 0,
+    val seasonPassingTouchdowns: Int = 0,
+    val seasonReceptions: Int = 0,
+    val seasonInterceptions: Int = 0,
+    val seasonRushingAttempts: Int = 0,
+    val seasonTargets: Int = 0
+) {
+    val seasonCompletionPct: Double
+        get() = if (seasonPassAttempts > 0) {
+            ((seasonCompletions * 1000.0 / seasonPassAttempts).toInt() / 10.0)
+        } else 0.0
+}
+
+val AMERICAN_DEFENSE_POSITIONS = setOf(
+    "DEF", "DL", "DE", "DT", "NT",
+    "LB", "ILB", "OLB", "MLB",
+    "DB", "CB", "S", "SS", "FS", "SAF"
+)
+
+val AMERICAN_SKILL_OFFENSE_POSITIONS = setOf("RB", "HB", "FB", "WR", "TE")
+
+enum class AmericanFootballPosGroup(val label: String) {
+    QB("Quarterback (QB)"),
+    SKILL_OFFENSE("Ataque (RB / WR / TE)"),
+    DEFENSE("Defensiva"),
+    SPECIAL_OTHER("Equipos Especiales")
+}
+
+fun FeaturedPlayerSummary.americanPosGroup(): AmericanFootballPosGroup {
+    val pos = position.trim().uppercase()
+    return when {
+        pos == "QB" -> AmericanFootballPosGroup.QB
+        pos in AMERICAN_SKILL_OFFENSE_POSITIONS -> AmericanFootballPosGroup.SKILL_OFFENSE
+        pos in AMERICAN_DEFENSE_POSITIONS -> AmericanFootballPosGroup.DEFENSE
+        else -> {
+            val allGames = recentMatches + listOfNotNull(currentMatchStats)
+            val hasPass = seasonPassingYards > 0 || seasonPassAttempts > 0 ||
+                allGames.any { it.passingYards > 0 || it.passAttempts > 0 }
+            val hasSkill = seasonRushingYards > 0 || seasonReceivingYards > 0 || seasonReceptions > 0 ||
+                allGames.any { it.rushingYards > 0 || it.receivingYards > 0 || it.receptions > 0 }
+            val hasDef = seasonTackles > 0 || seasonSacks > 0.0 || seasonInterceptions > 0 ||
+                allGames.any { it.tackles > 0 || it.sacks > 0.0 || it.interceptions > 0 }
+            when {
+                hasPass -> AmericanFootballPosGroup.QB
+                hasSkill -> AmericanFootballPosGroup.SKILL_OFFENSE
+                hasDef -> AmericanFootballPosGroup.DEFENSE
+                else -> AmericanFootballPosGroup.SPECIAL_OTHER
+            }
+        }
+    }
+}
+
+fun resolveAmericanPosGroup(
+    position: String,
+    line: PlayerMatchStatLine
+): AmericanFootballPosGroup {
+    val pos = position.trim().uppercase()
+    return when {
+        pos == "QB" -> AmericanFootballPosGroup.QB
+        pos in AMERICAN_SKILL_OFFENSE_POSITIONS -> AmericanFootballPosGroup.SKILL_OFFENSE
+        pos in AMERICAN_DEFENSE_POSITIONS -> AmericanFootballPosGroup.DEFENSE
+        line.passingYards > 0 || line.passAttempts > 0 -> AmericanFootballPosGroup.QB
+        line.rushingYards > 0 || line.receivingYards > 0 || line.receptions > 0 -> AmericanFootballPosGroup.SKILL_OFFENSE
+        line.tackles > 0 || line.sacks > 0.0 || line.interceptions > 0 -> AmericanFootballPosGroup.DEFENSE
+        else -> AmericanFootballPosGroup.SPECIAL_OTHER
+    }
+}
+
+data class Top3DuelAiInsight(
+    val duelIndex: Int,
+    val homePlayerId: String = "",
+    val awayPlayerId: String = "",
+    val homeImpactProb: Int = 50,
+    val awayImpactProb: Int = 50,
+    val standoutBadge: String = "",
+    val winningSide: String = "EVEN",
+    val rationale: String = ""
+)
+
+data class Top3ComparisonAiResult(
+    val summaryHeadline: String,
+    val duels: List<Top3DuelAiInsight>,
+    val isAiGenerated: Boolean = false
+)
+
+data class Top3PlayerPair(
+    val duelIndex: Int,
+    val homePlayer: FeaturedPlayerSummary,
+    val awayPlayer: FeaturedPlayerSummary,
+    val baselineInsight: Top3DuelAiInsight
 )
 
 data class LeagueTeamOption(
@@ -694,6 +818,8 @@ data class FootballMatch(
     val espnHomeProjection: Double? = null,
     val espnAwayProjection: Double? = null,
     val oddsDetails: String = "",
+    val spreadLine: String = "",
+    val overUnderLine: String = "",
     val stageLabel: String = "",
     val isKnockoutStage: Boolean = false,
     val sport: SportMode = SportMode.SOCCER,
@@ -719,6 +845,7 @@ data class AiMatchAnalysis(
     val expectedFouls: String = "",
     val tacticalSummary: String,
     val keyFactors: List<String>,
+    val detectedKeyNewsFactors: List<String> = emptyList(),
     val marketSuggestions: List<String>,
     val riskWarning: String,
     val liveMomentumNote: String
