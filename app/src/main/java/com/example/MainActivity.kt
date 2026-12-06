@@ -92,7 +92,6 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.ai.configureAppCheck
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.components.ShimmerBlock
 import com.example.ui.screens.AccuracyHistoryScreen
@@ -186,11 +185,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Ensure FirebaseApp is initialized before App Check, Compose UI, or ViewModels
+        // Mantener inicialización de FirebaseApp antes de Compose UI o ViewModels
         if (FirebaseApp.getApps(this).isEmpty()) {
             FirebaseApp.initializeApp(this)
         }
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
         setContent {
