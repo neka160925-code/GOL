@@ -50,10 +50,16 @@ class AmericanFootballRepository {
     private var hasServerClockOffset: Boolean = false
 
     suspend fun fetchLiveMatchesAllLeagues(): List<FootballMatch> = withContext(Dispatchers.IO) {
+        val liveDateParams = listOf(
+            LocalDateWindowHelper.espnYyyyMmDdOffset(effectiveNowMillis(), 0),
+            LocalDateWindowHelper.espnYyyyMmDdOffset(effectiveNowMillis(), 1)
+        ).distinct()
         coroutineScope {
-            val results = SupportedLeagues.AMERICAN_SLUGS.map { slug ->
-                async(Dispatchers.IO) {
-                    runCatching { fetchScoreboard(slug, null) }
+            val results = SupportedLeagues.AMERICAN_SLUGS.flatMap { slug ->
+                liveDateParams.map { dateParam ->
+                    async(Dispatchers.IO) {
+                        runCatching { fetchScoreboard(slug, dateParam) }
+                    }
                 }
             }.awaitAll()
 
@@ -70,30 +76,50 @@ class AmericanFootballRepository {
                 async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
             }.awaitAll().toMap()
 
-            live.map { m ->
-                val table = standingsMap[m.leagueSlug].orEmpty()
-                val homeRow = table.find { it.teamId == m.homeTeam.id || it.teamName.equals(m.homeTeam.name, true) }
-                val awayRow = table.find { it.teamId == m.awayTeam.id || it.teamName.equals(m.awayTeam.name, true) }
-                val homeWithRec = enrichTeamRecord(m.homeTeam, homeRow)
-                val awayWithRec = enrichTeamRecord(m.awayTeam, awayRow)
-                val pred = AmericanFootballPredictionEngine.calculatePrediction(
-                    homeTeam = homeWithRec,
-                    awayTeam = awayWithRec,
-                    homeStanding = homeRow,
-                    awayStanding = awayRow,
-                    status = m.status,
-                    elapsedMinutes = m.currentMinute,
-                    liveStats = m.stats,
-                    situation = m.gridironSituation
-                )
-                m.copy(
-                    homeTeam = homeWithRec,
-                    awayTeam = awayWithRec,
-                    homeStanding = homeRow,
-                    awayStanding = awayRow,
-                    prediction = pred
-                )
-            }.sortedByDescending { it.currentMinute }
+            live.mapIndexed { idx, m ->
+                async(Dispatchers.IO) {
+                    val table = standingsMap[m.leagueSlug].orEmpty()
+                    val summaryMatch = if (idx < 6) {
+                        runCatching {
+                            val slug = m.leagueSlug.takeIf { it != "all_american" && it != "all" } ?: "nfl"
+                            val body = executeGet("$BASE_SITE_URL/$slug/summary?event=${m.id}", forceNetwork = true)
+                            if (!body.isNullOrBlank()) {
+                                AmericanFootballParser.parseSummary(
+                                    root = JSONObject(body),
+                                    leagueSlug = slug,
+                                    eventId = m.id,
+                                    standings = table,
+                                    parseIso = ::parseIsoMillis,
+                                    formatLocal = ::formatIsoToLocal
+                                )
+                            } else null
+                        }.getOrNull()
+                    } else null
+
+                    val target = summaryMatch ?: m
+                    val homeRow = target.homeStanding ?: table.find { it.teamId == target.homeTeam.id || it.teamName.equals(target.homeTeam.name, true) }
+                    val awayRow = target.awayStanding ?: table.find { it.teamId == target.awayTeam.id || it.teamName.equals(target.awayTeam.name, true) }
+                    val homeWithRec = enrichTeamRecord(target.homeTeam, homeRow)
+                    val awayWithRec = enrichTeamRecord(target.awayTeam, awayRow)
+                    val pred = AmericanFootballPredictionEngine.calculatePrediction(
+                        homeTeam = homeWithRec,
+                        awayTeam = awayWithRec,
+                        homeStanding = homeRow,
+                        awayStanding = awayRow,
+                        status = target.status,
+                        elapsedMinutes = target.currentMinute,
+                        liveStats = target.stats,
+                        situation = target.gridironSituation
+                    )
+                    target.copy(
+                        homeTeam = homeWithRec,
+                        awayTeam = awayWithRec,
+                        homeStanding = homeRow,
+                        awayStanding = awayRow,
+                        prediction = pred
+                    )
+                }
+            }.awaitAll().sortedByDescending { it.currentMinute }
         }
     }
 
@@ -104,10 +130,6 @@ class AmericanFootballRepository {
         val targetSlugs = when (leagueSlug) {
             "all", "all_american" -> SupportedLeagues.AMERICAN_SLUGS
             else -> listOf(leagueSlug)
-        }
-
-        if (dateOption != DateFilterOption.TODAY && !hasServerClockOffset) {
-            runCatching { fetchScoreboard("nfl", null) }
         }
 
         val dateParams = buildQueryDateParams(dateOption)
@@ -164,12 +186,18 @@ class AmericanFootballRepository {
 
     suspend fun fetchWatchedScoreboardsToday(favoriteLeagueSlugs: Set<String>): List<FootballMatch> =
         withContext(Dispatchers.IO) {
+            val dateParams = listOf(
+                LocalDateWindowHelper.espnYyyyMmDdOffset(effectiveNowMillis(), 0),
+                LocalDateWindowHelper.espnYyyyMmDdOffset(effectiveNowMillis(), 1)
+            ).distinct()
             coroutineScope {
                 val slugs = (SupportedLeagues.AMERICAN_SLUGS +
                     favoriteLeagueSlugs.filter { it == "nfl" || it == "college-football" }).distinct()
-                slugs.map { slug ->
-                    async(Dispatchers.IO) {
-                        runCatching { fetchScoreboard(slug, null) }.getOrDefault(emptyList())
+                slugs.flatMap { slug ->
+                    dateParams.map { dateParam ->
+                        async(Dispatchers.IO) {
+                            runCatching { fetchScoreboard(slug, dateParam) }.getOrDefault(emptyList())
+                        }
                     }
                 }.awaitAll().flatten().distinctBy { it.id }
             }
@@ -187,6 +215,70 @@ class AmericanFootballRepository {
             if (rows.isNotEmpty()) standingsCache[effectiveSlug] = rows
             rows
         }
+    }
+
+    suspend fun fetchLiveMatchSummary(
+        leagueSlug: String,
+        eventId: String,
+        existing: FootballMatch
+    ): FootballMatch? = withContext(Dispatchers.IO) {
+        val effectiveSlug = if (leagueSlug == "all_american" || leagueSlug == "all" || leagueSlug.isBlank()) {
+            existing.leagueSlug.takeIf { it != "all_american" && it != "all" && it.isNotBlank() } ?: "nfl"
+        } else leagueSlug
+        val body = executeGet("$BASE_SITE_URL/$effectiveSlug/summary?event=$eventId", forceNetwork = true)
+            ?: return@withContext null
+
+        val root = JSONObject(body)
+        val cachedStandings = listOfNotNull(existing.homeStanding, existing.awayStanding)
+        val parsed = AmericanFootballParser.parseSummary(
+            root = root,
+            leagueSlug = effectiveSlug,
+            eventId = eventId,
+            standings = cachedStandings,
+            parseIso = ::parseIsoMillis,
+            formatLocal = ::formatIsoToLocal
+        ) ?: return@withContext null
+
+        if (parsed.status == MatchStatus.POST) {
+            completedSummaryCache[eventId] = body
+        }
+
+        val homeStanding = parsed.homeStanding ?: existing.homeStanding
+        val awayStanding = parsed.awayStanding ?: existing.awayStanding
+        val homeWithRec = enrichTeamRecord(parsed.homeTeam, homeStanding)
+        val awayWithRec = enrichTeamRecord(parsed.awayTeam, awayStanding)
+        val mergedStats = parsed.stats.ifEmpty { existing.stats }
+        val updatedPred = AmericanFootballPredictionEngine.calculatePrediction(
+            homeTeam = homeWithRec,
+            awayTeam = awayWithRec,
+            homeStanding = homeStanding,
+            awayStanding = awayStanding,
+            status = parsed.status,
+            elapsedMinutes = parsed.currentMinute,
+            liveStats = mergedStats,
+            situation = parsed.gridironSituation ?: existing.gridironSituation
+        )
+
+        parsed.copy(
+            homeTeam = homeWithRec,
+            awayTeam = awayWithRec,
+            stats = mergedStats,
+            events = parsed.events.ifEmpty { existing.events },
+            gridironSituation = parsed.gridironSituation ?: existing.gridironSituation,
+            homeStanding = homeStanding,
+            awayStanding = awayStanding,
+            prediction = updatedPred,
+            homeRecentForm = existing.homeRecentForm,
+            awayRecentForm = existing.awayRecentForm,
+            homePlayers = existing.homePlayers,
+            awayPlayers = existing.awayPlayers,
+            featuredPlayers = existing.featuredPlayers,
+            headToHead = existing.headToHead,
+            homeInjuries = existing.homeInjuries,
+            awayInjuries = existing.awayInjuries,
+            homeLineup = existing.homeLineup,
+            awayLineup = existing.awayLineup
+        )
     }
 
     suspend fun fetchMatchDetail(leagueSlug: String, eventId: String): FootballMatch? = withContext(Dispatchers.IO) {
@@ -716,17 +808,16 @@ class AmericanFootballRepository {
 
     private fun fetchScoreboard(leagueSlug: String, dateParam: String?): List<FootballMatch> {
         val groupQuery = if (leagueSlug == "college-football") "groups=80&limit=100" else ""
+        val effectiveDate = dateParam?.takeIf { it.isNotBlank() }
+            ?: LocalDateWindowHelper.espnYyyyMmDdOffset(effectiveNowMillis(), 0)
         val url = buildString {
-            append("$BASE_SITE_URL/$leagueSlug/scoreboard")
-            val params = mutableListOf<String>()
-            if (groupQuery.isNotBlank()) params.add(groupQuery)
-            if (!dateParam.isNullOrBlank()) params.add("dates=$dateParam")
-            if (params.isNotEmpty()) {
-                append("?")
-                append(params.joinToString("&"))
+            append("$BASE_SITE_URL/$leagueSlug/scoreboard?dates=$effectiveDate")
+            if (groupQuery.isNotBlank()) {
+                append("&")
+                append(groupQuery)
             }
         }
-        val body = executeGet(url, forceNetwork = dateParam == null) ?: return emptyList()
+        val body = executeGet(url, forceNetwork = true) ?: return emptyList()
         val root = JSONObject(body)
         val events = root.optJSONArray("events") ?: return emptyList()
         val leagueName = SupportedLeagues.bySlug(leagueSlug).name
@@ -745,14 +836,20 @@ class AmericanFootballRepository {
         return list
     }
 
-    private fun executeGet(url: String, forceNetwork: Boolean = false): String? {
+    private fun appendCacheBuster(url: String): String {
+        val sep = if ('?' in url) '&' else '?'
+        return "${url}${sep}_t=${System.currentTimeMillis()}"
+    }
+
+    private fun executeGet(url: String, forceNetwork: Boolean = true): String? {
+        val targetUrl = if (forceNetwork) appendCacheBuster(url) else url
         val builder = Request.Builder()
-            .url(url)
+            .url(targetUrl)
             .header("Accept", "application/json")
             .header("User-Agent", "GolMetricsAndroid/1.0")
         if (forceNetwork) {
             builder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-            builder.header("Cache-Control", "no-cache, no-store, must-revalidate")
+            builder.header("Cache-Control", "no-cache")
             builder.header("Pragma", "no-cache")
         }
         client.newCall(builder.build()).execute().use { response ->
@@ -761,7 +858,7 @@ class AmericanFootballRepository {
                 hasServerClockOffset = true
             }
             if (!response.isSuccessful) {
-                Log.w(TAG, "HTTP ${response.code} for $url")
+                Log.w(TAG, "HTTP ${response.code} for $targetUrl")
                 return null
             }
             return response.body?.string()
@@ -774,9 +871,9 @@ class AmericanFootballRepository {
         return team.copy(recordSummary = formatted)
     }
 
-    private fun effectiveNowMillis(): Long = System.currentTimeMillis() + serverClockOffsetMs
+    private fun effectiveNowMillis(): Long = System.currentTimeMillis()
 
-    private fun buildQueryDateParams(option: DateFilterOption): List<String?> =
+    private fun buildQueryDateParams(option: DateFilterOption): List<String> =
         LocalDateWindowHelper.buildQueryDateParams("nfl", option, effectiveNowMillis())
 
     private fun filterMatchesForDateOption(

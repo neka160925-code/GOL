@@ -41,11 +41,12 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,7 +55,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,7 +74,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -86,6 +90,7 @@ import com.example.data.FootballMatch
 import com.example.data.LineupPlayer
 import com.example.data.MatchEvent
 import com.example.data.MatchStatus
+import com.example.data.PlayByPlayTranslator
 import com.example.data.TeamLineup
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
@@ -100,7 +105,7 @@ import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.ui.theme.cyberPitchBorderBrush
-import kotlinx.coroutines.delay
+import com.example.viewmodel.LiveTacticalUiState
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -132,26 +137,24 @@ fun LiveGraphicalPitchScreen(
     onSelectEventIndex: (Int) -> Unit,
     isLiveRefreshing: Boolean = false,
     lastUpdatedText: String = "",
+    tacticalState: LiveTacticalUiState = LiveTacticalUiState.Idle,
+    onRequestLiveTacticalReading: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val events = match.events
     val activeEvent = events.getOrNull(selectedEventIndex)
     val previousEvent = events.getOrNull(selectedEventIndex + 1)
+    val textMeasurer = rememberTextMeasurer()
+    val keyEventLabelStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 8.5.sp,
+        lineHeight = 10.sp
+    )
 
-    var isAutoReplaying by remember(match.id) { mutableStateOf(false) }
+    var showRecentPlaysPanel by remember(match.id) { mutableStateOf(false) }
     var selectedPlayerChip by remember(match.id) { mutableStateOf<HorizontalPitchNode?>(null) }
     var showFormations by remember(match.id, match.status == MatchStatus.LIVE) {
         mutableStateOf(match.status != MatchStatus.LIVE)
-    }
-
-    LaunchedEffect(isAutoReplaying, selectedEventIndex, events.size) {
-        if (isAutoReplaying && events.isNotEmpty()) {
-            delay(2200L)
-            val nextIdx = if (selectedEventIndex > 0) selectedEventIndex - 1 else events.lastIndex
-            onSelectEventIndex(nextIdx)
-        } else if (isAutoReplaying && events.isEmpty()) {
-            isAutoReplaying = false
-        }
     }
 
     val homePossession = match.stats.firstOrNull { it.key == "possessionPct" }?.homeValue ?: 50f
@@ -316,12 +319,16 @@ fun LiveGraphicalPitchScreen(
 
     val actionAccent = resolveEventColor(activeEvent)
     val actionTitleBadge = resolveActionBadge(activeEvent, match)
-    val isDangerousAction = activeEvent?.kind in setOf(
-        EventKind.GOAL,
-        EventKind.PENALTY_GOAL,
-        EventKind.SHOT,
-        EventKind.CORNER
-    ) || (isLive && ((isHomeAttacking && animatedBallX >= 0.64f) || (!isHomeAttacking && animatedBallX <= 0.36f)))
+    val isEventDangerous = activeEvent != null && (
+        activeEvent.kind in setOf(
+            EventKind.GOAL,
+            EventKind.PENALTY_GOAL,
+            EventKind.SHOT,
+            EventKind.CORNER
+        ) || PlayByPlayTranslator.isSoccerDangerousAttack(activeEvent.detailText)
+    )
+    val isDangerousAction = isEventDangerous ||
+        (isLive && ((isHomeAttacking && animatedBallX >= 0.64f) || (!isHomeAttacking && animatedBallX <= 0.36f)))
 
     val panelBorder = if (isLive) {
         BorderStroke(1.dp, cyberPitchBorderBrush(0.75f))
@@ -373,11 +380,11 @@ fun LiveGraphicalPitchScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = when (match.status) {
-                            MatchStatus.LIVE -> "VISOR TÁCTICO EN VIVO • ${match.clockDisplay}"
-                            MatchStatus.POST -> "VISOR TÁCTICO • REPLAY"
-                            MatchStatus.PRE -> "VISOR TÁCTICO • PREVIA"
+                            MatchStatus.LIVE -> "RADAR EN VIVO"
+                            MatchStatus.POST -> "RADAR • FINAL"
+                            MatchStatus.PRE -> "RADAR • PREVIA"
                         },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -404,13 +411,13 @@ fun LiveGraphicalPitchScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Sync,
-                                    contentDescription = "Auto-actualización cada 15 segundos",
+                                    contentDescription = "Auto-actualización cada 20 segundos",
                                     tint = if (isLiveRefreshing) TurfEmerald else TacticalCyan,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    text = if (isLiveRefreshing) "Sync..." else "Auto 15s",
+                                    text = if (isLiveRefreshing) "Sync..." else "Auto 20s",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (isLiveRefreshing) TurfEmerald else TacticalCyan
                                 )
@@ -418,17 +425,17 @@ fun LiveGraphicalPitchScreen(
                         }
                     }
 
-                    if (events.isNotEmpty()) {
+                    if (events.isNotEmpty() || isLive) {
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (isAutoReplaying) TurfEmerald.copy(alpha = 0.2f) else CarbonElevated,
+                            color = if (showRecentPlaysPanel) TurfEmerald.copy(alpha = 0.20f) else CarbonElevated,
                             border = BorderStroke(
-                                0.75.dp,
-                                if (isAutoReplaying) TurfEmerald.copy(alpha = 0.6f) else BorderSubtle
+                                0.85.dp,
+                                if (showRecentPlaysPanel) TurfEmerald.copy(alpha = 0.70f) else BorderSubtle
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .clickable { isAutoReplaying = !isAutoReplaying }
+                                .clickable { showRecentPlaysPanel = !showRecentPlaysPanel }
                                 .testTag("pitch_autoplay_btn")
                         ) {
                             Row(
@@ -436,16 +443,16 @@ fun LiveGraphicalPitchScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = if (isAutoReplaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (isAutoReplaying) "Pausar replay" else "Reproducir jugadas",
-                                    tint = if (isAutoReplaying) TurfEmerald else TacticalCyan,
+                                    imageVector = if (showRecentPlaysPanel) Icons.Default.KeyboardArrowUp else Icons.Default.PlayArrow,
+                                    contentDescription = if (showRecentPlaysPanel) "Ocultar últimas 5 jugadas" else "Mostrar últimas 5 jugadas",
+                                    tint = if (showRecentPlaysPanel) TurfEmerald else TacticalCyan,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(Modifier.width(3.dp))
                                 Text(
-                                    text = if (isAutoReplaying) "Pausar" else "Replay",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (isAutoReplaying) TurfEmerald else TacticalCyan
+                                    text = "Jugadas",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (showRecentPlaysPanel) TurfEmerald else TacticalCyan
                                 )
                             }
                         }
@@ -607,14 +614,16 @@ fun LiveGraphicalPitchScreen(
                         isLive = isLive || activeEvent != null
                     )
 
-                    // 7. Historical Key Event Markers (Goals, Cards, Corners)
+                    // 7. Last 5 Key Event Markers with minute & player labels
                     drawHistoricalEventPins(
                         events = events,
                         homePossession = homePossession,
                         padX = cPadX,
                         padY = cPadY,
                         fieldW = cFieldW,
-                        fieldH = cFieldH
+                        fieldH = cFieldH,
+                        textMeasurer = textMeasurer,
+                        labelStyle = keyEventLabelStyle
                     )
 
                     // 8. Active Event Visuals: Curved Trajectory, Shot Cone, Cards, Goal Shockwave, Animated Ball
@@ -725,24 +734,31 @@ fun LiveGraphicalPitchScreen(
                     }
                 }
 
-                // Top-Left Floating Score Pill (kept clear of top-right toggle button)
+                // Top-Left Floating Live Score + Minute Pill (kept clear of top-right toggle button)
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(top = 5.dp, start = 6.dp),
+                        .padding(top = 5.dp, start = 6.dp)
+                        .testTag("pitch_live_score_pill"),
                     shape = RoundedCornerShape(999.dp),
-                    color = PitchObsidian.copy(alpha = 0.90f),
-                    border = BorderStroke(1.dp, BorderSubtle)
+                    color = PitchObsidian.copy(alpha = 0.92f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isLive) LiveCrimson.copy(alpha = 0.65f) else BorderSubtle
+                    )
                 ) {
                     val scoreText = if (match.status == MatchStatus.PRE) {
-                        "${match.homeTeam.abbreviation} vs ${match.awayTeam.abbreviation}"
+                        "${match.homeTeam.abbreviation} vs ${match.awayTeam.abbreviation} • ${match.localTimeDisplay}"
                     } else {
-                        "${match.homeTeam.abbreviation}  ${match.homeTeam.score ?: 0} : ${match.awayTeam.score ?: 0}  ${match.awayTeam.abbreviation}"
+                        val clockPart = match.clockDisplay.ifBlank { if (isLive) "EN VIVO" else "FIN" }
+                        "${match.homeTeam.abbreviation} ${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0} ${match.awayTeam.abbreviation} • $clockPart"
                     }
                     Text(
                         text = scoreText,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                 }
@@ -817,66 +833,45 @@ fun LiveGraphicalPitchScreen(
                     }
                 }
 
-                // Bottom-Center Floating Action Callout (shown when popup is dismissed)
+                // Bottom-Center Detailed Last Action Callout (allows up to 2 lines)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = selectedPlayerChip == null && actionTitleBadge != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 5.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     actionTitleBadge?.let { label ->
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = PitchObsidian.copy(alpha = 0.92f),
                             border = BorderStroke(1.dp, actionAccent.copy(alpha = 0.85f))
                         ) {
                             Text(
                                 text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.5.sp,
+                                    lineHeight = 13.5.sp
+                                ),
                                 color = actionAccent,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 3.dp)
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp)
                             )
                         }
                     }
                 }
             }
 
-            // Live Possession Progress Bar + Shots on Target + Corners Strip
+            // Momentum Thermometer Bar + Shots on Target + Corners Strip
             Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "${homePossession.toInt()}%",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TurfEmerald
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(TacticalCyan.copy(alpha = 0.88f))
-                ) {
-                    LinearProgressIndicator(
-                        progress = { animatedPossRatio },
-                        modifier = Modifier.fillMaxSize(),
-                        color = TurfEmerald,
-                        trackColor = Color.Transparent
-                    )
-                }
-                Text(
-                    text = "${awayPossession.toInt()}%",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TacticalCyan
-                )
-            }
+            LiveMomentumThermometerBar(
+                match = match,
+                compact = false
+            )
 
             Spacer(Modifier.height(6.dp))
             Row(
@@ -905,6 +900,101 @@ fun LiveGraphicalPitchScreen(
 
             Spacer(Modifier.height(8.dp))
 
+            // Collapsible Panel with Last 5 Plays triggered by '▶ Jugadas'
+            AnimatedVisibility(visible = showRecentPlaysPanel) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .testTag("pitch_recent_plays_dropdown"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = PitchObsidian,
+                    border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.45f))
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "ÚLTIMAS 5 JUGADAS DEL ENCUENTRO",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.sp
+                            ),
+                            color = TacticalCyan
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val lastFive = events.take(5)
+                        if (lastFive.isEmpty()) {
+                            Text(
+                                text = "Sin acciones registradas aún en el encuentro.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            lastFive.forEachIndexed { idx, ev ->
+                                val isSelected = idx == selectedEventIndex
+                                val isNeutral = ev.kind == EventKind.KICKOFF_OR_STATUS && ev.teamId.isBlank()
+                                val teamAbbr = when {
+                                    isNeutral -> "PART"
+                                    ev.isHome -> match.homeTeam.abbreviation
+                                    else -> match.awayTeam.abbreviation
+                                }
+                                val sideCol = when {
+                                    isNeutral -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    ev.isHome -> TurfEmerald
+                                    else -> TacticalCyan
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSelected) CarbonElevated else Color.Transparent)
+                                        .clickable { onSelectEventIndex(idx) }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                                        .testTag("pitch_recent_play_row_$idx"),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = sideCol.copy(alpha = 0.16f),
+                                        border = BorderStroke(0.6.dp, sideCol.copy(alpha = 0.55f))
+                                    ) {
+                                        Text(
+                                            text = "$teamAbbr • ${ev.minuteDisplay.ifBlank { "${ev.minuteValue}'" }}",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 9.5.sp
+                                            ),
+                                            color = sideCol,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = buildString {
+                                            if (ev.playerName.isNotBlank()) {
+                                                append(ev.playerName)
+                                                append(" — ")
+                                            }
+                                            append(ev.detailText)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp
+                                        ),
+                                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (idx < lastFive.lastIndex) {
+                                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Interactive Event Replay / Live Action Ticker Strip (Goals, Cards, Subs)
             Surface(
                 modifier = Modifier
@@ -922,7 +1012,6 @@ fun LiveGraphicalPitchScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            isAutoReplaying = false
                             if (events.isNotEmpty()) {
                                 val next = (selectedEventIndex + 1).coerceAtMost(events.lastIndex)
                                 onSelectEventIndex(next)
@@ -1027,7 +1116,7 @@ fun LiveGraphicalPitchScreen(
                                     text = if (match.status == MatchStatus.PRE) {
                                         "Esperando pitazo inicial (${match.localTimeDisplay})"
                                     } else {
-                                        "Siguiendo posesión y acciones en vivo (sync 15s)"
+                                        "Siguiendo posesión y acciones en vivo (sync 20s)"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1040,7 +1129,6 @@ fun LiveGraphicalPitchScreen(
 
                     IconButton(
                         onClick = {
-                            isAutoReplaying = false
                             if (events.isNotEmpty()) {
                                 val newer = (selectedEventIndex - 1).coerceAtLeast(0)
                                 onSelectEventIndex(newer)
@@ -1059,10 +1147,20 @@ fun LiveGraphicalPitchScreen(
                 }
             }
 
+            if (match.status != MatchStatus.PRE || events.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                LiveTacticalReadingSection(
+                    match = match,
+                    tacticalState = tacticalState,
+                    onRequestReading = onRequestLiveTacticalReading,
+                    compact = false
+                )
+            }
+
             if (isLive && lastUpdatedText.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Sincronizado $lastUpdatedText • Actualización automática cada 35s",
+                    text = "Sincronizado $lastUpdatedText • Actualización automática cada 20s",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -1622,33 +1720,116 @@ private fun DrawScope.drawHistoricalEventPins(
     padX: Float,
     padY: Float,
     fieldW: Float,
-    fieldH: Float
+    fieldH: Float,
+    textMeasurer: TextMeasurer,
+    labelStyle: TextStyle
 ) {
-    events.filter {
-        it.kind == EventKind.GOAL ||
-            it.kind == EventKind.PENALTY_GOAL ||
-            it.kind == EventKind.OWN_GOAL ||
-            it.kind == EventKind.RED_CARD ||
-            it.kind == EventKind.YELLOW_CARD
-    }.take(10).forEach { ev ->
+    val majorKinds = setOf(
+        EventKind.GOAL,
+        EventKind.PENALTY_GOAL,
+        EventKind.OWN_GOAL,
+        EventKind.RED_CARD,
+        EventKind.YELLOW_CARD,
+        EventKind.SHOT,
+        EventKind.CORNER
+    )
+    val last5KeyEvents = events
+        .filter { it.isKeyEvent }
+        .ifEmpty { events.filter { it.kind in majorKinds } }
+        .take(5)
+
+    // Lane vertical slots avoid overlaps when multiple key events occur in the same attacking corridor
+    val placedLabels = mutableListOf<Offset>()
+
+    last5KeyEvents.forEachIndexed { idx, ev ->
         val (ex, ey) = computePitchCoordinates(ev, homePossession)
-        val pinPos = Offset(padX + fieldW * ex, padY + fieldH * ey)
+        val laneNudgeY = ((idx % 3) - 1) * 0.08f
+        val safeY = (ey + laneNudgeY).coerceIn(0.18f, 0.82f)
+        val pinPos = Offset(padX + fieldW * ex, padY + fieldH * safeY)
+        val pinColor = when (ev.kind) {
+            EventKind.OWN_GOAL, EventKind.RED_CARD -> LiveCrimson
+            EventKind.YELLOW_CARD -> AmberGold
+            EventKind.GOAL, EventKind.PENALTY_GOAL -> if (ev.isHome) TurfEmerald else TacticalCyan
+            EventKind.SHOT, EventKind.CORNER -> if (ev.isHome) TurfEmerald else TacticalCyan
+            else -> if (ev.isHome) TurfEmerald else TacticalCyan
+        }
+
         when (ev.kind) {
             EventKind.YELLOW_CARD, EventKind.RED_CARD -> {
-                val cardCol = if (ev.kind == EventKind.RED_CARD) LiveCrimson else AmberGold
                 drawRoundRect(
-                    color = cardCol.copy(alpha = 0.82f),
-                    topLeft = Offset(pinPos.x - 3.5f, pinPos.y - 5f),
-                    size = Size(7f, 10f),
+                    color = PitchObsidian,
+                    topLeft = Offset(pinPos.x - 5.2f, pinPos.y - 7.2f),
+                    size = Size(10.4f, 14.4f),
+                    cornerRadius = CornerRadius(2.5f, 2.5f)
+                )
+                drawRoundRect(
+                    color = pinColor,
+                    topLeft = Offset(pinPos.x - 4f, pinPos.y - 6f),
+                    size = Size(8f, 12f),
                     cornerRadius = CornerRadius(2f, 2f)
                 )
             }
+            EventKind.GOAL, EventKind.PENALTY_GOAL -> {
+                drawCircle(color = pinColor.copy(alpha = 0.38f), radius = 11f, center = pinPos)
+                drawCircle(color = PitchObsidian, radius = 6.5f, center = pinPos)
+                drawCircle(color = pinColor, radius = 5f, center = pinPos)
+            }
             else -> {
-                val goalCol = if (ev.kind == EventKind.OWN_GOAL) LiveCrimson else if (ev.isHome) TurfEmerald else TacticalCyan
-                drawCircle(color = goalCol.copy(alpha = 0.35f), radius = 9f, center = pinPos)
-                drawCircle(color = goalCol, radius = 4f, center = pinPos)
+                drawCircle(color = pinColor.copy(alpha = 0.28f), radius = 8f, center = pinPos)
+                drawCircle(color = pinColor, radius = 4.2f, center = pinPos)
             }
         }
+
+        val minTxt = ev.minuteDisplay.ifBlank { "${ev.minuteValue}'" }
+        val shortPlayer = extractHorizontalShortSurname(ev.playerName).ifBlank {
+            when (ev.kind) {
+                EventKind.GOAL, EventKind.PENALTY_GOAL -> "Gol"
+                EventKind.RED_CARD -> "Roja"
+                EventKind.YELLOW_CARD -> "Amar."
+                EventKind.SHOT -> "Tiro"
+                EventKind.CORNER -> "Córner"
+                else -> "Acción"
+            }
+        }
+        val tagText = "$minTxt $shortPlayer"
+        val measured = textMeasurer.measure(tagText, labelStyle.copy(color = pinColor))
+        val pillW = measured.size.width + 10f
+        val pillH = measured.size.height + 4f
+
+        var pillX = (pinPos.x - pillW / 2f).coerceIn(padX + 4f, padX + fieldW - pillW - 4f)
+        var pillY = (pinPos.y + 9f).coerceIn(padY + 14f, padY + fieldH - pillH - 14f)
+
+        // Simple collision nudge against previously placed key event pills
+        for (attempt in 0..3) {
+            val collides = placedLabels.any { prev ->
+                abs(prev.x - pillX) < pillW * 0.85f && abs(prev.y - pillY) < pillH + 3f
+            }
+            if (!collides) break
+            pillY = if (attempt % 2 == 0) {
+                (pinPos.y - pillH - 9f - attempt * 6f).coerceIn(padY + 14f, padY + fieldH - pillH - 14f)
+            } else {
+                (pillY + pillH + 4f).coerceIn(padY + 14f, padY + fieldH - pillH - 14f)
+            }
+        }
+        placedLabels += Offset(pillX, pillY)
+
+        drawRoundRect(
+            color = PitchObsidian.copy(alpha = 0.88f),
+            topLeft = Offset(pillX, pillY),
+            size = Size(pillW, pillH),
+            cornerRadius = CornerRadius(6f, 6f)
+        )
+        drawRoundRect(
+            color = pinColor.copy(alpha = 0.70f),
+            topLeft = Offset(pillX, pillY),
+            size = Size(pillW, pillH),
+            cornerRadius = CornerRadius(6f, 6f),
+            style = Stroke(width = 1.1f)
+        )
+        drawText(
+            textLayoutResult = measured,
+            topLeft = Offset(pillX + 5f, pillY + 2f)
+        )
     }
 }
 
@@ -1795,6 +1976,40 @@ private fun DrawScope.drawActiveEventOverlay(
             strokeWidth = 2.5f,
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
         )
+    }
+
+    // Animated Flash Burst ("Destello animado") on Goal, Own Goal, Shot on target, or Red Card
+    val isGoalFlash = activeEvent?.kind in setOf(EventKind.GOAL, EventKind.PENALTY_GOAL, EventKind.OWN_GOAL)
+    val isShotOrRedFlash = activeEvent?.kind == EventKind.RED_CARD ||
+        (activeEvent?.kind == EventKind.SHOT && PlayByPlayTranslator.isSoccerShotOnTarget(activeEvent.detailText))
+    if (isGoalFlash || isShotOrRedFlash) {
+        val flashCol = when {
+            activeEvent?.kind == EventKind.OWN_GOAL || activeEvent?.kind == EventKind.RED_CARD -> LiveCrimson
+            isGoalFlash -> if (isHomeAttacking) TurfEmerald else TacticalCyan
+            else -> AmberGold
+        }
+        val flashRadius = (if (isGoalFlash) 24f else 18f) + (if (isGoalFlash) 44f else 28f) * pulseProgress
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(flashCol.copy(alpha = (1f - pulseProgress) * 0.65f), Color.Transparent),
+                center = activeOffset,
+                radius = flashRadius
+            ),
+            radius = flashRadius,
+            center = activeOffset
+        )
+        for (rayIdx in 0 until 8) {
+            val angle = (rayIdx * 45.0) * PI / 180.0
+            val r1 = 14f + 6f * pulseProgress
+            val r2 = (if (isGoalFlash) 30f else 22f) + 18f * pulseProgress
+            drawLine(
+                color = flashCol.copy(alpha = (1f - pulseProgress) * 0.85f),
+                start = Offset(activeOffset.x + (r1 * cos(angle)).toFloat(), activeOffset.y + (r1 * sin(angle)).toFloat()),
+                end = Offset(activeOffset.x + (r2 * cos(angle)).toFloat(), activeOffset.y + (r2 * sin(angle)).toFloat()),
+                strokeWidth = if (isGoalFlash) 2.5f else 1.8f,
+                cap = StrokeCap.Round
+            )
+        }
     }
 
     // Pulsing radar wave around the ball / active zone
@@ -2257,11 +2472,18 @@ private fun resolveEventColor(event: MatchEvent?): Color = when (event?.kind) {
     EventKind.OWN_GOAL, EventKind.RED_CARD -> LiveCrimson
     EventKind.YELLOW_CARD, EventKind.OFFSIDE -> AmberGold
     EventKind.SHOT, EventKind.CORNER -> TacticalCyan
-    else -> if (event?.isHome == false) TacticalCyan else TurfEmerald
+    else -> when {
+        event != null && PlayByPlayTranslator.isSoccerDangerousAttack(event.detailText) ->
+            if (event.isHome) TurfEmerald else TacticalCyan
+        event?.isHome == false -> TacticalCyan
+        else -> TurfEmerald
+    }
 }
 
 private fun resolveActionBadge(event: MatchEvent?, match: FootballMatch): String? {
-    if (event == null) return if (match.status == MatchStatus.LIVE) "⚡ Siguiendo juego en vivo" else null
+    if (event == null) {
+        return if (match.status == MatchStatus.LIVE) "⚡ Siguiendo ataque en vivo (${match.clockDisplay})" else null
+    }
     val teamAbbr = if (event.kind == EventKind.KICKOFF_OR_STATUS && event.teamId.isBlank()) {
         ""
     } else if (event.isHome) {
@@ -2269,20 +2491,40 @@ private fun resolveActionBadge(event: MatchEvent?, match: FootballMatch): String
     } else {
         "${match.awayTeam.abbreviation} • "
     }
-    return when (event.kind) {
+    val actionHeader = when (event.kind) {
         EventKind.GOAL -> "⚽ ${teamAbbr}¡GOL! (${event.minuteDisplay})"
         EventKind.PENALTY_GOAL -> "⚽ ${teamAbbr}¡GOL DE PENAL! (${event.minuteDisplay})"
         EventKind.OWN_GOAL -> "🔴 ${teamAbbr}Autogol (${event.minuteDisplay})"
-        EventKind.SHOT -> "🎯 ${teamAbbr}Tiro a Puerta (${event.minuteDisplay})"
-        EventKind.CORNER -> "🚩 ${teamAbbr}Tiro de Esquina (${event.minuteDisplay})"
+        EventKind.SHOT -> if (PlayByPlayTranslator.isSoccerShotOnTarget(event.detailText)) {
+            "🎯 ${teamAbbr}Tiro al arco (${event.minuteDisplay})"
+        } else {
+            "🎯 ${teamAbbr}Remate peligroso (${event.minuteDisplay})"
+        }
+        EventKind.CORNER -> "🚩 ${teamAbbr}Tiro de esquina (${event.minuteDisplay})"
         EventKind.YELLOW_CARD -> "🟨 ${teamAbbr}Tarjeta Amarilla (${event.minuteDisplay})"
         EventKind.RED_CARD -> "🟥 ${teamAbbr}Tarjeta Roja (${event.minuteDisplay})"
         EventKind.OFFSIDE -> "🏳️ ${teamAbbr}Fuera de Juego (${event.minuteDisplay})"
         EventKind.SUBSTITUTION -> "🔄 ${teamAbbr}Cambio (${event.minuteDisplay})"
-        EventKind.VAR -> "📺 Revisión VAR (${event.minuteDisplay})"
-        EventKind.KICKOFF_OR_STATUS -> event.detailText.take(36)
-        else -> "${teamAbbr}${event.minuteDisplay}"
+        EventKind.VAR -> "📺 VAR (${event.minuteDisplay})"
+        EventKind.FOUL -> if (PlayByPlayTranslator.isSoccerDangerousAttack(event.detailText)) {
+            "⚡ ${teamAbbr}Tiro libre peligroso (${event.minuteDisplay})"
+        } else {
+            "⚠️ ${teamAbbr}Falta (${event.minuteDisplay})"
+        }
+        EventKind.KICKOFF_OR_STATUS -> return event.detailText
+        else -> if (PlayByPlayTranslator.isSoccerDangerousAttack(event.detailText)) {
+            "⚡ ${teamAbbr}Ataque peligroso (${event.minuteDisplay})"
+        } else {
+            "⚡ ${teamAbbr}${event.minuteDisplay}"
+        }
     }
+    val detail = event.detailText.trim()
+    val playerPrefix = if (event.playerName.isNotBlank() && !detail.contains(event.playerName, ignoreCase = true)) {
+        "${event.playerName} — "
+    } else {
+        ""
+    }
+    return if (detail.isNotBlank()) "$actionHeader: $playerPrefix$detail" else actionHeader
 }
 
 private fun computeBuildUpOrigin(
@@ -2335,7 +2577,7 @@ private fun computePitchCoordinates(
             x to 0.50f
         }
         EventKind.SHOT -> {
-            val x = if (isHomeAttack) 0.82f else 0.18f
+            val x = if (isHomeAttack) 0.84f else 0.16f
             x to (0.50f + hashOffsetY).coerceIn(0.24f, 0.76f)
         }
         EventKind.CORNER -> {
@@ -2347,7 +2589,12 @@ private fun computePitchCoordinates(
             x to (0.50f + hashOffsetY).coerceIn(0.20f, 0.80f)
         }
         EventKind.YELLOW_CARD, EventKind.RED_CARD, EventKind.FOUL -> {
-            val x = if (isHomeAttack) 0.43f else 0.57f
+            val isDangerFoul = event.kind == EventKind.FOUL &&
+                PlayByPlayTranslator.isSoccerDangerousAttack(event.detailText)
+            val x = when {
+                isDangerFoul -> if (isHomeAttack) 0.76f else 0.24f
+                else -> if (isHomeAttack) 0.43f else 0.57f
+            }
             x to (0.50f + hashOffsetY * 1.1f).coerceIn(0.18f, 0.82f)
         }
         EventKind.SUBSTITUTION -> {
@@ -2355,7 +2602,11 @@ private fun computePitchCoordinates(
             x to 0.94f
         }
         else -> {
-            val possX = if (isHomeAttack) 0.60f else 0.40f
+            val isDangerous = PlayByPlayTranslator.isSoccerDangerousAttack(event.detailText)
+            val possX = when {
+                isDangerous -> if (isHomeAttack) 0.78f else 0.22f
+                else -> if (isHomeAttack) 0.60f else 0.40f
+            }
             possX to (0.50f + hashOffsetY * 0.8f).coerceIn(0.22f, 0.78f)
         }
     }

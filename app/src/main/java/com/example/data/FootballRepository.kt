@@ -63,20 +63,25 @@ class FootballRepository {
     private var hasServerClockOffset: Boolean = false
 
     suspend fun fetchLiveMatchesAllLeagues(): List<FootballMatch> = withContext(Dispatchers.IO) {
+        val liveDateParams = listOf(espnYyyyMmDdOffset(0), espnYyyyMmDdOffset(1)).distinct()
         coroutineScope {
-            // Query ESPN global soccer scoreboard ("all") so live matches from EVERY league/cup worldwide appear immediately
-            val globalDeferred = async(Dispatchers.IO) {
-                runCatching { fetchScoreboardForLeague("all", null) }
-            }
-            val topDeferred = SupportedLeagues.TOP_GLOBAL_SLUGS.map { slug ->
+            // Query ESPN global soccer scoreboard ("all") and major leagues in parallel with mandatory ?dates=YYYYMMDD
+            val globalDeferred = liveDateParams.map { d ->
                 async(Dispatchers.IO) {
-                    runCatching { fetchScoreboardForLeague(slug, null) }
+                    runCatching { fetchScoreboardForLeague("all", d) }
+                }
+            }
+            val topDeferred = SupportedLeagues.TOP_GLOBAL_SLUGS.flatMap { slug ->
+                liveDateParams.map { d ->
+                    async(Dispatchers.IO) {
+                        runCatching { fetchScoreboardForLeague(slug, d) }
+                    }
                 }
             }
 
-            val globalRes = globalDeferred.await()
+            val globalRes = globalDeferred.awaitAll()
             val topRes = topDeferred.awaitAll()
-            val allResults = listOf(globalRes) + topRes
+            val allResults = globalRes + topRes
 
             if (allResults.all { it.isFailure }) {
                 val firstErr = allResults.firstNotNullOfOrNull { it.exceptionOrNull() }
@@ -85,7 +90,7 @@ class FootballRepository {
 
             // Prefer detailed league-specific items over generic "all" items when deduplicating by match id
             val combinedLive = (topRes.flatMap { it.getOrDefault(emptyList()) } +
-                globalRes.getOrDefault(emptyList()))
+                globalRes.flatMap { it.getOrDefault(emptyList()) })
                 .filter { it.status == MatchStatus.LIVE }
                 .distinctBy { it.id }
 
@@ -97,29 +102,47 @@ class FootballRepository {
             }
             val standingsMap = standingsDeferred.awaitAll().toMap()
 
-            combinedLive.map { match ->
-                val leagueTable = standingsMap[match.leagueSlug].orEmpty()
-                val homeRow = leagueTable.find {
-                    it.teamId == match.homeTeam.id || it.teamName.equals(match.homeTeam.name, true)
+            val hydratedLive = combinedLive.mapIndexed { idx, match ->
+                async(Dispatchers.IO) {
+                    val liveSummary = if (idx < 8) {
+                        runCatching {
+                            val slug = match.leagueSlug.takeIf { it != "all" } ?: "all"
+                            val url = "$BASE_SITE_URL/$slug/summary?event=${match.id}"
+                            val body = executeGet(url, forceNetwork = true)
+                                ?: if (slug != "all") executeGet("$BASE_SITE_URL/all/summary?event=${match.id}", forceNetwork = true) else null
+                            if (!body.isNullOrBlank()) {
+                                val table = standingsMap[match.leagueSlug].orEmpty()
+                                parseMatchSummary(body, match.leagueSlug, match.id, table)
+                            } else null
+                        }.getOrNull()
+                    } else null
+
+                    val target = liveSummary ?: match
+                    val leagueTable = standingsMap[target.leagueSlug].orEmpty()
+                    val homeRow = target.homeStanding ?: leagueTable.find {
+                        it.teamId == target.homeTeam.id || it.teamName.equals(target.homeTeam.name, true)
+                    }
+                    val awayRow = target.awayStanding ?: leagueTable.find {
+                        it.teamId == target.awayTeam.id || it.teamName.equals(target.awayTeam.name, true)
+                    }
+                    val updatedPred = PoissonPredictionEngine.calculatePrediction(
+                        homeTeam = target.homeTeam,
+                        awayTeam = target.awayTeam,
+                        homeStanding = homeRow,
+                        awayStanding = awayRow,
+                        status = target.status,
+                        currentMinute = target.currentMinute,
+                        liveStats = target.stats
+                    )
+                    target.copy(
+                        homeStanding = homeRow,
+                        awayStanding = awayRow,
+                        prediction = updatedPred
+                    )
                 }
-                val awayRow = leagueTable.find {
-                    it.teamId == match.awayTeam.id || it.teamName.equals(match.awayTeam.name, true)
-                }
-                val updatedPred = PoissonPredictionEngine.calculatePrediction(
-                    homeTeam = match.homeTeam,
-                    awayTeam = match.awayTeam,
-                    homeStanding = homeRow,
-                    awayStanding = awayRow,
-                    status = match.status,
-                    currentMinute = match.currentMinute,
-                    liveStats = match.stats
-                )
-                match.copy(
-                    homeStanding = homeRow,
-                    awayStanding = awayRow,
-                    prediction = updatedPred
-                )
-            }.sortedByDescending { it.currentMinute }
+            }.awaitAll()
+
+            hydratedLive.sortedByDescending { it.currentMinute }
         }
     }
 
@@ -174,27 +197,19 @@ class FootballRepository {
             else -> listOf(leagueSlug)
         }
 
-        // Sync true server clock offset from HTTP Date header once before computing relative dates
-        if (dateOption != DateFilterOption.TODAY && !hasServerClockOffset) {
-            runCatching { fetchScoreboardForLeague("all", null) }
-        }
-
-        val dateParams: List<String?> = buildQueryDateParams(leagueSlug, dateOption)
+        val dateParams: List<String> = buildQueryDateParams(leagueSlug, dateOption)
 
         coroutineScope {
             val matchesDeferred = targetSlugs.flatMap { slug ->
                 val isIntlCup = slug in internationalCupSlugs
                 val slugParams = when {
                     isIntlCup && dateOption == DateFilterOption.NEXT_DAYS -> {
-                        val monthSet = listOf(null, espnYyyyMmOffset(0), espnYyyyMmOffset(1))
-                        if (leagueSlug == "all") monthSet
+                        val monthSet = listOf(espnYyyyMmOffset(0), espnYyyyMmOffset(1))
+                        if (leagueSlug == "all") (monthSet + (0..7).map { espnYyyyMmDdOffset(it) }).distinct()
                         else (monthSet + (0..14).map { espnYyyyMmDdOffset(it) }).distinct()
                     }
-                    isIntlCup && leagueSlug != "all" -> {
-                        (listOf(null) + dateParams).distinct()
-                    }
                     dateOption == DateFilterOption.NEXT_DAYS && leagueSlug == "all" -> {
-                        (-1..7).map { espnYyyyMmDdOffset(it) }
+                        (0..7).map { espnYyyyMmDdOffset(it) }
                     }
                     else -> dateParams
                 }
@@ -212,9 +227,7 @@ class FootballRepository {
             val globalDeferred = if (includeGlobalAll) {
                 val globalParams = when {
                     dateOption == DateFilterOption.NEXT_DAYS ->
-                        (listOf(null) + (0..14).map { espnYyyyMmDdOffset(it) }).distinct()
-                    leagueSlug in internationalCupSlugs ->
-                        (listOf(null) + dateParams).distinct()
+                        (0..14).map { espnYyyyMmDdOffset(it) }
                     else -> dateParams
                 }
                 globalParams.map { dateParam ->
@@ -831,6 +844,55 @@ class FootballRepository {
         }
     }
 
+    suspend fun fetchLiveMatchSummary(
+        leagueSlug: String,
+        eventId: String,
+        existing: FootballMatch
+    ): FootballMatch? = withContext(Dispatchers.IO) {
+        val effectiveSlug = leagueSlug.takeIf { it.isNotBlank() && it != "all" }
+            ?: existing.leagueSlug.takeIf { it.isNotBlank() && it != "all" }
+            ?: "all"
+        val url = "$BASE_SITE_URL/$effectiveSlug/summary?event=$eventId"
+        val body = executeGet(url, forceNetwork = true)
+            ?: if (effectiveSlug != "all") executeGet("$BASE_SITE_URL/all/summary?event=$eventId", forceNetwork = true) else null
+        if (body.isNullOrBlank()) return@withContext null
+
+        val cachedStandings = listOfNotNull(existing.homeStanding, existing.awayStanding)
+        val parsed = parseMatchSummary(body, effectiveSlug, eventId, cachedStandings) ?: return@withContext null
+        if (parsed.status == MatchStatus.POST) {
+            completedSummaryCache[eventId] = body
+        }
+
+        val homeStanding = parsed.homeStanding ?: existing.homeStanding
+        val awayStanding = parsed.awayStanding ?: existing.awayStanding
+        val updatedPred = PoissonPredictionEngine.calculatePrediction(
+            homeTeam = parsed.homeTeam,
+            awayTeam = parsed.awayTeam,
+            homeStanding = homeStanding,
+            awayStanding = awayStanding,
+            status = parsed.status,
+            currentMinute = parsed.currentMinute,
+            liveStats = parsed.stats.ifEmpty { existing.stats }
+        )
+        parsed.copy(
+            stats = parsed.stats.ifEmpty { existing.stats },
+            events = parsed.events.ifEmpty { existing.events },
+            homeLineup = parsed.homeLineup ?: existing.homeLineup,
+            awayLineup = parsed.awayLineup ?: existing.awayLineup,
+            homeStanding = homeStanding,
+            awayStanding = awayStanding,
+            prediction = updatedPred,
+            homeRecentForm = existing.homeRecentForm,
+            awayRecentForm = existing.awayRecentForm,
+            homePlayers = existing.homePlayers,
+            awayPlayers = existing.awayPlayers,
+            featuredPlayers = existing.featuredPlayers,
+            headToHead = existing.headToHead,
+            homeInjuries = existing.homeInjuries,
+            awayInjuries = existing.awayInjuries
+        )
+    }
+
     suspend fun fetchMatchDetail(leagueSlug: String, eventId: String): FootballMatch? = withContext(Dispatchers.IO) {
         val standings = runCatching { fetchStandings(leagueSlug) }.getOrDefault(emptyList())
         val url = "$BASE_SITE_URL/$leagueSlug/summary?event=$eventId"
@@ -1009,7 +1071,7 @@ class FootballRepository {
                 )
             }
         }
-        val matches = runCatching { fetchScoreboardForLeague(leagueSlug, null) }.getOrDefault(emptyList())
+        val matches = runCatching { fetchScoreboardForLeague(leagueSlug, espnYyyyMmDdOffset(0)) }.getOrDefault(emptyList())
         val map = linkedMapOf<String, LeagueTeamOption>()
         matches.forEach { m ->
             if (m.homeTeam.id.isNotBlank()) {
@@ -1158,12 +1220,9 @@ class FootballRepository {
     }
 
     private fun fetchScoreboardForLeague(leagueSlug: String, dateRangeParam: String?): List<FootballMatch> {
-        val url = if (dateRangeParam.isNullOrBlank()) {
-            "$BASE_SITE_URL/$leagueSlug/scoreboard"
-        } else {
-            "$BASE_SITE_URL/$leagueSlug/scoreboard?dates=$dateRangeParam"
-        }
-        val body = executeGet(url, forceNetwork = dateRangeParam == null) ?: return emptyList()
+        val effectiveDate = dateRangeParam?.takeIf { it.isNotBlank() } ?: espnYyyyMmDdOffset(0)
+        val url = "$BASE_SITE_URL/$leagueSlug/scoreboard?dates=$effectiveDate"
+        val body = executeGet(url, forceNetwork = true) ?: return emptyList()
         val root = JSONObject(body)
 
         val events = root.optJSONArray("events") ?: return emptyList()
@@ -1837,8 +1896,21 @@ class FootballRepository {
         awayName: String,
         awayShortName: String
     ): List<MatchEvent> {
-        val events = mutableListOf<MatchEvent>()
+        data class SortableSoccerEvent(
+            val minuteValue: Int,
+            val stoppageExtra: Int,
+            val recencyOrder: Int,
+            val event: MatchEvent
+        )
+
+        fun extractStoppageExtra(display: String): Int {
+            val match = Regex("\\+\\s*(\\d+)").find(display) ?: return 0
+            return match.groupValues.getOrNull(1)?.toIntOrNull() ?: 0
+        }
+
+        val sortableEvents = mutableListOf<SortableSoccerEvent>()
         val seenKeys = mutableSetOf<String>()
+        val majorEventSlots = mutableSetOf<String>()
 
         fun resolveIsHome(teamId: String, text: String): Pair<String, Boolean> {
             if (teamId.isNotBlank()) {
@@ -1864,6 +1936,7 @@ class FootballRepository {
                 val clock = ke.optJSONObject("clock")
                 val minDisp = clock?.optString("displayValue").orEmpty()
                 val minVal = extractMinute(minDisp, clock?.optDouble("value", 0.0) ?: 0.0)
+                val stoppage = extractStoppageExtra(minDisp)
                 val rawTeamId = ke.optJSONObject("team")?.optString("id").orEmpty()
                 val typeText = ke.optJSONObject("type")?.optString("text").orEmpty()
                 val rawText = ke.optString("text")
@@ -1887,23 +1960,40 @@ class FootballRepository {
                 } else {
                     resolveIsHome(rawTeamId, rawText)
                 }
-                val dedupKey = "${minVal}_${kind}_${player.ifBlank { typeText }}"
+                val dedupKey = "${minVal}_${stoppage}_${kind}_${player.ifBlank { typeText }}"
                 if (seenKeys.add(dedupKey)) {
+                    if (kind in setOf(
+                            EventKind.GOAL,
+                            EventKind.PENALTY_GOAL,
+                            EventKind.OWN_GOAL,
+                            EventKind.YELLOW_CARD,
+                            EventKind.RED_CARD,
+                            EventKind.SUBSTITUTION
+                        )
+                    ) {
+                        majorEventSlots.add("${minVal}_${stoppage}_${kind}_${isHome}")
+                    }
                     val sideLabel = when {
                         kind == EventKind.KICKOFF_OR_STATUS && resolvedTeamId.isBlank() -> ""
                         isHome -> homeShortName
                         else -> awayShortName
                     }
-                    events.add(
-                        MatchEvent(
-                            id = "ke_$i",
-                            minuteDisplay = minDisp.ifBlank { "${minVal}'" },
+                    sortableEvents.add(
+                        SortableSoccerEvent(
                             minuteValue = minVal,
-                            kind = kind,
-                            teamId = resolvedTeamId,
-                            isHome = isHome,
-                            playerName = player,
-                            detailText = translateEventDescription(kind, typeText, rawText, sideLabel)
+                            stoppageExtra = stoppage,
+                            recencyOrder = 10_000 + i,
+                            event = MatchEvent(
+                                id = "ke_$i",
+                                minuteDisplay = minDisp.ifBlank { "${minVal}'" },
+                                minuteValue = minVal,
+                                kind = kind,
+                                teamId = resolvedTeamId,
+                                isHome = isHome,
+                                playerName = player,
+                                detailText = translateEventDescription(kind, typeText, rawText, sideLabel),
+                                isKeyEvent = kind != EventKind.KICKOFF_OR_STATUS
+                            )
                         )
                     )
                 }
@@ -1912,21 +2002,50 @@ class FootballRepository {
 
         // 2. Fallback/supplement with header.competitions[0].details
         val headerDetails = parseCompetitionDetails(headerComp.optJSONArray("details"), homeId)
-        for (d in headerDetails) {
-            val dedupKey = "${d.minuteValue}_${d.kind}_${d.playerName.ifBlank { d.detailText }}"
+        headerDetails.forEachIndexed { idx, d ->
+            val stoppage = extractStoppageExtra(d.minuteDisplay)
+            val dedupKey = "${d.minuteValue}_${stoppage}_${d.kind}_${d.playerName.ifBlank { d.detailText }}"
             if (seenKeys.add(dedupKey)) {
-                events.add(d)
+                val isMajor = d.kind in setOf(
+                    EventKind.GOAL,
+                    EventKind.PENALTY_GOAL,
+                    EventKind.OWN_GOAL,
+                    EventKind.YELLOW_CARD,
+                    EventKind.RED_CARD,
+                    EventKind.SUBSTITUTION
+                )
+                if (isMajor) {
+                    majorEventSlots.add("${d.minuteValue}_${stoppage}_${d.kind}_${d.isHome}")
+                }
+                sortableEvents.add(
+                    SortableSoccerEvent(
+                        minuteValue = d.minuteValue,
+                        stoppageExtra = stoppage,
+                        recencyOrder = 5_000 + idx,
+                        event = d.copy(isKeyEvent = isMajor)
+                    )
+                )
             }
         }
 
-        // 3. Commentary (play-by-play shots, corners, fouls, offsides for live graphical pitch!)
+        // 3. Commentary (play-by-play shots, corners, dangerous attacks, fouls, offsides for live graphical pitch!)
         val commentary = root.optJSONArray("commentary")
-        if (commentary != null) {
+        if (commentary != null && commentary.length() > 0) {
+            // Detect whether ESPN returns commentary chronological (oldest->newest) or reverse-chronological
+            val firstObj = commentary.optJSONObject(0)?.optJSONObject("time")
+            val lastObj = commentary.optJSONObject(commentary.length() - 1)?.optJSONObject("time")
+            val firstKey = extractMinute(firstObj?.optString("displayValue").orEmpty(), firstObj?.optDouble("value", 0.0) ?: 0.0) * 100 +
+                extractStoppageExtra(firstObj?.optString("displayValue").orEmpty())
+            val lastKey = extractMinute(lastObj?.optString("displayValue").orEmpty(), lastObj?.optDouble("value", 0.0) ?: 0.0) * 100 +
+                extractStoppageExtra(lastObj?.optString("displayValue").orEmpty())
+            val isReverseOrdered = firstKey > lastKey
+
             for (i in 0 until commentary.length()) {
                 val c = commentary.optJSONObject(i) ?: continue
                 val timeObj = c.optJSONObject("time")
                 val minDisp = timeObj?.optString("displayValue").orEmpty()
                 val minVal = extractMinute(minDisp, timeObj?.optDouble("value", 0.0) ?: 0.0)
+                val stoppage = extractStoppageExtra(minDisp)
                 val text = c.optString("text")
                 if (text.isBlank()) continue
 
@@ -1936,34 +2055,75 @@ class FootballRepository {
                     .ifBlank { c.optJSONObject("team")?.optString("id").orEmpty() }
                 val kind = classifyEventText("$playType $text")
 
-                // Skip noisy minor commentary if we already have lots, keep tactical actions
-                if (kind == EventKind.OTHER && events.size > 40) continue
-
                 val (resolvedTeamId, isHome) = if (kind == EventKind.KICKOFF_OR_STATUS && rawTeamId.isBlank()) {
                     "" to true
                 } else {
                     resolveIsHome(rawTeamId, text)
                 }
 
-                val dedupKey = "${minVal}_${kind}_comm_$i"
+                // Skip commentary duplicates for goals/cards/subs already provided cleanly by keyEvents/details
+                val slotKey = "${minVal}_${stoppage}_${kind}_${isHome}"
+                if (slotKey in majorEventSlots) continue
+
+                val player = play?.optJSONArray("participants")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("athlete")
+                    ?.optString("displayName")
+                    .orEmpty()
+                    .ifBlank {
+                        c.optJSONArray("participants")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("athlete")
+                            ?.optString("displayName")
+                            .orEmpty()
+                    }
+
+                val seq = c.optInt("sequence", -1)
+                val naturalRecency = when {
+                    seq >= 0 -> seq
+                    isReverseOrdered -> commentary.length() - i
+                    else -> i
+                }
+
+                val dedupKey = "${minVal}_${stoppage}_${kind}_comm_$i"
                 if (seenKeys.add(dedupKey)) {
-                    events.add(
-                        MatchEvent(
-                            id = "comm_$i",
-                            minuteDisplay = minDisp.ifBlank { "${minVal}'" },
+                    sortableEvents.add(
+                        SortableSoccerEvent(
                             minuteValue = minVal,
-                            kind = kind,
-                            teamId = resolvedTeamId,
-                            isHome = isHome,
-                            playerName = "",
-                            detailText = translateCommentaryText(kind, text)
+                            stoppageExtra = stoppage,
+                            recencyOrder = 20_000 + naturalRecency,
+                            event = MatchEvent(
+                                id = "comm_$i",
+                                minuteDisplay = minDisp.ifBlank { "${minVal}'" },
+                                minuteValue = minVal,
+                                kind = kind,
+                                teamId = resolvedTeamId,
+                                isHome = isHome,
+                                playerName = player,
+                                detailText = translateCommentaryText(kind, text)
+                            )
                         )
                     )
                 }
             }
         }
 
-        return events.sortedWith(compareByDescending<MatchEvent> { it.minuteValue }.thenByDescending { it.id })
+        val sorted = sortableEvents
+            .sortedWith(
+                compareByDescending<SortableSoccerEvent> { it.minuteValue }
+                    .thenByDescending { it.stoppageExtra }
+                    .thenByDescending { it.recencyOrder }
+            )
+            .map { it.event }
+
+        // Keep all key tactical events and top recent entries without dropping newest attacking plays
+        return if (sorted.size <= 65) {
+            sorted
+        } else {
+            val newestHead = sorted.take(15)
+            val rest = sorted.drop(15).filter { it.kind != EventKind.OTHER }
+            (newestHead + rest).take(65)
+        }
     }
 
     private fun parseRosters(rosters: JSONArray?, homeId: String): Pair<TeamLineup?, TeamLineup?> {
@@ -2354,14 +2514,20 @@ class FootballRepository {
         return comp.optString("score").toIntOrNull()
     }
 
-    private fun executeGet(url: String, forceNetwork: Boolean = false): String? {
+    private fun appendCacheBuster(url: String): String {
+        val sep = if ('?' in url) '&' else '?'
+        return "${url}${sep}_t=${System.currentTimeMillis()}"
+    }
+
+    private fun executeGet(url: String, forceNetwork: Boolean = true): String? {
+        val targetUrl = if (forceNetwork) appendCacheBuster(url) else url
         val builder = Request.Builder()
-            .url(url)
+            .url(targetUrl)
             .header("Accept", "application/json")
             .header("User-Agent", "GolMetricsAndroid/1.0")
         if (forceNetwork) {
             builder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-            builder.header("Cache-Control", "no-cache, no-store, must-revalidate")
+            builder.header("Cache-Control", "no-cache")
             builder.header("Pragma", "no-cache")
         }
         client.newCall(builder.build()).execute().use { response ->
@@ -2370,14 +2536,14 @@ class FootballRepository {
                 hasServerClockOffset = true
             }
             if (!response.isSuccessful) {
-                Log.w(TAG, "HTTP ${response.code} for $url")
+                Log.w(TAG, "HTTP ${response.code} for $targetUrl")
                 return null
             }
             return response.body?.string()
         }
     }
 
-    private fun effectiveNowMillis(): Long = System.currentTimeMillis() + serverClockOffsetMs
+    private fun effectiveNowMillis(): Long = System.currentTimeMillis()
 
     private fun espnYyyyMmDdOffset(daysOffset: Int): String =
         LocalDateWindowHelper.espnYyyyMmDdOffset(effectiveNowMillis(), daysOffset)
@@ -2385,7 +2551,7 @@ class FootballRepository {
     private fun espnYyyyMmOffset(monthsOffset: Int): String =
         LocalDateWindowHelper.espnYyyyMmOffset(effectiveNowMillis(), monthsOffset)
 
-    private fun buildQueryDateParams(leagueSlug: String, option: DateFilterOption): List<String?> =
+    private fun buildQueryDateParams(leagueSlug: String, option: DateFilterOption): List<String> =
         LocalDateWindowHelper.buildQueryDateParams(leagueSlug, option, effectiveNowMillis())
 
     private fun filterMatchesForDateOption(
@@ -2852,10 +3018,19 @@ class FootballRepository {
     private fun fetchSummaryBodyCached(leagueSlug: String, eventId: String): String? {
         completedSummaryCache[eventId]?.let { return it }
         val primaryUrl = "$BASE_SITE_URL/$leagueSlug/summary?event=$eventId"
-        val body = executeGet(primaryUrl)
-            ?: if (leagueSlug != "all") executeGet("$BASE_SITE_URL/all/summary?event=$eventId") else null
+        val body = executeGet(primaryUrl, forceNetwork = true)
+            ?: if (leagueSlug != "all") executeGet("$BASE_SITE_URL/all/summary?event=$eventId", forceNetwork = true) else null
         if (!body.isNullOrBlank()) {
-            completedSummaryCache[eventId] = body
+            val isCompleted = runCatching {
+                JSONObject(body).optJSONObject("header")
+                    ?.optJSONArray("competitions")?.optJSONObject(0)
+                    ?.optJSONObject("status")?.optJSONObject("type")
+                    ?.optString("state")
+                    ?.equals("post", ignoreCase = true) == true
+            }.getOrDefault(false)
+            if (isCompleted) {
+                completedSummaryCache[eventId] = body
+            }
         }
         return body
     }

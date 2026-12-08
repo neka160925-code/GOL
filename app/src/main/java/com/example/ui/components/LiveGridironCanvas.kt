@@ -36,10 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocalFireDepartment
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsFootball
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -48,7 +50,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -71,6 +73,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -92,9 +95,13 @@ import com.example.ui.theme.PitchTurfDark
 import com.example.ui.theme.PitchTurfLight
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
+import com.example.ui.theme.TurfEmeraldContainer
 import com.example.ui.theme.cyberPitchBorderBrush
-import kotlinx.coroutines.delay
+import com.example.viewmodel.LiveTacticalUiState
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun LiveGraphicalGridironScreen(
@@ -103,23 +110,15 @@ fun LiveGraphicalGridironScreen(
     onSelectEventIndex: (Int) -> Unit,
     isLiveRefreshing: Boolean = false,
     lastUpdatedText: String = "",
+    tacticalState: LiveTacticalUiState = LiveTacticalUiState.Idle,
+    onRequestLiveTacticalReading: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val events = match.events
     val activeEvent = events.getOrNull(selectedEventIndex)
     val situation = match.gridironSituation
 
-    var isAutoReplaying by remember(match.id) { mutableStateOf(false) }
-
-    LaunchedEffect(isAutoReplaying, selectedEventIndex, events.size) {
-        if (isAutoReplaying && events.isNotEmpty()) {
-            delay(2200L)
-            val nextIdx = if (selectedEventIndex > 0) selectedEventIndex - 1 else events.lastIndex
-            onSelectEventIndex(nextIdx)
-        } else if (isAutoReplaying && events.isEmpty()) {
-            isAutoReplaying = false
-        }
-    }
+    var showRecentPlaysPanel by remember(match.id) { mutableStateOf(false) }
 
     val homeTotalYards = match.stats.firstOrNull { it.key == "totalYards" }?.homeValue?.toInt() ?: 0
     val awayTotalYards = match.stats.firstOrNull { it.key == "totalYards" }?.awayValue?.toInt() ?: 0
@@ -179,18 +178,23 @@ fun LiveGraphicalGridironScreen(
 
     val textMeasurer = rememberTextMeasurer()
     val yardTextStyle = MaterialTheme.typography.labelSmall.copy(
-        fontWeight = FontWeight.Bold,
-        fontSize = 9.sp,
-        color = PitchLineWhite.copy(alpha = 0.78f)
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 9.5.sp,
+        color = Color.White.copy(alpha = 0.92f)
     )
     val endZoneStyle = MaterialTheme.typography.labelSmall.copy(
         fontWeight = FontWeight.ExtraBold,
         fontSize = 10.sp,
-        color = Color.White.copy(alpha = 0.85f)
+        color = Color.White.copy(alpha = 0.90f)
+    )
+    val keyEventLabelStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 8.sp,
+        lineHeight = 10.sp
     )
 
     val actionAccent = resolveGridironEventColor(activeEvent, situation)
-    val situationPillText = resolveGridironSituationPill(situation, activeEvent, match)
+    val situationPillText = resolveGridironSituationPill(situation, activeEvent, match, selectedEventIndex)
 
     val panelBorder = if (match.status == MatchStatus.LIVE) {
         BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.70f))
@@ -228,7 +232,7 @@ fun LiveGraphicalGridironScreen(
                                 modifier = Modifier
                                     .size((10 + 8 * pulseProgress).dp)
                                     .clip(CircleShape)
-                                    .background(LiveCrimson.copy(alpha = (1f - pulseProgress) * 0.45f))
+                                    .background(LiveCrimson.copy(alpha = (1f - pulseProgress) * 0.52f))
                             )
                         }
                         Icon(
@@ -240,48 +244,82 @@ fun LiveGraphicalGridironScreen(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = when {
-                            match.status == MatchStatus.LIVE && isLiveRefreshing -> "EMPARRILLADO EN VIVO • Actualizando..."
-                            match.status == MatchStatus.LIVE -> "EMPARRILLADO EN VIVO • ${match.clockDisplay}"
-                            match.status == MatchStatus.POST -> "RESUMEN DE DRIVES Y JUGADAS"
-                            else -> "CAMPO TÁCTICO • PREVIA 100 YD"
+                        text = when (match.status) {
+                            MatchStatus.LIVE -> "RADAR EN VIVO"
+                            MatchStatus.POST -> "RADAR • FINAL"
+                            MatchStatus.PRE -> "RADAR • PREVIA"
                         },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                if (events.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isAutoReplaying) TurfEmerald.copy(alpha = 0.2f) else CarbonElevated,
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (isAutoReplaying) TurfEmerald.copy(alpha = 0.6f) else BorderSubtle
-                        ),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .clickable { isAutoReplaying = !isAutoReplaying }
-                            .testTag("gridiron_autoplay_btn")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (match.status == MatchStatus.LIVE) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isLiveRefreshing) TurfEmeraldContainer else PitchObsidian,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isLiveRefreshing) TurfEmerald else TurfEmerald.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier.testTag("gridiron_auto_refresh_badge")
                         ) {
-                            Icon(
-                                imageVector = if (isAutoReplaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isAutoReplaying) "Pausar replay" else "Reproducir jugadas",
-                                tint = if (isAutoReplaying) TurfEmerald else TacticalCyan,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = if (isAutoReplaying) "Pausar" else "Jugadas",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isAutoReplaying) TurfEmerald else TacticalCyan
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Sync,
+                                    contentDescription = "Auto-actualización cada 20 segundos",
+                                    tint = if (isLiveRefreshing) TurfEmerald else TacticalCyan,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (isLiveRefreshing) "Sync..." else "Auto 20s",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isLiveRefreshing) TurfEmerald else TacticalCyan
+                                )
+                            }
+                        }
+                    }
+
+                    if (events.isNotEmpty() || !situation?.lastPlayText.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (showRecentPlaysPanel) TurfEmerald.copy(alpha = 0.20f) else CarbonElevated,
+                            border = BorderStroke(
+                                0.85.dp,
+                                if (showRecentPlaysPanel) TurfEmerald.copy(alpha = 0.70f) else BorderSubtle
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { showRecentPlaysPanel = !showRecentPlaysPanel }
+                                .testTag("gridiron_autoplay_btn")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (showRecentPlaysPanel) Icons.Default.KeyboardArrowUp else Icons.Default.PlayArrow,
+                                    contentDescription = if (showRecentPlaysPanel) "Ocultar últimas 5 jugadas" else "Mostrar últimas 5 jugadas",
+                                    tint = if (showRecentPlaysPanel) TurfEmerald else TacticalCyan,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "Jugadas",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (showRecentPlaysPanel) TurfEmerald else TacticalCyan
+                                )
+                            }
                         }
                     }
                 }
@@ -432,17 +470,35 @@ fun LiveGraphicalGridironScreen(
                         )
                     }
 
-                    // 4. Red Zone Highlight (target 20 yards before the defended goal line)
+                    // 4. Subtle Red Zone Shading (both 20-yd zones subtly shaded; active Red Zone emphasized)
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(LiveCrimson.copy(alpha = 0.14f), LiveCrimson.copy(alpha = 0.04f)),
+                            startX = playX,
+                            endX = playX + playW * 0.20f
+                        ),
+                        topLeft = Offset(playX, padY),
+                        size = Size(playW * 0.20f, fieldH)
+                    )
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(LiveCrimson.copy(alpha = 0.04f), LiveCrimson.copy(alpha = 0.14f)),
+                            startX = playX + playW * 0.80f,
+                            endX = playX + playW
+                        ),
+                        topLeft = Offset(playX + playW * 0.80f, padY),
+                        size = Size(playW * 0.20f, fieldH)
+                    )
                     if (situation?.isRedZone == true) {
                         val rzLeft = !situation.possessionIsHome
                         val rzStart = if (rzLeft) playX else playX + playW * 0.80f
                         drawRect(
-                            color = LiveCrimson.copy(alpha = 0.22f),
+                            color = LiveCrimson.copy(alpha = 0.20f + 0.08f * sin(pulseProgress * PI).toFloat()),
                             topLeft = Offset(rzStart, padY),
                             size = Size(playW * 0.20f, fieldH)
                         )
                         drawRect(
-                            color = LiveCrimson.copy(alpha = 0.75f),
+                            color = LiveCrimson.copy(alpha = 0.82f),
                             topLeft = Offset(rzStart, padY),
                             size = Size(playW * 0.20f, fieldH),
                             style = Stroke(width = 2.4f)
@@ -457,7 +513,7 @@ fun LiveGraphicalGridironScreen(
                         )
                     }
 
-                    // 5. Yard Lines, Hash Marks & Yard Numbers
+                    // 5. Yard Lines, Hash Marks & High-Contrast Yard Numbers (10..50..10)
                     drawGridironMarkings(
                         padX = padX,
                         padY = padY,
@@ -473,7 +529,69 @@ fun LiveGraphicalGridironScreen(
                         endZoneStyle = endZoneStyle
                     )
 
-                    // 6. Line of Scrimmage (Blue) & First Down Line (Gold) + Drive Direction Arrow
+                    // 5b. Last 5 Key Event Pins on the 100-yard Gridiron Canvas
+                    val last5GridironKeyEvents = events
+                        .filter { it.isKeyEvent }
+                        .ifEmpty {
+                            events.filter {
+                                it.kind in setOf(
+                                    EventKind.GOAL,
+                                    EventKind.PENALTY_GOAL,
+                                    EventKind.SHOT,
+                                    EventKind.RED_CARD
+                                )
+                            }
+                        }
+                        .take(5)
+                    val placedKeyPills = mutableListOf<Offset>()
+                    last5GridironKeyEvents.forEachIndexed { idx, ev ->
+                        val yard = resolveGridironBallYard(
+                            situation = null,
+                            activeEvent = ev,
+                            selectedEventIndex = idx + 1
+                        )
+                        val ex = playX + playW * (yard / 100f).coerceIn(0.05f, 0.95f)
+                        val laneFrac = listOf(0.24f, 0.72f, 0.36f, 0.62f, 0.48f)[idx % 5]
+                        val ey = padY + fieldH * laneFrac
+                        val pinColor = resolveGridironEventColor(ev, null)
+
+                        drawCircle(color = pinColor.copy(alpha = 0.30f), radius = 8.5f, center = Offset(ex, ey))
+                        drawCircle(color = pinColor, radius = 4.2f, center = Offset(ex, ey))
+
+                        val shortTag = when (ev.kind) {
+                            EventKind.GOAL -> "TD"
+                            EventKind.SHOT -> "FG"
+                            EventKind.PENALTY_GOAL -> "SAF"
+                            EventKind.RED_CARD -> "TO"
+                            else -> ev.playerName.split(" ").firstOrNull()?.take(6) ?: "Jug."
+                        }
+                        val labelStr = "${ev.minuteDisplay} $shortTag".trim()
+                        val measured = textMeasurer.measure(labelStr, keyEventLabelStyle.copy(color = pinColor))
+                        val pillW = measured.size.width + 8f
+                        val pillH = measured.size.height + 3f
+                        val px = (ex - pillW / 2f).coerceIn(playX + 2f, playX + playW - pillW - 2f)
+                        var py = (ey + 7f).coerceIn(padY + 18f, padY + fieldH - pillH - 18f)
+                        if (placedKeyPills.any { abs(it.x - px) < pillW * 0.85f && abs(it.y - py) < pillH + 3f }) {
+                            py = (ey - pillH - 7f).coerceIn(padY + 18f, padY + fieldH - pillH - 18f)
+                        }
+                        placedKeyPills += Offset(px, py)
+                        drawRoundRect(
+                            color = PitchObsidian.copy(alpha = 0.88f),
+                            topLeft = Offset(px, py),
+                            size = Size(pillW, pillH),
+                            cornerRadius = CornerRadius(5f, 5f)
+                        )
+                        drawRoundRect(
+                            color = pinColor.copy(alpha = 0.72f),
+                            topLeft = Offset(px, py),
+                            size = Size(pillW, pillH),
+                            cornerRadius = CornerRadius(5f, 5f),
+                            style = Stroke(width = 1f)
+                        )
+                        drawText(textLayoutResult = measured, topLeft = Offset(px + 4f, py + 1.5f))
+                    }
+
+                    // 6. Line of Scrimmage (Cyan) & First Down Line (Amber) + Drive Direction Arrow
                     val ballX = playX + playW * (animatedYard / 100f).coerceIn(0f, 1f)
                     val ballY = padY + fieldH * animatedBallY
 
@@ -506,20 +624,43 @@ fun LiveGraphicalGridironScreen(
                         drawPath(path = arrowPath, color = possColor.copy(alpha = 0.85f))
                     }
 
-                    // 7. Drive / Scoring Pass-Run Trajectory Arc
-                    if (activeEvent != null && (
+                    // 7. Drive / Scoring Pass-Run Trajectory Arc & Gained Yardage Advance Band
+                    val latestPlayNarrative = when {
+                        selectedEventIndex == 0 && situation?.lastPlayText?.isNotBlank() == true -> situation.lastPlayText
+                        activeEvent != null -> activeEvent.detailText
+                        else -> situation?.lastPlayText.orEmpty()
+                    }
+                    val parsedYardsDelta = extractGridironPlayYards(latestPlayNarrative)
+                    val isHomeOffensiveAdvance = when {
+                        selectedEventIndex == 0 && situation != null -> situation.possessionIsHome
+                        activeEvent != null -> activeEvent.isHome
+                        else -> true
+                    }
+                    val shouldDrawDriveArc = (parsedYardsDelta != null && parsedYardsDelta != 0) || (
+                        activeEvent != null && (
                             activeEvent.kind == EventKind.GOAL ||
                                 activeEvent.kind == EventKind.SHOT ||
                                 activeEvent.kind == EventKind.CORNER
                             )
-                    ) {
-                        val originYard = if (activeEvent.isHome) {
-                            (animatedYard - 18f).coerceAtLeast(8f)
+                        )
+                    if (shouldDrawDriveArc) {
+                        val deltaYards = (parsedYardsDelta?.toFloat() ?: 16f).coerceIn(-25f, 55f)
+                        val originYard = if (isHomeOffensiveAdvance) {
+                            (animatedYard - deltaYards).coerceIn(2f, 98f)
                         } else {
-                            (animatedYard + 18f).coerceAtMost(92f)
+                            (animatedYard + deltaYards).coerceIn(2f, 98f)
                         }
                         val ox = playX + playW * (originYard / 100f)
                         val oy = padY + fieldH * 0.50f
+                        val bandLeft = minOf(ox, ballX)
+                        val bandWidth = abs(ballX - ox)
+                        if (bandWidth > 3f) {
+                            drawRect(
+                                color = actionAccent.copy(alpha = 0.16f),
+                                topLeft = Offset(bandLeft, padY),
+                                size = Size(bandWidth, fieldH)
+                            )
+                        }
                         val midX = (ox + ballX) / 2f
                         val ctrlY = (oy + ballY) / 2f - fieldH * 0.16f
                         val drivePath = Path().apply {
@@ -528,13 +669,80 @@ fun LiveGraphicalGridironScreen(
                         }
                         drawPath(
                             path = drivePath,
-                            color = actionAccent.copy(alpha = 0.88f),
+                            color = actionAccent.copy(alpha = 0.24f),
+                            style = Stroke(width = 7f, cap = StrokeCap.Round)
+                        )
+                        drawPath(
+                            path = drivePath,
+                            color = actionAccent.copy(alpha = 0.92f),
                             style = Stroke(
                                 width = 3f,
                                 cap = StrokeCap.Round,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 6f), dashPhase)
                             )
                         )
+                    }
+
+                    // 7b. Animated Flash Burst ("Destello animado") on Touchdown, Field Goal, or Interception
+                    val lowerNarr = latestPlayNarrative.lowercase()
+                    val isTouchdownFlash = activeEvent?.kind == EventKind.GOAL || "touchdown" in lowerNarr
+                    val isFieldGoalFlash = activeEvent?.kind == EventKind.SHOT ||
+                        activeEvent?.kind == EventKind.PENALTY_GOAL ||
+                        "gol de campo" in lowerNarr ||
+                        "field goal" in lowerNarr
+                    val isInterceptionFlash = activeEvent?.kind == EventKind.RED_CARD ||
+                        "intercep" in lowerNarr ||
+                        "balón suelto" in lowerNarr ||
+                        "fumble" in lowerNarr
+                    if (isTouchdownFlash || isFieldGoalFlash || isInterceptionFlash) {
+                        val flashColor = when {
+                            isInterceptionFlash -> LiveCrimson
+                            isTouchdownFlash -> TurfEmerald
+                            else -> AmberGold
+                        }
+                        val flashBreath = 0.35f + 0.65f * sin(pulseProgress * PI).toFloat()
+                        if (isTouchdownFlash) {
+                            val ezLeft = if (isHomeOffensiveAdvance) playX + playW else padX
+                            drawRect(
+                                color = flashColor.copy(alpha = 0.28f * flashBreath),
+                                topLeft = Offset(ezLeft, padY),
+                                size = Size(endZoneW, fieldH)
+                            )
+                            drawRect(
+                                color = flashColor.copy(alpha = 0.85f * flashBreath),
+                                topLeft = Offset(ezLeft, padY),
+                                size = Size(endZoneW, fieldH),
+                                style = Stroke(width = 3.2f)
+                            )
+                        }
+                        val burstRadius = 20f + 44f * pulseProgress
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(flashColor.copy(alpha = (1f - pulseProgress) * 0.65f), Color.Transparent),
+                                center = Offset(ballX, ballY),
+                                radius = burstRadius
+                            ),
+                            radius = burstRadius,
+                            center = Offset(ballX, ballY)
+                        )
+                        drawCircle(
+                            color = flashColor.copy(alpha = (1f - pulseProgress) * 0.85f),
+                            radius = 16f + 30f * pulseProgress,
+                            center = Offset(ballX, ballY),
+                            style = Stroke(width = 2.6f)
+                        )
+                        for (rayIdx in 0 until 8) {
+                            val angle = (rayIdx * 45.0) * PI / 180.0
+                            val r1 = 15f + 8f * pulseProgress
+                            val r2 = 25f + 20f * pulseProgress
+                            drawLine(
+                                color = flashColor.copy(alpha = (1f - pulseProgress) * 0.85f),
+                                start = Offset(ballX + (r1 * cos(angle)).toFloat(), ballY + (r1 * sin(angle)).toFloat()),
+                                end = Offset(ballX + (r2 * cos(angle)).toFloat(), ballY + (r2 * sin(angle)).toFloat()),
+                                strokeWidth = 2.2f,
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
 
                     // 8. Radar Pulse & Football Oval Marker
@@ -571,35 +779,42 @@ fun LiveGraphicalGridironScreen(
                     }
                 }
 
-                // Top-Center Score Pill
+                // Top-Center Live Score + Clock Pill
                 Surface(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 6.dp),
+                        .padding(top = 6.dp)
+                        .testTag("gridiron_live_score_pill"),
                     shape = RoundedCornerShape(999.dp),
-                    color = PitchObsidian.copy(alpha = 0.88f),
-                    border = BorderStroke(1.dp, BorderSubtle)
+                    color = PitchObsidian.copy(alpha = 0.92f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (match.status == MatchStatus.LIVE) LiveCrimson.copy(alpha = 0.65f) else BorderSubtle
+                    )
                 ) {
                     val scoreText = if (match.status == MatchStatus.PRE) {
-                        "${match.homeTeam.abbreviation} vs ${match.awayTeam.abbreviation}"
+                        "${match.homeTeam.abbreviation} vs ${match.awayTeam.abbreviation} • ${match.localTimeDisplay}"
                     } else {
-                        "${match.homeTeam.abbreviation}  ${match.homeTeam.score ?: 0} : ${match.awayTeam.score ?: 0}  ${match.awayTeam.abbreviation}"
+                        val clockPart = match.clockDisplay.ifBlank { if (match.status == MatchStatus.LIVE) "EN VIVO" else "FIN" }
+                        "${match.homeTeam.abbreviation} ${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0} ${match.awayTeam.abbreviation} • $clockPart"
                     }
                     Text(
                         text = scoreText,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
                     )
                 }
 
-                // Bottom-Center Down & Distance / Active Play Pill
+                // Bottom-Center Detailed Last Play Pill (up to 2 lines)
                 GridironSituationPillOverlay(
                     situationPillText = situationPillText,
                     actionAccent = actionAccent,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 7.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 )
             }
 
@@ -659,32 +874,25 @@ fun LiveGraphicalGridironScreen(
                 )
             }
 
-            // Live Yardage & Key Football Metrics Strip
+            // Momentum Thermometer Bar + Yardage & Key Football Metrics Strip
             Spacer(Modifier.height(8.dp))
+            LiveMomentumThermometerBar(
+                match = match,
+                compact = false
+            )
+
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Yardas",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Yardas: $homeTotalYards - $awayTotalYards",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TurfEmerald
                 )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(TacticalCyan.copy(alpha = 0.85f))
-                ) {
-                    LinearProgressIndicator(
-                        progress = { animatedYardsShare },
-                        modifier = Modifier.fillMaxSize(),
-                        color = TurfEmerald,
-                        trackColor = Color.Transparent
-                    )
-                }
+                Spacer(Modifier.weight(1f))
                 Text(
                     text = "1stD $homeFirstDowns-$awayFirstDowns • TO $homeTurnovers-$awayTurnovers",
                     style = MaterialTheme.typography.labelSmall,
@@ -693,6 +901,97 @@ fun LiveGraphicalGridironScreen(
             }
 
             Spacer(Modifier.height(8.dp))
+
+            // Collapsible Panel with Last 5 Plays triggered by '▶ Jugadas'
+            AnimatedVisibility(visible = showRecentPlaysPanel) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .testTag("gridiron_recent_plays_dropdown"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = PitchObsidian,
+                    border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.45f))
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "ÚLTIMAS 5 JUGADAS DEL ENCUENTRO",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.sp
+                            ),
+                            color = TacticalCyan
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val lastFive = events.take(5)
+                        if (lastFive.isEmpty()) {
+                            val fallbackText = situation?.lastPlayText?.ifBlank { null }
+                                ?.let { PlayByPlayTranslator.translateAmericanPlayText(it) }
+                                ?: "Sin jugadas detalladas registradas aún."
+                            Text(
+                                text = fallbackText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            lastFive.forEachIndexed { idx, ev ->
+                                val isSelected = idx == selectedEventIndex
+                                val teamAbbr = if (ev.isHome) match.homeTeam.abbreviation else match.awayTeam.abbreviation
+                                val sideCol = if (ev.isHome) TurfEmerald else TacticalCyan
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSelected) CarbonElevated else Color.Transparent)
+                                        .clickable { onSelectEventIndex(idx) }
+                                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                                        .testTag("gridiron_recent_play_row_$idx"),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(horizontalAlignment = Alignment.Start) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = sideCol.copy(alpha = 0.16f),
+                                            border = BorderStroke(0.6.dp, sideCol.copy(alpha = 0.55f))
+                                        ) {
+                                            Text(
+                                                text = "$teamAbbr • ${ev.minuteDisplay}",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 9.5.sp
+                                                ),
+                                                color = sideCol,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = buildString {
+                                            if (ev.playerName.isNotBlank()) {
+                                                append(ev.playerName)
+                                                append(": ")
+                                            }
+                                            append(ev.detailText)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 11.5.sp,
+                                            lineHeight = 15.sp
+                                        ),
+                                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (idx < lastFive.lastIndex) {
+                                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Play-by-Play Event Replay Ticker
             Surface(
@@ -709,7 +1008,6 @@ fun LiveGraphicalGridironScreen(
                 ) {
                     IconButton(
                         onClick = {
-                            isAutoReplaying = false
                             if (events.isNotEmpty()) {
                                 val next = (selectedEventIndex + 1).coerceAtMost(events.lastIndex)
                                 onSelectEventIndex(next)
@@ -734,13 +1032,39 @@ fun LiveGraphicalGridironScreen(
                     ) {
                         if (activeEvent != null) {
                             val sideTag = if (activeEvent.isHome) match.homeTeam.shortName else match.awayTeam.shortName
-                            Text(
-                                text = "${activeEvent.minuteDisplay} • $sideTag (${selectedEventIndex + 1}/${events.size})",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (activeEvent.isHome) TurfEmerald else TacticalCyan,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = "${activeEvent.minuteDisplay} • $sideTag (${selectedEventIndex + 1}/${events.size})",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (activeEvent.isHome) TurfEmerald else TacticalCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (match.status == MatchStatus.LIVE && selectedEventIndex > 0) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = LiveCrimson.copy(alpha = 0.2f),
+                                        border = BorderStroke(0.5.dp, LiveCrimson.copy(alpha = 0.7f)),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .clickable { onSelectEventIndex(0) }
+                                    ) {
+                                        Text(
+                                            text = "Ir a En Vivo",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 9.sp
+                                            ),
+                                            color = LiveCrimson,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = buildString {
                                     if (activeEvent.playerName.isNotBlank()) {
@@ -782,7 +1106,6 @@ fun LiveGraphicalGridironScreen(
 
                     IconButton(
                         onClick = {
-                            isAutoReplaying = false
                             if (events.isNotEmpty()) {
                                 val newer = (selectedEventIndex - 1).coerceAtLeast(0)
                                 onSelectEventIndex(newer)
@@ -799,6 +1122,26 @@ fun LiveGraphicalGridironScreen(
                         )
                     }
                 }
+            }
+
+            if (match.status != MatchStatus.PRE || events.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                LiveTacticalReadingSection(
+                    match = match,
+                    tacticalState = tacticalState,
+                    onRequestReading = onRequestLiveTacticalReading,
+                    compact = false
+                )
+            }
+
+            if (match.status == MatchStatus.LIVE && lastUpdatedText.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Sincronizado $lastUpdatedText • Actualización automática cada 20s",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
             }
         }
     }
@@ -818,54 +1161,65 @@ private fun DrawScope.drawGridironMarkings(
     yardTextStyle: TextStyle,
     endZoneStyle: TextStyle
 ) {
-    val lineColor = PitchLineWhite.copy(alpha = 0.85f)
-    val hashColor = PitchLineWhite.copy(alpha = 0.50f)
+    val lineColor = PitchLineWhite.copy(alpha = 0.88f)
+    val hashColor = PitchLineWhite.copy(alpha = 0.56f)
 
     // Outer boundary
     drawRect(
         color = lineColor,
         topLeft = Offset(padX, padY),
         size = Size(totalW, fieldH),
-        style = Stroke(width = 2.2f)
+        style = Stroke(width = 2.4f)
     )
 
     // Goal lines
-    drawLine(lineColor, Offset(playX, padY), Offset(playX, padY + fieldH), strokeWidth = 2.6f)
-    drawLine(lineColor, Offset(playX + playW, padY), Offset(playX + playW, padY + fieldH), strokeWidth = 2.6f)
+    drawLine(lineColor, Offset(playX, padY), Offset(playX, padY + fieldH), strokeWidth = 2.8f)
+    drawLine(lineColor, Offset(playX + playW, padY), Offset(playX + playW, padY + fieldH), strokeWidth = 2.8f)
 
-    // 10-yard lines + yard numbers
+    // 10-yard lines + high-contrast yard numbers (10 20 30 40 50 40 30 20 10) top & bottom
     val yardLabels = listOf(10, 20, 30, 40, 50, 40, 30, 20, 10)
+    val shadowStyle = yardTextStyle.copy(color = PitchObsidian.copy(alpha = 0.90f))
     for (i in 1..9) {
         val x = playX + playW * (i / 10f)
+        val isRedZoneBoundary = (i == 2 || i == 8)
         drawLine(
-            color = lineColor,
+            color = if (isRedZoneBoundary) LiveCrimson.copy(alpha = 0.55f) else lineColor,
             start = Offset(x, padY),
             end = Offset(x, padY + fieldH),
-            strokeWidth = if (i == 5) 2.2f else 1.4f
+            strokeWidth = if (i == 5) 2.4f else 1.5f
         )
-        val measured = textMeasurer.measure(yardLabels[i - 1].toString(), yardTextStyle)
-        drawText(
-            textLayoutResult = measured,
-            topLeft = Offset(x - measured.size.width / 2f, padY + fieldH - measured.size.height - 4f)
-        )
+        val label = yardLabels[i - 1].toString()
+        val measured = textMeasurer.measure(label, yardTextStyle)
+        val shadow = textMeasurer.measure(label, shadowStyle)
+        val labelX = x - measured.size.width / 2f
+        val topLabelY = padY + 4f
+        val botLabelY = padY + fieldH - measured.size.height - 4f
+
+        // Top & bottom yard numbers with crisp dark shadow for instant contrast
+        drawText(textLayoutResult = shadow, topLeft = Offset(labelX + 1.2f, topLabelY + 1.2f))
+        drawText(textLayoutResult = measured, topLeft = Offset(labelX, topLabelY))
+        drawText(textLayoutResult = shadow, topLeft = Offset(labelX + 1.2f, botLabelY + 1.2f))
+        drawText(textLayoutResult = measured, topLeft = Offset(labelX, botLabelY))
     }
 
-    // 5-yard subtle lines + hash marks
+    // 5-yard lines + authentic hash marks
     for (yard in 5..95 step 5) {
         if (yard % 10 != 0) {
             val x = playX + playW * (yard / 100f)
             drawLine(
-                color = hashColor.copy(alpha = 0.35f),
+                color = hashColor.copy(alpha = 0.42f),
                 start = Offset(x, padY),
                 end = Offset(x, padY + fieldH),
-                strokeWidth = 0.9f
+                strokeWidth = 1.0f
             )
         }
     }
     for (yard in 1..99) {
         val x = playX + playW * (yard / 100f)
+        drawLine(hashColor, Offset(x, padY + 1f), Offset(x, padY + 4.5f), strokeWidth = 1f)
         drawLine(hashColor, Offset(x, padY + fieldH * 0.36f), Offset(x, padY + fieldH * 0.40f), strokeWidth = 1f)
         drawLine(hashColor, Offset(x, padY + fieldH * 0.60f), Offset(x, padY + fieldH * 0.64f), strokeWidth = 1f)
+        drawLine(hashColor, Offset(x, padY + fieldH - 4.5f), Offset(x, padY + fieldH - 1f), strokeWidth = 1f)
     }
 
     // End zone team abbreviations
@@ -931,21 +1285,58 @@ private fun resolveGridironEventColor(
     else -> TurfEmerald
 }
 
+private fun extractGridironPlayYards(rawText: String): Int? {
+    if (rawText.isBlank()) return null
+    val patterns = listOf(
+        Regex("ganancia de\\s+(-?\\d+)\\s+yardas?", RegexOption.IGNORE_CASE),
+        Regex("p[eé]rdida de\\s+(\\d+)\\s+yardas?", RegexOption.IGNORE_CASE),
+        Regex("para\\s+(-?\\d+)\\s+yardas?", RegexOption.IGNORE_CASE),
+        Regex("gain of\\s+(-?\\d+)\\s+yards?", RegexOption.IGNORE_CASE),
+        Regex("for\\s+(-?\\d+)\\s+yards?", RegexOption.IGNORE_CASE),
+        Regex("de\\s+(\\d+)\\s+yardas?", RegexOption.IGNORE_CASE)
+    )
+    for ((idx, regex) in patterns.withIndex()) {
+        val m = regex.find(rawText) ?: continue
+        val v = m.groupValues.getOrNull(1)?.toIntOrNull() ?: continue
+        return if (idx == 1) -v else v
+    }
+    if ("sin ganancia" in rawText.lowercase() || "no gain" in rawText.lowercase()) return 0
+    return null
+}
+
 private fun resolveGridironSituationPill(
     situation: GridironSituation?,
     activeEvent: MatchEvent?,
-    match: FootballMatch
+    match: FootballMatch,
+    selectedEventIndex: Int
 ): String? {
+    val liveLastPlay = if (selectedEventIndex == 0 && situation?.lastPlayText?.isNotBlank() == true) {
+        PlayByPlayTranslator.translateAmericanPlayText(situation.lastPlayText)
+    } else ""
+
     if (activeEvent != null) {
         val abbr = if (activeEvent.isHome) match.homeTeam.abbreviation else match.awayTeam.abbreviation
-        return when (activeEvent.kind) {
-            EventKind.GOAL -> "🏈 $abbr • ¡TOUCHDOWN! (${activeEvent.minuteDisplay})"
-            EventKind.SHOT -> "🎯 $abbr • Gol de Campo (${activeEvent.minuteDisplay})"
-            EventKind.PENALTY_GOAL -> "⚡ $abbr • Safety / Anotación (${activeEvent.minuteDisplay})"
-            EventKind.RED_CARD -> "🔄 $abbr • Entrega de Balón (${activeEvent.minuteDisplay})"
-            EventKind.YELLOW_CARD -> "🚩 $abbr • Pañuelo / Castigo (${activeEvent.minuteDisplay})"
-            else -> "🏈 $abbr • ${activeEvent.playerName} (${activeEvent.minuteDisplay})"
+        val narrative = if (liveLastPlay.isNotBlank() && selectedEventIndex == 0 && activeEvent.detailText.length < liveLastPlay.length) {
+            liveLastPlay
+        } else {
+            activeEvent.detailText
         }
+        val tag = when (activeEvent.kind) {
+            EventKind.GOAL -> "🏈 $abbr ¡TOUCHDOWN! (${activeEvent.minuteDisplay})"
+            EventKind.SHOT -> "🎯 $abbr Gol de Campo (${activeEvent.minuteDisplay})"
+            EventKind.PENALTY_GOAL -> "⚡ $abbr Safety (${activeEvent.minuteDisplay})"
+            EventKind.RED_CARD -> "🔄 $abbr Entrega (${activeEvent.minuteDisplay})"
+            EventKind.YELLOW_CARD -> "🚩 $abbr Castigo (${activeEvent.minuteDisplay})"
+            else -> {
+                val pName = activeEvent.playerName.ifBlank { "Jugada" }
+                "🏈 $abbr ($pName • ${activeEvent.minuteDisplay})"
+            }
+        }
+        return if (narrative.isNotBlank()) "$tag: $narrative" else tag
+    }
+    if (liveLastPlay.isNotBlank()) {
+        val possAbbr = if (situation?.possessionIsHome == true) match.homeTeam.abbreviation else match.awayTeam.abbreviation
+        return "🏈 $possAbbr: $liveLastPlay"
     }
     if (situation != null && situation.downDistanceText.isNotBlank()) {
         val possAbbr = if (situation.possessionIsHome) match.homeTeam.abbreviation else match.awayTeam.abbreviation
@@ -953,7 +1344,7 @@ private fun resolveGridironSituationPill(
         val translatedDown = PlayByPlayTranslator.translateDownAndDistance(situation.downDistanceText)
         return "🏈 $possAbbr • $translatedDown$rz"
     }
-    return if (match.status == MatchStatus.LIVE) "🏈 Siguiendo drive en vivo" else null
+    return if (match.status == MatchStatus.LIVE) "🏈 Siguiendo drive en vivo (${match.clockDisplay})" else null
 }
 
 @Composable
@@ -970,17 +1361,22 @@ private fun GridironSituationPillOverlay(
     ) {
         situationPillText?.let { label ->
             Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = PitchObsidian.copy(alpha = 0.90f),
-                border = BorderStroke(1.dp, actionAccent.copy(alpha = 0.8f))
+                shape = RoundedCornerShape(14.dp),
+                color = PitchObsidian.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, actionAccent.copy(alpha = 0.82f))
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                        lineHeight = 13.5.sp
+                    ),
                     color = actionAccent,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                 )
             }
         }

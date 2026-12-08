@@ -224,7 +224,8 @@ data class MatchEvent(
     val teamId: String,
     val isHome: Boolean,
     val playerName: String,
-    val detailText: String
+    val detailText: String,
+    val isKeyEvent: Boolean = false
 )
 
 data class LineupPlayer(
@@ -1025,4 +1026,121 @@ data class FavoriteTeamAiSummary(
     val nextMatchOutlook: String,
     val keyDataPoint: String
 )
+
+data class LiveTacticalPulseResult(
+    val headline: String,
+    val bullets: List<String>,
+    val generatedAtMinute: String = "",
+    val generatedAtTime: String = ""
+)
+
+data class LiveMomentumMetrics(
+    val homePushPct: Int,
+    val awayPushPct: Int,
+    val isHomeHighPressure: Boolean,
+    val isAwayHighPressure: Boolean,
+    val dominantAbbr: String,
+    val homePossessionPct: Int,
+    val awayPossessionPct: Int,
+    val homeShotsOnTarget: Int,
+    val awayShotsOnTarget: Int,
+    val homeCorners: Int,
+    val awayCorners: Int,
+    val homeTotalYards: Int = 0,
+    val awayTotalYards: Int = 0,
+    val homeFirstDowns: Int = 0,
+    val awayFirstDowns: Int = 0,
+    val isAmericanFootball: Boolean = false,
+    val hasLiveTelemetry: Boolean = false
+) {
+    val hasHighPressure: Boolean get() = isHomeHighPressure || isAwayHighPressure
+}
+
+object LiveMomentumCalculator {
+    fun calculate(match: FootballMatch): LiveMomentumMetrics {
+        if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+            val hYds = match.stats.firstOrNull { it.key == "totalYards" }?.homeValue ?: 0f
+            val aYds = match.stats.firstOrNull { it.key == "totalYards" }?.awayValue ?: 0f
+            val hFd = match.stats.firstOrNull { it.key == "firstDowns" }?.homeValue ?: 0f
+            val aFd = match.stats.firstOrNull { it.key == "firstDowns" }?.awayValue ?: 0f
+            val possStat = match.stats.firstOrNull { it.key == "possessionTime" || it.key == "possessionPct" }
+            val hPossRaw = possStat?.homeValue ?: 50f
+            val aPossRaw = possStat?.awayValue ?: 50f
+
+            val hasTelemetry = (hYds + aYds > 0f || hFd + aFd > 0f || possStat != null)
+            val totalYds = hYds + aYds
+            val totalFd = hFd + aFd
+            val totalPoss = hPossRaw + aPossRaw
+            val ydsShare = if (totalYds > 0f) hYds / totalYds else 0.5f
+            val fdShare = if (totalFd > 0f) hFd / totalFd else ydsShare
+            val possShare = if (totalPoss > 0f) hPossRaw / totalPoss else ydsShare
+
+            val weighted = (0.45f * ydsShare + 0.35f * fdShare + 0.20f * possShare).coerceIn(0.08f, 0.92f)
+            val homePush = kotlin.math.round(weighted * 100f).toInt().coerceIn(8, 92)
+            val awayPush = 100 - homePush
+            val homePossPct = if (totalPoss > 0f) kotlin.math.round((hPossRaw / totalPoss) * 100f).toInt().coerceIn(1, 99) else 50
+            val awayPossPct = 100 - homePossPct
+
+            return LiveMomentumMetrics(
+                homePushPct = homePush,
+                awayPushPct = awayPush,
+                isHomeHighPressure = hasTelemetry && homePush > 70,
+                isAwayHighPressure = hasTelemetry && awayPush > 70,
+                dominantAbbr = if (homePush >= awayPush) match.homeTeam.abbreviation else match.awayTeam.abbreviation,
+                homePossessionPct = homePossPct,
+                awayPossessionPct = awayPossPct,
+                homeShotsOnTarget = 0,
+                awayShotsOnTarget = 0,
+                homeCorners = 0,
+                awayCorners = 0,
+                homeTotalYards = hYds.toInt(),
+                awayTotalYards = aYds.toInt(),
+                homeFirstDowns = hFd.toInt(),
+                awayFirstDowns = aFd.toInt(),
+                isAmericanFootball = true,
+                hasLiveTelemetry = hasTelemetry
+            )
+        }
+
+        val possStat = match.stats.firstOrNull { it.key == "possessionPct" }
+        val hPoss = possStat?.homeValue ?: 50f
+        val aPoss = possStat?.awayValue ?: 50f
+        val sotStat = match.stats.firstOrNull { it.key == "shotsOnTarget" }
+            ?: match.stats.firstOrNull { it.key == "totalShots" }
+        val hSot = sotStat?.homeValue ?: 0f
+        val aSot = sotStat?.awayValue ?: 0f
+        val cornersStat = match.stats.firstOrNull { it.key == "wonCorners" }
+        val hCorners = cornersStat?.homeValue ?: 0f
+        val aCorners = cornersStat?.awayValue ?: 0f
+
+        val hasTelemetry = (possStat != null || hSot + aSot > 0f || hCorners + aCorners > 0f)
+        val totalPoss = (hPoss + aPoss).coerceAtLeast(1f)
+        val possShare = (hPoss / totalPoss).coerceIn(0f, 1f)
+        val totalSot = hSot + aSot
+        val sotShare = if (totalSot > 0f) (hSot / totalSot).coerceIn(0f, 1f) else possShare
+        val totalCorners = hCorners + aCorners
+        val cornerShare = if (totalCorners > 0f) (hCorners / totalCorners).coerceIn(0f, 1f) else possShare
+
+        val rawHome = (0.40f * possShare + 0.35f * sotShare + 0.25f * cornerShare).coerceIn(0.08f, 0.92f)
+        val homePush = kotlin.math.round(rawHome * 100f).toInt().coerceIn(8, 92)
+        val awayPush = 100 - homePush
+
+        return LiveMomentumMetrics(
+            homePushPct = homePush,
+            awayPushPct = awayPush,
+            isHomeHighPressure = hasTelemetry && homePush > 70,
+            isAwayHighPressure = hasTelemetry && awayPush > 70,
+            dominantAbbr = if (homePush >= awayPush) match.homeTeam.abbreviation else match.awayTeam.abbreviation,
+            homePossessionPct = kotlin.math.round(hPoss).toInt().coerceIn(0, 100),
+            awayPossessionPct = kotlin.math.round(aPoss).toInt().coerceIn(0, 100),
+            homeShotsOnTarget = hSot.toInt(),
+            awayShotsOnTarget = aSot.toInt(),
+            homeCorners = hCorners.toInt(),
+            awayCorners = aCorners.toInt(),
+            isAmericanFootball = false,
+            hasLiveTelemetry = hasTelemetry
+        )
+    }
+}
+
 

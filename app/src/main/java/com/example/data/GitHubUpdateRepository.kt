@@ -150,8 +150,12 @@ class GitHubUpdateRepository {
             ?: return@withContext UpdateCheckOutcome.NotConfigured
 
         runCatching {
+            val sep = if ('?' in endpoint) '&' else '?'
             val request = Request.Builder()
-                .url(endpoint)
+                .url("${endpoint}${sep}_t=${System.currentTimeMillis()}")
+                .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "TactiQ-AI-Android")
                 .get()
@@ -205,10 +209,13 @@ class GitHubUpdateRepository {
                         downloadUrl.endsWith(".apk", ignoreCase = true) ||
                         contentType.equals("application/vnd.android.package-archive", ignoreCase = true)
                     if (isApk && downloadUrl.isNotBlank()) {
-                        apkUrl = downloadUrl
-                        apkName = name
-                        apkSize = asset.optLong("size", 0L)
-                        break
+                        val isPreferredDebugApk = name.equals("app-debug.apk", ignoreCase = true)
+                        if (apkUrl.isBlank() || isPreferredDebugApk) {
+                            apkUrl = downloadUrl
+                            apkName = name
+                            apkSize = asset.optLong("size", 0L)
+                            if (isPreferredDebugApk) break
+                        }
                     }
                 }
 

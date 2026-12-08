@@ -7,7 +7,7 @@
     <string name="status_live">EN VIVO</string>
     <string name="status_upcoming">Próximos</string>
     <string name="status_finished">Finalizados</string>
-    <string name="pitch_title">Visor Táctico en Vivo</string>
+    <string name="pitch_title">Radar Táctico 2D en Vivo</string>
     <string name="analyze_with_ai">Generar Predicción con IA</string>
     <string name="refresh_now">Actualizar ahora</string>
 </resources>

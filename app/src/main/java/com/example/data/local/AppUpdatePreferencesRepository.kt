@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.map
 private val Context.appUpdateDataStore: DataStore<Preferences> by preferencesDataStore(name = "tactiq_app_update")
 
 data class AppUpdatePrefs(
+    val installedVersionName: String = "",
     val lastDownloadedTag: String = "",
     val githubRepoSlug: String = ""
 )
@@ -20,12 +21,14 @@ data class AppUpdatePrefs(
 class AppUpdatePreferencesRepository(private val context: Context) {
 
     private object Keys {
+        val INSTALLED_VERSION_NAME = stringPreferencesKey("installed_version_name")
         val LAST_DOWNLOADED_TAG = stringPreferencesKey("last_downloaded_tag")
         val GITHUB_REPO_SLUG = stringPreferencesKey("github_repo_slug")
     }
 
     val prefsFlow: Flow<AppUpdatePrefs> = context.appUpdateDataStore.data.map { prefs ->
         AppUpdatePrefs(
+            installedVersionName = prefs[Keys.INSTALLED_VERSION_NAME].orEmpty(),
             lastDownloadedTag = prefs[Keys.LAST_DOWNLOADED_TAG].orEmpty(),
             githubRepoSlug = prefs[Keys.GITHUB_REPO_SLUG].orEmpty()
         )
@@ -33,6 +36,15 @@ class AppUpdatePreferencesRepository(private val context: Context) {
 
     suspend fun getSnapshot(): AppUpdatePrefs {
         return runCatching { prefsFlow.first() }.getOrDefault(AppUpdatePrefs())
+    }
+
+    suspend fun syncInstalledVersion(currentVersionName: String): String {
+        val clean = currentVersionName.trim()
+        if (clean.isBlank()) return getSnapshot().installedVersionName
+        context.appUpdateDataStore.edit { prefs ->
+            prefs[Keys.INSTALLED_VERSION_NAME] = clean
+        }
+        return clean
     }
 
     suspend fun saveLastDownloadedTag(tagName: String) {

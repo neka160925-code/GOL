@@ -171,6 +171,7 @@ fun MatchDetailScreen(
     onSavePoissonPrediction: () -> Unit = {},
     onOpenAccuracyHistory: () -> Unit = {},
     onAddToParlay: (FootballMatch, BettingMarketOption, Double) -> Unit = { _, _, _ -> },
+    onRequestLiveTacticalReading: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -179,7 +180,7 @@ fun MatchDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val match = uiState.match
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var selectedPitchEventIdx by remember(match?.id, match?.events?.size) { mutableIntStateOf(0) }
+    var selectedPitchEventIdx by remember(match?.id, match?.events?.firstOrNull()?.id, match?.events?.size) { mutableIntStateOf(0) }
     var playerTeamFilter by rememberSaveable(match?.id) { mutableIntStateOf(0) }
     var expandedPlayerId by remember(match?.id) { mutableStateOf<String?>(null) }
     var savedPoisson by remember(match?.id) { mutableStateOf(false) }
@@ -291,7 +292,7 @@ fun MatchDetailScreen(
                     )
                     if (match?.status == MatchStatus.LIVE) {
                         Text(
-                            text = "Actualización en vivo cada 35s • ${uiState.lastUpdatedText}",
+                            text = "Actualización en vivo cada 20s • ${uiState.lastUpdatedText}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurfEmerald
                         )
@@ -399,7 +400,9 @@ fun MatchDetailScreen(
                             selectedEventIndex = safeIdx,
                             onSelectEventIndex = { selectedPitchEventIdx = it },
                             isLiveRefreshing = uiState.isLiveRefreshing,
-                            lastUpdatedText = uiState.lastUpdatedText
+                            lastUpdatedText = uiState.lastUpdatedText,
+                            tacticalState = uiState.liveTacticalState,
+                            onRequestLiveTacticalReading = onRequestLiveTacticalReading
                         )
                     } else {
                         LiveGraphicalPitchScreen(
@@ -407,7 +410,9 @@ fun MatchDetailScreen(
                             selectedEventIndex = safeIdx,
                             onSelectEventIndex = { selectedPitchEventIdx = it },
                             isLiveRefreshing = uiState.isLiveRefreshing,
-                            lastUpdatedText = uiState.lastUpdatedText
+                            lastUpdatedText = uiState.lastUpdatedText,
+                            tacticalState = uiState.liveTacticalState,
+                            onRequestLiveTacticalReading = onRequestLiveTacticalReading
                         )
                     }
                 }
@@ -488,7 +493,7 @@ fun MatchDetailScreen(
                                         "Cuando inicie a las ${match.localTimeDisplay}, verás los goles, remates, córners y tarjetas en vivo sobre la pantalla gráfica."
                                     }
                                 } else {
-                                    "El visor en vivo se actualiza automáticamente cada 15 segundos."
+                                    "El visor en vivo se actualiza automáticamente cada 20 segundos."
                                 },
                                 isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL
                             )

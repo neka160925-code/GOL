@@ -97,6 +97,9 @@ object LocalDateWindowHelper {
         return timeFmt.format(parsed) to dateFmt.format(parsed)
     }
 
+    fun espnTodayYyyyMmDd(nowMs: Long = System.currentTimeMillis()): String =
+        espnYyyyMmDdOffset(nowMs, 0)
+
     fun espnYyyyMmDdOffset(nowMs: Long, daysOffset: Int): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val zone = ZoneId.systemDefault()
@@ -128,45 +131,41 @@ object LocalDateWindowHelper {
     }
 
     /**
-     * Includes adjacent ±1 UTC/ESPN calendar days so late-night Americas matches
-     * (whose UTC date is already tomorrow) are always retrieved from ESPN.
+     * Always emits explicit yyyyMMdd dates (never null/dateless) computed in ZoneId.systemDefault().
+     * Adjacent UTC spillover day (+1) is queried alongside the primary day so late-night Americas
+     * fixtures whose UTC clock already crossed midnight are fetched and then strictly filtered by
+     * their ZonedDateTime local calendar date.
      */
     fun buildQueryDateParams(
         leagueSlug: String,
         option: DateFilterOption,
         nowMs: Long
-    ): List<String?> {
+    ): List<String> {
         return when (option) {
             DateFilterOption.PAST_WEEK -> (1 downTo -7).map { espnYyyyMmDdOffset(nowMs, it) }
             DateFilterOption.YESTERDAY -> listOf(
-                espnYyyyMmDdOffset(nowMs, -2),
                 espnYyyyMmDdOffset(nowMs, -1),
                 espnYyyyMmDdOffset(nowMs, 0)
             )
             DateFilterOption.TODAY -> listOf(
-                null,
-                espnYyyyMmDdOffset(nowMs, -1),
                 espnYyyyMmDdOffset(nowMs, 0),
                 espnYyyyMmDdOffset(nowMs, 1)
             )
             DateFilterOption.TOMORROW -> listOf(
-                espnYyyyMmDdOffset(nowMs, 0),
                 espnYyyyMmDdOffset(nowMs, 1),
                 espnYyyyMmDdOffset(nowMs, 2)
             )
-            DateFilterOption.NEXT_DAYS -> (-1..15).map { espnYyyyMmDdOffset(nowMs, it) }
-        }.let { list ->
-            if (leagueSlug == "all" && option == DateFilterOption.NEXT_DAYS) {
-                (listOf(null) + (-1..10).map { espnYyyyMmDdOffset(nowMs, it) }).distinct()
-            } else {
-                list.distinct()
+            DateFilterOption.NEXT_DAYS -> {
+                val maxDays = if (leagueSlug == "all") 7 else 14
+                (0..maxDays).map { espnYyyyMmDdOffset(nowMs, it) }
             }
-        }
+        }.distinct()
     }
 
     /**
-     * Evaluates match timestamps converted to ZoneId.systemDefault() with a flexible ±12h
-     * window around the target local day/range boundaries.
+     * Strictly converts each event's UTC ISO timestamp into ZonedDateTime(ZoneId.systemDefault())
+     * and keeps only matches whose local calendar date belongs to the requested day/range
+     * (plus currently LIVE matches on TODAY).
      */
     fun filterMatchesForDateOption(
         matches: List<FootballMatch>,
@@ -182,13 +181,15 @@ object LocalDateWindowHelper {
         val todayKey = localDayKeyOffset(nowMs, 0)
         val yesterdayKey = localDayKeyOffset(nowMs, -1)
         val tomorrowKey = localDayKeyOffset(nowMs, 1)
+        val pastWeekStartKey = localDayKeyOffset(nowMs, -7)
+        val next14EndKey = localDayKeyOffset(nowMs, 14)
 
         return matches.filter { match ->
             val matchEpoch = match.dateIso.takeIf { it.isNotBlank() }?.let { parseUtcIsoToEpochMillis(it) }
                 ?: match.dateEpochMs.takeIf { it > 0L }
             if (matchEpoch == null || matchEpoch <= 0L) {
                 return@filter when (option) {
-                    DateFilterOption.TODAY -> true
+                    DateFilterOption.TODAY -> match.status == MatchStatus.LIVE
                     DateFilterOption.NEXT_DAYS -> match.status != MatchStatus.POST
                     DateFilterOption.PAST_WEEK -> match.status == MatchStatus.POST
                     else -> false
@@ -200,42 +201,26 @@ object LocalDateWindowHelper {
             when (option) {
                 DateFilterOption.PAST_WEEK -> {
                     match.status == MatchStatus.POST &&
-                        matchEpoch in (pastWeekStartMs - TWELVE_HOURS_MS)..(todayEndMs + TWELVE_HOURS_MS)
+                        matchLocalDayKey >= pastWeekStartKey &&
+                        matchLocalDayKey <= todayKey
                 }
 
                 DateFilterOption.YESTERDAY -> {
-                    if (matchLocalDayKey == yesterdayKey) {
-                        true
-                    } else {
-                        matchEpoch in (yesterdayStartMs - TWELVE_HOURS_MS)..(yesterdayEndMs + TWELVE_HOURS_MS) &&
-                            matchLocalDayKey != tomorrowKey &&
-                            (match.status == MatchStatus.POST || matchEpoch <= yesterdayEndMs + TWELVE_HOURS_MS)
-                    }
+                    matchLocalDayKey == yesterdayKey
                 }
 
                 DateFilterOption.TODAY -> {
-                    when {
-                        match.status == MatchStatus.LIVE -> true
-                        matchLocalDayKey == todayKey -> true
-                        matchEpoch in (todayStartMs - TWELVE_HOURS_MS)..(todayEndMs + TWELVE_HOURS_MS) -> {
-                            // Keep upcoming games near midnight/next morning and recent evening results within ±12h
-                            match.status != MatchStatus.POST || matchEpoch >= (todayStartMs - TWELVE_HOURS_MS)
-                        }
-                        else -> false
-                    }
+                    matchLocalDayKey == todayKey || match.status == MatchStatus.LIVE
                 }
 
                 DateFilterOption.TOMORROW -> {
-                    match.status != MatchStatus.POST && (
-                        matchLocalDayKey == tomorrowKey ||
-                            (matchEpoch in (tomorrowStartMs - TWELVE_HOURS_MS)..(tomorrowEndMs + TWELVE_HOURS_MS) &&
-                                matchEpoch >= todayStartMs)
-                        )
+                    matchLocalDayKey == tomorrowKey && match.status != MatchStatus.POST
                 }
 
                 DateFilterOption.NEXT_DAYS -> {
                     match.status != MatchStatus.POST &&
-                        matchEpoch in (todayStartMs - TWELVE_HOURS_MS)..(next14EndMs + TWELVE_HOURS_MS)
+                        matchLocalDayKey >= todayKey &&
+                        matchLocalDayKey <= next14EndKey
                 }
             }
         }

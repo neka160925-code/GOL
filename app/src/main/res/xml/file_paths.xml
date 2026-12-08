@@ -3,4 +3,13 @@
     <cache-path
         name="shared_forecasts"
         path="shared_forecasts/" />
+    <external-files-path
+        name="apk_updates"
+        path="Download/" />
+    <external-files-path
+        name="apk_updates_root"
+        path="." />
+    <external-path
+        name="public_downloads"
+        path="Download/" />
 </paths>

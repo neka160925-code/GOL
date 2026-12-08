@@ -440,19 +440,39 @@ internal object PlayByPlayTranslator {
         }
     }
 
+    fun isSoccerDangerousAttack(text: String): Boolean {
+        val lower = text.lowercase()
+        return listOf(
+            "peligr", "dangerous", "centro", "cross", "área", "area", "box",
+            "filtrado", "through ball", "contragolpe", "fast break",
+            "tiro libre", "free kick", "poste", "travesaño", "post", "bar",
+            "esquina", "corner", "rechazad", "blocked", "atajad", "saved",
+            "cerca", "close", "penal", "penalty", "remate", "shot", "attempt",
+            "cabeza", "header"
+        ).any { it in lower }
+    }
+
+    fun isSoccerShotOnTarget(text: String): Boolean {
+        val lower = text.lowercase()
+        return listOf(
+            "atajad", "saved", "arco", "portería", "palo", "poste",
+            "travesaño", "ángulo", "post", "bar", "on target"
+        ).any { it in lower }
+    }
+
     fun translateSoccerCommentaryText(kind: EventKind, rawText: String): String {
         val translated = translateSoccerSentence(rawText)
         val lower = translated.lowercase()
         return when (kind) {
             EventKind.GOAL -> if ("¡gol" in lower) "⚽ $translated" else "⚽ ¡GOL! $translated"
             EventKind.CORNER -> if ("tiro de esquina" in lower) "🚩 $translated" else "🚩 Tiro de esquina: $translated"
-            EventKind.SHOT -> if (lower.startsWith("remate") || lower.startsWith("intento")) "🎯 $translated" else "🎯 Remate: $translated"
+            EventKind.SHOT -> if (lower.startsWith("remate") || lower.startsWith("intento")) "🎯 $translated" else "🎯 Tiro al arco: $translated"
             EventKind.YELLOW_CARD -> if ("amarilla" in lower) "🟨 $translated" else "🟨 Amonestación: $translated"
             EventKind.RED_CARD -> if ("roja" in lower) "🟥 $translated" else "🟥 Expulsión: $translated"
             EventKind.OFFSIDE -> if ("fuera de juego" in lower) "⚑ $translated" else "⚑ Fuera de juego: $translated"
             EventKind.SUBSTITUTION -> if ("sustitución" in lower) "🔄 $translated" else "🔄 Cambio: $translated"
             EventKind.FOUL -> if ("falta" in lower || "mano" in lower) "⚠️ $translated" else "⚠️ Falta: $translated"
-            else -> translated
+            else -> if (isSoccerDangerousAttack(translated)) "⚡ Ataque peligroso: $translated" else translated
         }
     }
 

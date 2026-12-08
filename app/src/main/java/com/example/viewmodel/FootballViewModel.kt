@@ -24,6 +24,7 @@ import com.example.data.GitHubAppUpdateInfo
 import com.example.data.GitHubUpdateRepository
 import com.example.data.LeagueCategory
 import com.example.data.LeagueTeamOption
+import com.example.data.LiveTacticalPulseResult
 import com.example.data.MatchChatMessage
 import com.example.data.MatchPrediction
 import com.example.data.MatchStatus
@@ -52,6 +53,10 @@ import com.example.notifications.LiveAlertMonitorService
 import com.example.notifications.MatchAlertNotifier
 import com.example.notifications.MatchReminderScheduler
 import com.example.notifications.ReminderActionResult
+import com.example.update.ApkDownloadProgress
+import com.example.update.ApkDownloadStage
+import com.example.update.ApkInstallLaunchResult
+import com.example.update.ApkUpdateInstaller
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -116,11 +121,19 @@ sealed interface TeamAiSummaryUiState {
     data class Error(val message: String) : TeamAiSummaryUiState
 }
 
+sealed interface LiveTacticalUiState {
+    data object Idle : LiveTacticalUiState
+    data object Loading : LiveTacticalUiState
+    data class Success(val reading: LiveTacticalPulseResult) : LiveTacticalUiState
+    data class Error(val message: String) : LiveTacticalUiState
+}
+
 data class AppUpdateUiState(
     val configuredRepo: String = "",
     val installedVersion: String = BuildConfig.VERSION_NAME,
     val lastDownloadedTag: String = "",
     val availableUpdate: GitHubAppUpdateInfo? = null,
+    val downloadProgress: ApkDownloadProgress = ApkDownloadProgress(),
     val isDialogVisible: Boolean = false,
     val isChecking: Boolean = false,
     val statusMessage: String = ""
@@ -272,7 +285,8 @@ data class MatchDetailUiState(
     val isChatLoading: Boolean = false,
     val chatError: String? = null,
     val whatIfState: WhatIfUiState = WhatIfUiState.Idle,
-    val activeWhatIfScenario: String = ""
+    val activeWhatIfScenario: String = "",
+    val liveTacticalState: LiveTacticalUiState = LiveTacticalUiState.Idle
 )
 
 data class LiveMatchesUiState(
@@ -283,7 +297,8 @@ data class LiveMatchesUiState(
     val errorMessage: String? = null,
     val lastUpdatedText: String = "",
     val isShowingCachedData: Boolean = false,
-    val cachedDataTimestampText: String = ""
+    val cachedDataTimestampText: String = "",
+    val liveCardTacticalStates: Map<String, LiveTacticalUiState> = emptyMap()
 )
 
 data class StandingsUiState(
@@ -391,10 +406,11 @@ class FootballViewModel(
     )
     private val alertNotifier = MatchAlertNotifier.getInstance(application)
     private val reminderScheduler = MatchReminderScheduler(application)
+    private val apkUpdateInstaller = ApkUpdateInstaller(application)
 
     companion object {
         private const val TAG = "FootballViewModel"
-        const val LIVE_POLL_INTERVAL_MS = 35_000L
+        const val LIVE_POLL_INTERVAL_MS = 20_000L
         private const val ROUTE_MATCHES = "matches"
         private const val ROUTE_LIVE = "live"
         private const val ROUTE_FAVORITES_CALENDAR = "favorites_calendar"
@@ -476,7 +492,10 @@ class FootballViewModel(
     private val standalonePlayerAiJobs = mutableMapOf<String, Job>()
     private var labAiJob: Job? = null
     private var playersJob: Job? = null
+    private var liveTacticalJob: Job? = null
+    private val liveCardTacticalJobs = mutableMapOf<String, Job>()
     private var instantAlertsJob: Job? = null
+    private var apkDownloadJob: Job? = null
 
     @Volatile
     private var latestAlertPrefs: AlertPreferences = AlertPreferences()
@@ -518,11 +537,14 @@ class FootballViewModel(
             }
         }
         viewModelScope.launch {
+            appUpdatePrefsRepository.syncInstalledVersion(BuildConfig.VERSION_NAME)
             appUpdatePrefsRepository.prefsFlow.collect { updPrefs ->
                 val effectiveRepo = resolveEffectiveGithubRepo(updPrefs)
+                val effectiveInstalled = updPrefs.installedVersionName.ifBlank { BuildConfig.VERSION_NAME }
                 _appUpdateState.update {
                     it.copy(
                         configuredRepo = effectiveRepo,
+                        installedVersion = effectiveInstalled,
                         lastDownloadedTag = updPrefs.lastDownloadedTag
                     )
                 }
@@ -530,8 +552,8 @@ class FootballViewModel(
         }
         // Verificación silenciosa de actualización en GitHub Releases al iniciar
         checkForAppUpdate(silent = true)
-        // Carga inicial bajo demanda: únicamente la pestaña principal del deporte activo
-        loadMatches(showFullLoader = true, forceRefresh = false)
+        // Carga inicial en tiempo real sin caché para Partidos de Hoy
+        loadMatches(showFullLoader = true, forceRefresh = true)
     }
 
     private fun readBuildConfigGithubRepo(): String {
@@ -556,7 +578,9 @@ class FootballViewModel(
 
     fun checkForAppUpdate(silent: Boolean = false) {
         viewModelScope.launch {
+            val installedInDataStore = appUpdatePrefsRepository.syncInstalledVersion(BuildConfig.VERSION_NAME)
             val prefs = appUpdatePrefsRepository.getSnapshot()
+            val effectiveInstalled = prefs.installedVersionName.ifBlank { installedInDataStore }
             val repo = resolveEffectiveGithubRepo(prefs)
             if (repo.isBlank()) {
                 if (!silent) {
@@ -575,16 +599,19 @@ class FootballViewModel(
             when (
                 val outcome = appUpdateRepository.checkForUpdate(
                     repoOrUrl = repo,
-                    installedVersionName = BuildConfig.VERSION_NAME,
-                    lastDownloadedTag = prefs.lastDownloadedTag
+                    installedVersionName = effectiveInstalled,
+                    lastDownloadedTag = if (silent) prefs.lastDownloadedTag else ""
                 )
             ) {
                 is UpdateCheckOutcome.UpdateAvailable -> {
-                    _appUpdateState.update {
-                        it.copy(
+                    _appUpdateState.update { current ->
+                        val sameTag = current.availableUpdate?.tagName == outcome.info.tagName
+                        current.copy(
                             configuredRepo = repo,
+                            installedVersion = effectiveInstalled,
                             lastDownloadedTag = prefs.lastDownloadedTag,
                             availableUpdate = outcome.info,
+                            downloadProgress = if (sameTag) current.downloadProgress else ApkDownloadProgress(),
                             isDialogVisible = true,
                             isChecking = false,
                             statusMessage = "Nueva versión disponible: ${outcome.info.tagName}"
@@ -595,6 +622,7 @@ class FootballViewModel(
                     if (!silent) {
                         _appUpdateState.update {
                             it.copy(
+                                installedVersion = effectiveInstalled,
                                 isChecking = false,
                                 statusMessage = "Ya estás al día (${outcome.latestTag})."
                             )
@@ -638,17 +666,82 @@ class FootballViewModel(
         _appUpdateState.update { it.copy(isDialogVisible = false) }
     }
 
-    fun acknowledgeAndStartUpdateDownload() {
-        val tag = _appUpdateState.value.availableUpdate?.tagName.orEmpty()
-        _appUpdateState.update {
-            it.copy(
-                isDialogVisible = false,
-                lastDownloadedTag = tag.ifBlank { it.lastDownloadedTag }
-            )
+    fun startInAppUpdateDownload() {
+        val updateInfo = _appUpdateState.value.availableUpdate ?: return
+        if (_appUpdateState.value.downloadProgress.stage == ApkDownloadStage.DOWNLOADING) return
+
+        apkDownloadJob?.cancel()
+        apkDownloadJob = viewModelScope.launch {
+            apkUpdateInstaller.startDownload(updateInfo).collect { progress ->
+                _appUpdateState.update {
+                    it.copy(
+                        downloadProgress = progress,
+                        statusMessage = when (progress.stage) {
+                            ApkDownloadStage.DOWNLOADING -> "Descargando ${updateInfo.tagName} (${progress.percentInt}%)..."
+                            ApkDownloadStage.READY_TO_INSTALL -> "Descarga lista para instalar (${updateInfo.tagName})."
+                            ApkDownloadStage.FAILED -> progress.errorMessage
+                            else -> it.statusMessage
+                        }
+                    )
+                }
+                if (progress.stage == ApkDownloadStage.READY_TO_INSTALL) {
+                    appUpdatePrefsRepository.saveLastDownloadedTag(updateInfo.tagName)
+                    launchInstallerAndUpdateState(progress.localFilePath, updateInfo.tagName)
+                }
+            }
         }
-        if (tag.isNotBlank()) {
-            viewModelScope.launch {
-                appUpdatePrefsRepository.saveLastDownloadedTag(tag)
+    }
+
+    fun retryInstallDownloadedApk() {
+        val state = _appUpdateState.value
+        val filePath = state.downloadProgress.localFilePath
+        val tag = state.availableUpdate?.tagName.orEmpty()
+        if (filePath.isBlank()) {
+            startInAppUpdateDownload()
+            return
+        }
+        launchInstallerAndUpdateState(filePath, tag)
+    }
+
+    private fun launchInstallerAndUpdateState(apkFilePath: String, tagName: String) {
+        when (apkUpdateInstaller.launchApkInstaller(apkFilePath)) {
+            ApkInstallLaunchResult.LAUNCHED -> {
+                _appUpdateState.update {
+                    it.copy(
+                        lastDownloadedTag = tagName.ifBlank { it.lastDownloadedTag },
+                        statusMessage = "Instalador nativo abierto para $tagName."
+                    )
+                }
+            }
+            ApkInstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                _appUpdateState.update {
+                    it.copy(
+                        downloadProgress = it.downloadProgress.copy(
+                            stage = ApkDownloadStage.PERMISSION_REQUIRED
+                        ),
+                        statusMessage = "Autoriza instalar apps de fuentes desconocidas y toca 'Instalar APK'."
+                    )
+                }
+            }
+            ApkInstallLaunchResult.FILE_MISSING -> {
+                _appUpdateState.update {
+                    it.copy(
+                        downloadProgress = ApkDownloadProgress(
+                            stage = ApkDownloadStage.FAILED,
+                            errorMessage = "El archivo APK descargado no se encontró. Pulsa 'Actualizar Ahora' para reintentar."
+                        )
+                    )
+                }
+            }
+            ApkInstallLaunchResult.FAILED -> {
+                _appUpdateState.update {
+                    it.copy(
+                        downloadProgress = it.downloadProgress.copy(
+                            stage = ApkDownloadStage.FAILED,
+                            errorMessage = "No se pudo abrir el instalador nativo. Usa 'Abrir descarga en navegador'."
+                        )
+                    )
+                }
             }
         }
     }
@@ -656,6 +749,15 @@ class FootballViewModel(
     fun setForegroundResumed(resumed: Boolean) {
         if (isForegroundResumed == resumed) return
         isForegroundResumed = resumed
+        if (resumed) {
+            val dl = _appUpdateState.value.downloadProgress
+            if (dl.stage == ApkDownloadStage.PERMISSION_REQUIRED &&
+                dl.localFilePath.isNotBlank() &&
+                apkUpdateInstaller.canRequestPackageInstalls()
+            ) {
+                retryInstallDownloadedApk()
+            }
+        }
         evaluatePollingState()
     }
 
@@ -675,7 +777,7 @@ class FootballViewModel(
                 if ((_matchesState.value.selectedSport != activeSport || loadedMatchesScopeKey != scopeKey) &&
                     matchesLoadJob?.isActive != true
                 ) {
-                    loadMatches(showFullLoader = _matchesState.value.matches.isEmpty(), forceRefresh = false)
+                    loadMatches(showFullLoader = _matchesState.value.matches.isEmpty(), forceRefresh = true)
                 }
             }
             ROUTE_LIVE -> {
@@ -753,7 +855,7 @@ class FootballViewModel(
             detailPollingJob = null
         }
 
-        // 4. Vigilante de alertas instantáneas en primer plano: solo deporte activo, cada 35s y si hay partidos en vivo o próximos al arranque
+        // 4. Vigilante de alertas instantáneas en primer plano: solo deporte activo, cada 30s y si hay partidos en vivo o próximos al arranque
         val prefs = latestAlertPrefs
         val hasAlertTargets = prefs.scheduledAlertMatchIds.isNotEmpty() ||
             prefs.watchedMatchesMeta.isNotEmpty() ||
@@ -884,7 +986,7 @@ class FootballViewModel(
             )
         }
         if (!slugStillMatches) {
-            loadMatches(showFullLoader = true)
+            loadMatches(showFullLoader = true, forceRefresh = true)
         }
     }
 
@@ -924,7 +1026,7 @@ class FootballViewModel(
     fun selectLeague(slug: String) {
         if (_matchesState.value.selectedLeagueSlug == slug) return
         _matchesState.update { it.copy(selectedLeagueSlug = slug) }
-        loadMatches(showFullLoader = true)
+        loadMatches(showFullLoader = true, forceRefresh = true)
     }
 
     fun selectDateOption(option: DateFilterOption) {
@@ -944,7 +1046,7 @@ class FootballViewModel(
                 selectedStatusFilter = adjustedStatus
             )
         }
-        loadMatches(showFullLoader = true)
+        loadMatches(showFullLoader = true, forceRefresh = true)
     }
 
     fun selectStatusFilter(filter: MatchStatusFilter) {
@@ -965,7 +1067,7 @@ class FootballViewModel(
                         selectedDateOption = DateFilterOption.PAST_WEEK
                     )
                 }
-                loadMatches(showFullLoader = true)
+                loadMatches(showFullLoader = true, forceRefresh = true)
             }
             shouldLoadNextDays -> {
                 _matchesState.update {
@@ -974,7 +1076,7 @@ class FootballViewModel(
                         selectedDateOption = DateFilterOption.NEXT_DAYS
                     )
                 }
-                loadMatches(showFullLoader = true)
+                loadMatches(showFullLoader = true, forceRefresh = true)
             }
             else -> {
                 _matchesState.update { it.copy(selectedStatusFilter = filter) }
@@ -1392,8 +1494,8 @@ class FootballViewModel(
         val scopeKey = "${targetSport.name}_${league}_${dateOpt.name}"
 
         matchesLoadJob = viewModelScope.launch {
-            if (!forceRefresh) {
-                // Regla 3: Caché local de horarios y resultados durante 4 horas para programados y finalizados
+            if (!forceRefresh && dateOpt != DateFilterOption.TODAY) {
+                // Caché local de horarios pasados/futuros cuando no se solicita recarga directa
                 val freshCache = matchesCacheRepository.loadFreshScheduleCache(targetSport, league, dateOpt)
                 if (freshCache != null && freshCache.matches.isNotEmpty() && _selectedSport.value == targetSport) {
                     loadedMatchesScopeKey = scopeKey
@@ -1572,6 +1674,7 @@ class FootballViewModel(
         top3AiJob?.cancel()
         matchChatJob?.cancel()
         whatIfJob?.cancel()
+        liveTacticalJob?.cancel()
         playerAiJobs.values.forEach { it.cancel() }
         playerAiJobs.clear()
         _detailState.value = MatchDetailUiState(
@@ -1585,7 +1688,8 @@ class FootballViewModel(
             isChatLoading = false,
             chatError = null,
             whatIfState = WhatIfUiState.Idle,
-            activeWhatIfScenario = ""
+            activeWhatIfScenario = "",
+            liveTacticalState = LiveTacticalUiState.Idle
         )
         viewModelScope.launch {
             val cachedAi = aiCacheRepository.loadFreshAiAnalysis(match.id)
@@ -1621,6 +1725,7 @@ class FootballViewModel(
                 if (updated != null) {
                     alertNotifier.evaluateLiveAlerts(listOf(updated), alertPreferences.value)
                     syncWatchedStatusesAndService(listOf(updated))
+                    syncSingleMatchAcrossLists(updated)
                     runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(updated)) }
                     _detailState.update {
                         it.copy(
@@ -1662,6 +1767,7 @@ class FootballViewModel(
                 if (detail != null) {
                     alertNotifier.evaluateLiveAlerts(listOf(detail), alertPreferences.value)
                     syncWatchedStatusesAndService(listOf(detail))
+                    syncSingleMatchAcrossLists(detail)
                     runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(detail)) }
                 }
                 _detailState.update { state ->
@@ -1708,13 +1814,14 @@ class FootballViewModel(
                 _detailState.update { it.copy(isLiveRefreshing = true) }
                 try {
                     val refreshed = if (isAmerican) {
-                        americanRepository.fetchMatchDetail(leagueSlug, matchId)
+                        americanRepository.fetchLiveMatchSummary(leagueSlug, matchId, current)
                     } else {
-                        repository.fetchMatchDetail(leagueSlug, matchId)
+                        repository.fetchLiveMatchSummary(leagueSlug, matchId, current)
                     }
                     if (refreshed != null) {
                         alertNotifier.evaluateLiveAlerts(listOf(refreshed), alertPreferences.value)
                         syncWatchedStatusesAndService(listOf(refreshed))
+                        syncSingleMatchAcrossLists(refreshed)
                         runCatching { historyRepository.evaluateAgainstLoadedMatches(listOf(refreshed)) }
                         _detailState.update {
                             it.copy(
@@ -1734,6 +1841,23 @@ class FootballViewModel(
                     _detailState.update { it.copy(isLiveRefreshing = false) }
                 }
             }
+        }
+    }
+
+    private fun syncSingleMatchAcrossLists(updated: FootballMatch) {
+        _matchesState.update { state ->
+            if (state.matches.none { it.id == updated.id }) state
+            else state.copy(
+                matches = state.matches.map { if (it.id == updated.id) updated else it },
+                lastUpdatedText = nowTimeString()
+            )
+        }
+        _liveMatchesState.update { state ->
+            if (state.matches.none { it.id == updated.id }) state
+            else state.copy(
+                matches = state.matches.map { if (it.id == updated.id) updated else it },
+                lastUpdatedText = nowTimeString()
+            )
         }
     }
 
@@ -2680,6 +2804,92 @@ class FootballViewModel(
         }
     }
 
+    fun requestLiveTacticalReadingForDetail() {
+        val currentMatch = _detailState.value.match ?: return
+        liveTacticalJob?.cancel()
+        liveTacticalJob = viewModelScope.launch {
+            _detailState.update { it.copy(liveTacticalState = LiveTacticalUiState.Loading) }
+            try {
+                val reading = aiRepository.generateLiveTacticalReading(currentMatch)
+                _detailState.update {
+                    if (it.match?.id == currentMatch.id) {
+                        it.copy(liveTacticalState = LiveTacticalUiState.Success(reading))
+                    } else it
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Live tactical AI timed out", e)
+                _detailState.update {
+                    it.copy(
+                        liveTacticalState = LiveTacticalUiState.Error(
+                            "La lectura táctica tardó demasiado. Toca Reintentar."
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Live tactical AI failed", e)
+                _detailState.update {
+                    it.copy(liveTacticalState = LiveTacticalUiState.Error(formatAiError(e)))
+                }
+            }
+        }
+    }
+
+    fun requestLiveTacticalReadingForMatch(match: FootballMatch) {
+        val matchId = match.id
+        liveCardTacticalJobs[matchId]?.cancel()
+        liveCardTacticalJobs[matchId] = viewModelScope.launch {
+            _liveMatchesState.update { st ->
+                st.copy(liveCardTacticalStates = st.liveCardTacticalStates + (matchId to LiveTacticalUiState.Loading))
+            }
+            try {
+                val hydrated = if (match.stats.isEmpty() || match.events.isEmpty()) {
+                    val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL ||
+                        SupportedLeagues.sportOf(match.leagueSlug) == SportMode.AMERICAN_FOOTBALL
+                    val fetched = runCatching {
+                        if (isAmerican) {
+                            americanRepository.fetchLiveMatchSummary(match.leagueSlug, match.id, match)
+                        } else {
+                            repository.fetchLiveMatchSummary(match.leagueSlug, match.id, match)
+                        }
+                    }.getOrNull()
+                    if (fetched != null) {
+                        syncSingleMatchAcrossLists(fetched)
+                        fetched
+                    } else match
+                } else match
+
+                val reading = aiRepository.generateLiveTacticalReading(hydrated)
+                _liveMatchesState.update { st ->
+                    st.copy(
+                        liveCardTacticalStates = st.liveCardTacticalStates + (matchId to LiveTacticalUiState.Success(reading))
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Live card tactical AI timed out", e)
+                _liveMatchesState.update { st ->
+                    st.copy(
+                        liveCardTacticalStates = st.liveCardTacticalStates + (
+                            matchId to LiveTacticalUiState.Error("Tiempo de espera agotado. Reintenta.")
+                        )
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Live card tactical AI failed", e)
+                _liveMatchesState.update { st ->
+                    st.copy(
+                        liveCardTacticalStates = st.liveCardTacticalStates + (
+                            matchId to LiveTacticalUiState.Error(formatAiError(e))
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun loadPredictorLeague(leagueSlug: String) {
         predictorJob?.cancel()
         val sport = SupportedLeagues.sportOf(leagueSlug)
@@ -2842,16 +3052,7 @@ class FootballViewModel(
     }
 
     private fun formatAiError(e: Exception): String {
-        val raw = e.localizedMessage.orEmpty()
-        val lower = raw.lowercase()
-        return when {
-            "app check" in lower || "403" in lower ->
-                "Error de verificación App Check (403): $raw. Si instalaste la app en tu teléfono, usa el APK Release generado desde el menú Settings de AI Studio."
-            "network" in lower || "unable to resolve host" in lower || "timeout" in lower ->
-                "Sin conexión estable para consultar la IA ($raw). Verifica tu internet e intenta de nuevo."
-            raw.isNotBlank() -> raw
-            else -> "No se pudo completar el análisis con IA."
-        }
+        return "${e.message} (${e.cause?.message ?: "sin detalle"})"
     }
 
     private fun buildSimulatedMatch(

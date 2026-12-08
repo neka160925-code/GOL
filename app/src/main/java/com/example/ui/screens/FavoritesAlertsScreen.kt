@@ -567,7 +567,7 @@ fun FavoritesAlertsScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Text("Buscar Actualización", fontWeight = FontWeight.Bold)
+                                Text("Buscar actualizaciones", fontWeight = FontWeight.Bold)
                             }
                         }
                     }

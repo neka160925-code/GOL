@@ -571,7 +571,7 @@ internal object AmericanFootballParser {
 
         val scoringPlays = root.optJSONArray("scoringPlays")
         if (scoringPlays != null) {
-            for (i in 0 until scoringPlays.length()) {
+            for (i in scoringPlays.length() - 1 downTo 0) {
                 val sp = scoringPlays.optJSONObject(i) ?: continue
                 val id = sp.optString("id").ifBlank { "sp_$i" }
                 seenIds.add(id)
@@ -594,7 +594,7 @@ internal object AmericanFootballParser {
                 list.add(
                     SortableEvent(
                         sortSeconds = sortSeconds,
-                        order = seqCounter++,
+                        order = 1_000 + (seqCounter++),
                         event = MatchEvent(
                             id = id,
                             minuteDisplay = if (clock.isNotBlank()) "Q$qtr $clock" else "Q$qtr",
@@ -603,7 +603,8 @@ internal object AmericanFootballParser {
                             teamId = teamId,
                             isHome = isHome,
                             playerName = espTag,
-                            detailText = "$translatedText ($hSc-$aSc)".trim()
+                            detailText = "$translatedText ($hSc-$aSc)".trim(),
+                            isKeyEvent = true
                         )
                     )
                 )
@@ -649,7 +650,13 @@ internal object AmericanFootballParser {
                             teamId = teamId,
                             isHome = teamId == homeId,
                             playerName = translatedHeader,
-                            detailText = translatedDetail
+                            detailText = translatedDetail,
+                            isKeyEvent = kind in setOf(
+                                EventKind.GOAL,
+                                EventKind.PENALTY_GOAL,
+                                EventKind.SHOT,
+                                EventKind.RED_CARD
+                            )
                         )
                     )
                 )

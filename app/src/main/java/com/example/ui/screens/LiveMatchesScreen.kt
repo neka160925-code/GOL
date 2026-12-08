@@ -60,7 +60,9 @@ import com.example.ui.components.AmericanFootballLinesRow
 import com.example.ui.components.AmericanFootballLiveSituationStrip
 import com.example.ui.components.AmericanFootballQuarterTable
 import com.example.ui.components.KnockoutStageBadge
+import com.example.ui.components.LiveMomentumThermometerBar
 import com.example.ui.components.LivePulseBadge
+import com.example.ui.components.LiveTacticalReadingSection
 import com.example.ui.components.MatchesListShimmerSkeleton
 import com.example.ui.components.MetricPill
 import com.example.ui.components.ProbabilityTriBar
@@ -76,6 +78,7 @@ import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.viewmodel.LiveMatchesUiState
+import com.example.viewmodel.LiveTacticalUiState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -85,6 +88,7 @@ fun LiveMatchesScreen(
     onMatchClick: (FootballMatch) -> Unit,
     favoriteTeamIds: Set<String> = emptySet(),
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
+    onRequestLiveTacticalReading: (FootballMatch) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
@@ -120,9 +124,9 @@ fun LiveMatchesScreen(
                 Text(
                     text = when {
                         hasLiveNow && uiState.lastUpdatedText.isNotBlank() ->
-                            "Auto-refresco en vivo (35s) • ${uiState.lastUpdatedText}"
+                            "Auto-refresco en vivo (20s) • ${uiState.lastUpdatedText}"
                         hasLiveNow ->
-                            "Monitoreando partidos en directo cada 35s"
+                            "Monitoreando partidos en directo cada 20s"
                         uiState.lastUpdatedText.isNotBlank() ->
                             "Sin juegos activos • Actualización manual (${uiState.lastUpdatedText})"
                         else ->
@@ -280,10 +284,12 @@ fun LiveMatchesScreen(
                         LiveMatchCard(
                             match = match,
                             favoriteTeamIds = favoriteTeamIds,
+                            tacticalState = uiState.liveCardTacticalStates[match.id] ?: LiveTacticalUiState.Idle,
                             onToggleFavoriteTeam = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onToggleFavoriteTeam(it)
                             },
+                            onRequestLiveTacticalReading = { onRequestLiveTacticalReading(match) },
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onMatchClick(match)
@@ -300,7 +306,9 @@ fun LiveMatchesScreen(
 private fun LiveMatchCard(
     match: FootballMatch,
     favoriteTeamIds: Set<String> = emptySet(),
+    tacticalState: LiveTacticalUiState = LiveTacticalUiState.Idle,
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
+    onRequestLiveTacticalReading: () -> Unit = {},
     onClick: () -> Unit
 ) {
     Surface(
@@ -580,12 +588,26 @@ private fun LiveMatchCard(
             }
 
             Spacer(Modifier.height(10.dp))
+            LiveMomentumThermometerBar(
+                match = match,
+                compact = true
+            )
+
+            Spacer(Modifier.height(10.dp))
             ProbabilityTriBar(
                 prediction = match.prediction,
                 homeShortName = match.homeTeam.abbreviation,
                 awayShortName = match.awayTeam.abbreviation,
                 compact = true,
                 isAmericanFootball = isAmerican
+            )
+
+            Spacer(Modifier.height(10.dp))
+            LiveTacticalReadingSection(
+                match = match,
+                tacticalState = tacticalState,
+                onRequestReading = onRequestLiveTacticalReading,
+                compact = true
             )
 
             Spacer(Modifier.height(10.dp))

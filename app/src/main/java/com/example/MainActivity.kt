@@ -185,7 +185,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Mantener inicialización de FirebaseApp antes de Compose UI o ViewModels
         if (FirebaseApp.getApps(this).isEmpty()) {
             FirebaseApp.initializeApp(this)
         }
@@ -471,7 +470,8 @@ fun GolMetricsApp(
                                     navController.navigate(ROUTE_MATCH_DETAIL)
                                 },
                                 favoriteTeamIds = alertPreferences.favoriteTeamIds,
-                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam
+                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
+                                onRequestLiveTacticalReading = viewModel::requestLiveTacticalReadingForMatch
                             )
                         }
 
@@ -562,7 +562,8 @@ fun GolMetricsApp(
                                 onOpenAccuracyHistory = {
                                     navController.navigate(ROUTE_ACCURACY)
                                 },
-                                onAddToParlay = viewModel::addParlayLeg
+                                onAddToParlay = viewModel::addParlayLeg,
+                                onRequestLiveTacticalReading = viewModel::requestLiveTacticalReadingForDetail
                             )
                         }
 
@@ -622,8 +623,10 @@ fun GolMetricsApp(
             AppUpdateDialog(
                 updateInfo = pendingUpdate,
                 installedVersion = appUpdateState.installedVersion,
-                onUpdateNowClick = {
-                    viewModel.acknowledgeAndStartUpdateDownload()
+                downloadProgress = appUpdateState.downloadProgress,
+                onUpdateNowClick = viewModel::startInAppUpdateDownload,
+                onInstallDownloadedClick = viewModel::retryInstallDownloadedApk,
+                onOpenInBrowserClick = {
                     val targetUrl = pendingUpdate.apkDownloadUrl.ifBlank { pendingUpdate.htmlUrl }
                     val launched = runCatching {
                         val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
