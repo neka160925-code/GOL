@@ -1051,6 +1051,8 @@ class FootballViewModel(
 
     fun selectStatusFilter(filter: MatchStatusFilter) {
         val current = _matchesState.value
+        val shouldLoadTodayForLive = filter == MatchStatusFilter.LIVE &&
+            current.selectedDateOption != DateFilterOption.TODAY
         val shouldLoadPastWeek = filter == MatchStatusFilter.FINISHED &&
             (current.selectedDateOption == DateFilterOption.TOMORROW ||
                 current.selectedDateOption == DateFilterOption.NEXT_DAYS ||
@@ -1060,6 +1062,15 @@ class FootballViewModel(
                 current.selectedDateOption == DateFilterOption.YESTERDAY)
 
         when {
+            shouldLoadTodayForLive -> {
+                _matchesState.update {
+                    it.copy(
+                        selectedStatusFilter = filter,
+                        selectedDateOption = DateFilterOption.TODAY
+                    )
+                }
+                loadMatches(showFullLoader = true, forceRefresh = true)
+            }
             shouldLoadPastWeek -> {
                 _matchesState.update {
                     it.copy(

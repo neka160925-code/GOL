@@ -457,7 +457,8 @@ fun GolMetricsApp(
                                     navController.navigate(ROUTE_PARLAY)
                                 },
                                 onToggleMatchPreAlert = viewModel::toggleMatchPreAlert,
-                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam
+                                onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
+                                onToggleFavoriteLeague = viewModel::toggleFavoriteLeague
                             )
                         }
 
