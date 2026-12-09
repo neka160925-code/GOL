@@ -130,6 +130,7 @@ import com.example.ui.components.StatComparisonRow
 import com.example.ui.components.TacticalLineupPitchSection
 import com.example.ui.components.TeamCrest
 import com.example.ui.components.Top3KeyPlayersComparisonSection
+import com.example.ui.components.VedBadgesRow
 import com.example.ui.components.WhatIfSimulatorModalSheet
 import com.example.ui.components.resolveAmericanRecordText
 import com.example.ui.share.ForecastShareCardRenderer
@@ -681,7 +682,13 @@ fun MatchDetailScreen(
                             )
                         }
                     } else {
-                        items(displayedPlayers, key = { "mp_${it.teamId}_${it.id}" }) { player ->
+                        val safeDisplayedPlayers = displayedPlayers.distinctBy {
+                            "${it.teamId}_${it.id.ifBlank { it.name }}"
+                        }
+                        itemsIndexed(
+                            items = safeDisplayedPlayers,
+                            key = { idx, p -> "mp_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" }
+                        ) { _, player ->
                             val playerAiKey = "${player.teamId}_${player.id}"
                             PlayerDetailStatCard(
                                 player = player,
@@ -1507,7 +1514,7 @@ private fun TeamRecentGoalsCard(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = accent
                 )
-                FormBadgesRow(form = summary.formString)
+                VedBadgesRow(matches = summary.matches, fallbackForm = summary.formString)
             }
 
             Spacer(Modifier.height(8.dp))
@@ -1523,8 +1530,12 @@ private fun TeamRecentGoalsCard(
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = if (isAmericanFootball) "Prom. Pts" else "Prom. Gol",
-                    value = "${summary.avgGoalsScored}/p",
+                    label = if (isAmericanFootball) "Prom. Pts" else "Prom. / Pts",
+                    value = if (isAmericanFootball) {
+                        "${summary.avgGoalsScored}/p"
+                    } else {
+                        "${summary.avgGoalsScored}/p • ${summary.recentPointsEarned}pts"
+                    },
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
@@ -1539,8 +1550,9 @@ private fun TeamRecentGoalsCard(
             Spacer(Modifier.height(10.dp))
 
             summary.matches.forEach { m ->
-                val badgeColor = when (m.resultLetter) {
-                    "G" -> TurfEmerald
+                val ved = m.vedLetter
+                val badgeColor = when (ved) {
+                    "V" -> TurfEmerald
                     "E" -> AmberGold
                     else -> LiveCrimson
                 }
@@ -1560,20 +1572,31 @@ private fun TeamRecentGoalsCard(
                             color = badgeColor.copy(alpha = 0.18f)
                         ) {
                             Text(
-                                text = m.resultLetter,
+                                text = ved,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = badgeColor,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "${if (m.isHome) "vs" else "@"} ${m.opponentName}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${if (m.isHome) "vs" else "@"} ${m.opponentName}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (m.competitionName.isNotBlank()) {
+                                Text(
+                                    text = m.competitionName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (m.dateDisplay.isNotBlank()) {
@@ -1838,6 +1861,96 @@ fun PoissonPredictionCard(match: FootballMatch) {
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
+
+            // Racha Real de Liga Doméstica y Copas (Últimos 5 encuentros)
+            val homeForm = match.homeRecentForm?.takeIf { it.matches.isNotEmpty() }
+            val awayForm = match.awayRecentForm?.takeIf { it.matches.isNotEmpty() }
+            if (homeForm != null || awayForm != null) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("prediction_card_recent_streak"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = CarbonElevated,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Racha Reciente (Últ. 5 • Liga y Copas)",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = TacticalCyan
+                        )
+                        homeForm?.let { hf ->
+                            PredictionTeamRecentFormStrip(
+                                teamName = match.homeTeam.shortName,
+                                form = hf,
+                                accent = TurfEmerald,
+                                isAmerican = isAmerican
+                            )
+                        }
+                        awayForm?.let { af ->
+                            PredictionTeamRecentFormStrip(
+                                teamName = match.awayTeam.shortName,
+                                form = af,
+                                accent = TacticalCyan,
+                                isAmerican = isAmerican
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PredictionTeamRecentFormStrip(
+    teamName: String,
+    form: com.example.data.TeamRecentFormSummary,
+    accent: androidx.compose.ui.graphics.Color,
+    isAmerican: Boolean
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = teamName,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            VedBadgesRow(matches = form.matches, fallbackForm = form.formString)
+        }
+        Spacer(Modifier.height(3.dp))
+        val unitLabel = if (isAmerican) "pts" else "goles"
+        Text(
+            text = "${form.recentPointsEarned}/${form.recentMaxPoints} pts • ${form.totalGoalsScored} F / ${form.totalGoalsConceded} C $unitLabel (${form.avgGoalsScored}/p)",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        val rivalsText = form.matches.take(5).joinToString(" · ") { m ->
+            val comp = m.competitionName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            "${m.vedLetter} ${m.teamGoals}-${m.opponentGoals} ${m.opponentName}$comp"
+        }
+        if (rivalsText.isNotBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = rivalsText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.86f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

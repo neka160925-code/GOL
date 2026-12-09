@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
@@ -40,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.background
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -275,12 +277,20 @@ fun LiveMatchesScreen(
             }
 
             else -> {
+                val safeMatches = remember(uiState.matches) {
+                    uiState.matches.distinctBy {
+                        "${it.leagueSlug}_${it.id.ifBlank { "${it.homeTeam.id}_${it.awayTeam.id}" }}"
+                    }
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(uiState.matches, key = { "live_${it.leagueSlug}_${it.id}" }) { match ->
+                    itemsIndexed(
+                        items = safeMatches,
+                        key = { idx, m -> "live_${m.leagueSlug}_${m.id.ifBlank { "${m.homeTeam.id}_${m.awayTeam.id}" }}_$idx" }
+                    ) { _, match ->
                         LiveMatchCard(
                             match = match,
                             favoriteTeamIds = favoriteTeamIds,

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
@@ -200,13 +201,19 @@ fun PlayersScreen(
         }
 
         // Club Selector
-        if (uiState.teams.isNotEmpty()) {
+        val safeTeams = remember(uiState.teams) {
+            uiState.teams.distinctBy { it.teamId.ifBlank { "${it.leagueSlug}_${it.name}" } }
+        }
+        if (safeTeams.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(uiState.teams, key = { it.teamId }) { team ->
+                itemsIndexed(
+                    items = safeTeams,
+                    key = { idx, team -> "players_team_${team.teamId.ifBlank { team.name }}_$idx" }
+                ) { _, team ->
                     val selected = uiState.selectedTeam?.teamId == team.teamId
                     Surface(
                         modifier = Modifier
@@ -474,7 +481,11 @@ fun PlayersScreen(
                             }
                         }
                     } else {
-                        items(players, key = { "${it.teamId}_${it.id}" }) { player ->
+                        val safePlayers = players.distinctBy { "${it.teamId}_${it.id.ifBlank { it.name }}" }
+                        itemsIndexed(
+                            items = safePlayers,
+                            key = { idx, p -> "pl_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" }
+                        ) { _, player ->
                             val playerAiKey = "${player.teamId}_${player.id}"
                             PlayerDetailStatCard(
                                 player = player,

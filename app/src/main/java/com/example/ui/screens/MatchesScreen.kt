@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,6 +33,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -147,6 +151,7 @@ fun MatchesScreen(
     onToggleMatchPreAlert: (FootballMatch) -> ReminderActionResult = { ReminderActionResult(false, "") },
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     onToggleFavoriteLeague: (String) -> Unit = {},
+    onOpenQuickPreview: (FootballMatch) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -597,6 +602,7 @@ fun MatchesScreen(
                                 onMatchRowClick = { match ->
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     quickPreviewMatchId = match.id
+                                    onOpenQuickPreview(match)
                                 }
                             )
                         }
@@ -621,6 +627,7 @@ fun MatchesScreen(
                                     onMatchRowClick = { match ->
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         quickPreviewMatchId = match.id
+                                        onOpenQuickPreview(match)
                                     },
                                     subtitleOverride = "Próximo encuentro"
                                 )
@@ -636,6 +643,7 @@ fun MatchesScreen(
             MatchQuickPreviewBottomSheet(
                 match = quickPreviewMatch,
                 isReminderScheduled = quickPreviewMatch.id in uiState.scheduledAlertMatchIds,
+                isLoadingRecentForm = uiState.loadingQuickPreviewMatchId == quickPreviewMatch.id,
                 onBellClick = { handleBellClick(quickPreviewMatch) },
                 onEnterMatch = {
                     val target = quickPreviewMatch
@@ -660,7 +668,10 @@ private fun buildLeagueGroups(
     favoriteLeagueSlugs: Set<String>
 ): List<LeagueMatchGroup> {
     if (matches.isEmpty()) return emptyList()
-    val grouped = matches.groupBy { it.leagueSlug }
+    val distinctMatches = matches.distinctBy {
+        it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
+    }
+    val grouped = distinctMatches.groupBy { it.leagueSlug.ifBlank { "all" } }
     val globalOrder = SupportedLeagues.TOP_GLOBAL_SLUGS
     return grouped.entries.map { (slug, leagueMatches) ->
         val info = SupportedLeagues.bySlug(slug)
@@ -800,7 +811,9 @@ private fun SofascoreTopControlBar(
                 expanded = leagueDropdownExpanded,
                 onDismissRequest = { leagueDropdownExpanded = false },
                 containerColor = CarbonElevated,
-                modifier = Modifier.widthIn(min = 250.dp, max = 310.dp)
+                modifier = Modifier
+                    .widthIn(min = 250.dp, max = 310.dp)
+                    .heightIn(max = 460.dp)
             ) {
                 // Sport switch row
                 Row(
@@ -852,13 +865,16 @@ private fun SofascoreTopControlBar(
                     }
                 }
 
-                // Category filter chips when Soccer is selected
+                // Category filter chips when Soccer is selected (regular horizontalScroll Row avoids SubcomposeLayout crash inside DropdownMenu)
                 if (selectedSport == SportMode.SOCCER) {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(LeagueCategory.entries, key = { it.name }) { cat ->
+                        LeagueCategory.entries.forEach { cat ->
                             val active = selectedLeagueCategory == cat
                             FilterChip(
                                 selected = active,
@@ -1555,12 +1571,18 @@ private fun SearchClubsFavoriteStrip(
                     )
                 }
             }
-            if (clubs.isNotEmpty()) {
+            val uniqueClubs = remember(clubs) {
+                clubs.distinctBy { it.teamId.ifBlank { "${it.leagueSlug}_${it.name}" } }
+            }
+            if (uniqueClubs.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(clubs, key = { "search_club_${it.teamId}" }) { team ->
+                    itemsIndexed(
+                        items = uniqueClubs,
+                        key = { idx, club -> "search_club_${club.teamId.ifBlank { club.name }}_$idx" }
+                    ) { _, team ->
                         val isFav = team.teamId in favoriteTeamIds
                         Surface(
                             shape = RoundedCornerShape(12.dp),

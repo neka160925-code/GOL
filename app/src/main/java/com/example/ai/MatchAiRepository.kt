@@ -1341,16 +1341,24 @@ class MatchAiRepository(
             sb.appendLine("Récord Visitante: ${match.awayTeam.recordSummary}, Forma: ${match.awayTeam.form}")
         } else Unit
 
-        // 2. Rendimiento separado Local vs. Visita (goles anotados/recibidos, tiros al arco y córners)
+        // 2. Rendimiento reciente multicompetición (últimos 5 partidos en liga doméstica y copas + splits Local/Visita)
         match.homeRecentForm?.let { hf ->
-            val scores = hf.matches.joinToString(", ") {
+            val scores = hf.matches.joinToString("; ") {
+                val venue = if (it.isHome) "Local vs" else "Visita @"
+                val compTag = it.competitionName.ifBlank { "Liga" }
+                val dateTag = it.dateDisplay.takeIf { d -> d.isNotBlank() }?.let { d -> " • $d" }.orEmpty()
                 val sotText = if (it.shotsOnTargetFor != null) " [${it.shotsOnTargetFor} al arco]" else ""
-                "${it.teamGoals}-${it.opponentGoals} vs ${it.opponentName}$sotText"
+                "[$compTag$dateTag] ${it.vedLetter} ${it.teamGoals}-${it.opponentGoals} ($venue ${it.opponentName})$sotText"
             }
             val sotStr = hf.avgShotsOnTargetFor?.let { " | Tiros al arco a favor: $it/p" }.orEmpty() +
                 hf.avgShotsOnTargetAgainst?.let { ", recibidos: $it/p" }.orEmpty()
             val corStr = hf.avgCornersFor?.let { " | Córners a favor: $it/p" }.orEmpty()
-            sb.appendLine("Últimos ${hf.matches.size} partidos generales Local (${hf.formString}): GF ${hf.avgGoalsScored}/p, GC ${hf.avgGoalsConceded}/p, +2.5 ${hf.over25RatePct}%, BTTS ${hf.bttsRatePct}%$sotStr$corStr. Resultados: $scores")
+            sb.appendLine(
+                "Últimos ${hf.matches.size} partidos REALES (liga doméstica y copas) Local ${match.homeTeam.shortName} " +
+                    "[Racha ${hf.vedFormString} • ${hf.recentPointsEarned}/${hf.recentMaxPoints} pts]: " +
+                    "GF ${hf.totalGoalsScored} (${hf.avgGoalsScored}/p), GC ${hf.totalGoalsConceded} (${hf.avgGoalsConceded}/p), " +
+                    "+2.5 ${hf.over25RatePct}%, BTTS ${hf.bttsRatePct}%$sotStr$corStr. Detalle exacto: $scores"
+            )
 
             hf.homeSplit?.let { hs ->
                 val hsSot = hs.avgShotsOnTargetFor?.let { " | Tiros al arco en casa: $it/p a favor" }.orEmpty() +
@@ -1361,14 +1369,22 @@ class MatchAiRepository(
         }
 
         match.awayRecentForm?.let { af ->
-            val scores = af.matches.joinToString(", ") {
+            val scores = af.matches.joinToString("; ") {
+                val venue = if (it.isHome) "Local vs" else "Visita @"
+                val compTag = it.competitionName.ifBlank { "Liga" }
+                val dateTag = it.dateDisplay.takeIf { d -> d.isNotBlank() }?.let { d -> " • $d" }.orEmpty()
                 val sotText = if (it.shotsOnTargetFor != null) " [${it.shotsOnTargetFor} al arco]" else ""
-                "${it.teamGoals}-${it.opponentGoals} vs ${it.opponentName}$sotText"
+                "[$compTag$dateTag] ${it.vedLetter} ${it.teamGoals}-${it.opponentGoals} ($venue ${it.opponentName})$sotText"
             }
             val sotStr = af.avgShotsOnTargetFor?.let { " | Tiros al arco a favor: $it/p" }.orEmpty() +
                 af.avgShotsOnTargetAgainst?.let { ", recibidos: $it/p" }.orEmpty()
             val corStr = af.avgCornersFor?.let { " | Córners a favor: $it/p" }.orEmpty()
-            sb.appendLine("Últimos ${af.matches.size} partidos generales Visitante (${af.formString}): GF ${af.avgGoalsScored}/p, GC ${af.avgGoalsConceded}/p, +2.5 ${af.over25RatePct}%, BTTS ${af.bttsRatePct}%$sotStr$corStr. Resultados: $scores")
+            sb.appendLine(
+                "Últimos ${af.matches.size} partidos REALES (liga doméstica y copas) Visitante ${match.awayTeam.shortName} " +
+                    "[Racha ${af.vedFormString} • ${af.recentPointsEarned}/${af.recentMaxPoints} pts]: " +
+                    "GF ${af.totalGoalsScored} (${af.avgGoalsScored}/p), GC ${af.totalGoalsConceded} (${af.avgGoalsConceded}/p), " +
+                    "+2.5 ${af.over25RatePct}%, BTTS ${af.bttsRatePct}%$sotStr$corStr. Detalle exacto: $scores"
+            )
 
             af.awaySplit?.let { aws ->
                 val awsSot = aws.avgShotsOnTargetFor?.let { " | Tiros al arco de visita: $it/p a favor" }.orEmpty() +

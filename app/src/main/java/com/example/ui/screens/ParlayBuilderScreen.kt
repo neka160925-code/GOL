@@ -505,7 +505,8 @@ fun ParlayBuilderScreen(
                             }
 
                             val chosenMatch = candidateMatches.firstOrNull { it.id == selectedMatchIdForQuickAdd }
-                                ?: candidateMatches.first()
+                                ?: candidateMatches.firstOrNull()
+                            if (chosenMatch != null) {
 
                             Spacer(Modifier.height(10.dp))
                             HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
@@ -579,6 +580,7 @@ fun ParlayBuilderScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
                             }
                         }
                     }

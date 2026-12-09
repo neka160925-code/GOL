@@ -17,16 +17,24 @@ object PoissonPredictionEngine {
         awayStanding: StandingRow?,
         status: MatchStatus,
         currentMinute: Int,
-        liveStats: List<MatchStatItem>
+        liveStats: List<MatchStatItem>,
+        homeRecentForm: TeamRecentFormSummary? = null,
+        awayRecentForm: TeamRecentFormSummary? = null
     ): MatchPrediction {
-        // 1. Derive base attack and defense rates from standings or team record
-        val homeAtk = deriveAttackStrength(homeStanding, homeTeam.recordSummary, isHome = true)
-        val homeDef = deriveDefenseWeakness(homeStanding, homeTeam.recordSummary)
-        val awayAtk = deriveAttackStrength(awayStanding, awayTeam.recordSummary, isHome = false)
-        val awayDef = deriveDefenseWeakness(awayStanding, awayTeam.recordSummary)
+        // 1. Derive base attack and defense rates from standings + multi-competition 5-match form
+        val homeAtk = deriveAttackStrength(homeStanding, homeTeam.recordSummary, homeRecentForm, isHome = true)
+        val homeDef = deriveDefenseWeakness(homeStanding, homeTeam.recordSummary, homeRecentForm)
+        val awayAtk = deriveAttackStrength(awayStanding, awayTeam.recordSummary, awayRecentForm, isHome = false)
+        val awayDef = deriveDefenseWeakness(awayStanding, awayTeam.recordSummary, awayRecentForm)
 
-        val homeFormBoost = deriveFormMultiplier(homeTeam.form.ifBlank { homeStanding?.form.orEmpty() })
-        val awayFormBoost = deriveFormMultiplier(awayTeam.form.ifBlank { awayStanding?.form.orEmpty() })
+        val homeFormBoost = deriveFormMultiplier(
+            form = homeTeam.form.ifBlank { homeStanding?.form.orEmpty() },
+            recentForm = homeRecentForm
+        )
+        val awayFormBoost = deriveFormMultiplier(
+            form = awayTeam.form.ifBlank { awayStanding?.form.orEmpty() },
+            recentForm = awayRecentForm
+        )
 
         var baseLambdaHome = (homeAtk * awayDef * LEAGUE_AVG_GOALS_PER_TEAM * HOME_ADVANTAGE_FACTOR * homeFormBoost)
             .coerceIn(0.45, 3.60)
@@ -321,21 +329,56 @@ object PoissonPredictionEngine {
         }
     }
 
-    private fun deriveAttackStrength(standing: StandingRow?, recordSummary: String, isHome: Boolean): Double {
+    private fun deriveAttackStrength(
+        standing: StandingRow?,
+        recordSummary: String,
+        recentForm: TeamRecentFormSummary?,
+        isHome: Boolean
+    ): Double {
+        val recentAtk = recentForm?.takeIf { it.matches.isNotEmpty() }?.let { rf ->
+            (rf.avgGoalsScored / LEAGUE_AVG_GOALS_PER_TEAM).coerceIn(0.52, 2.25)
+        }
         if (standing != null && standing.played >= 3) {
-            return (standing.goalsForPerGame / LEAGUE_AVG_GOALS_PER_TEAM).coerceIn(0.55, 2.15)
+            val standingAtk = (standing.goalsForPerGame / LEAGUE_AVG_GOALS_PER_TEAM).coerceIn(0.55, 2.15)
+            return if (recentAtk != null) {
+                (standingAtk * 0.60 + recentAtk * 0.40).coerceIn(0.55, 2.20)
+            } else {
+                standingAtk
+            }
         }
         val winRate = parseWinRate(recordSummary)
-        val base = 0.78 + winRate * 0.65
+        val recordBase = 0.78 + winRate * 0.65
+        val base = if (recentAtk != null) {
+            (recentAtk * 0.75 + recordBase * 0.25).coerceIn(0.55, 2.15)
+        } else {
+            recordBase
+        }
         return if (isHome) base * 1.04 else base
     }
 
-    private fun deriveDefenseWeakness(standing: StandingRow?, recordSummary: String): Double {
+    private fun deriveDefenseWeakness(
+        standing: StandingRow?,
+        recordSummary: String,
+        recentForm: TeamRecentFormSummary?
+    ): Double {
+        val recentDef = recentForm?.takeIf { it.matches.isNotEmpty() }?.let { rf ->
+            (rf.avgGoalsConceded / LEAGUE_AVG_GOALS_PER_TEAM).coerceIn(0.45, 2.05)
+        }
         if (standing != null && standing.played >= 3) {
-            return (standing.goalsAgainstPerGame / LEAGUE_AVG_GOALS_PER_TEAM).coerceIn(0.50, 2.00)
+            val standingDef = (standing.goalsAgainstPerGame / LEAGUE_AVG_GOALS_PER_TEAM).coerceIn(0.50, 2.00)
+            return if (recentDef != null) {
+                (standingDef * 0.60 + recentDef * 0.40).coerceIn(0.48, 2.02)
+            } else {
+                standingDef
+            }
         }
         val winRate = parseWinRate(recordSummary)
-        return (1.28 - winRate * 0.55).coerceIn(0.65, 1.50)
+        val recordDef = (1.28 - winRate * 0.55).coerceIn(0.65, 1.50)
+        return if (recentDef != null) {
+            (recentDef * 0.75 + recordDef * 0.25).coerceIn(0.50, 1.95)
+        } else {
+            recordDef
+        }
     }
 
     private fun parseWinRate(recordSummary: String): Double {
@@ -346,7 +389,28 @@ object PoissonPredictionEngine {
         return parts[0].toDouble() / total.toDouble()
     }
 
-    private fun deriveFormMultiplier(form: String): Double {
+    private fun deriveFormMultiplier(
+        form: String,
+        recentForm: TeamRecentFormSummary?
+    ): Double {
+        if (recentForm != null && recentForm.matches.isNotEmpty()) {
+            var score = 0.0
+            var maxScore = 0.0
+            // recentForm.matches is sorted newest-first; index 0 carries highest weight
+            recentForm.matches.take(5).forEachIndexed { idx, m ->
+                val weight = (1.60 - idx * 0.14).coerceAtLeast(1.0)
+                maxScore += 3.0 * weight
+                score += when {
+                    m.teamGoals > m.opponentGoals -> 3.0 * weight
+                    m.teamGoals == m.opponentGoals -> 1.0 * weight
+                    else -> 0.0
+                }
+            }
+            if (maxScore > 0.0) {
+                val ratio = score / maxScore
+                return 0.86 + ratio * 0.28
+            }
+        }
         if (form.isBlank()) return 1.0
         val recent = form.takeLast(5).uppercase()
         var score = 0.0

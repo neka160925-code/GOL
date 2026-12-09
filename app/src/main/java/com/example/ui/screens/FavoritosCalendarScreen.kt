@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -47,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -273,7 +275,11 @@ fun FavoritosCalendarScreen(
                     }
                 }
             } else {
-                items(uiState.favoriteTeams, key = { "fav_team_card_${it.teamId}" }) { team ->
+                val safeFavoriteTeams = uiState.favoriteTeams.distinctBy { it.teamId.ifBlank { it.name } }
+                itemsIndexed(
+                    items = safeFavoriteTeams,
+                    key = { idx, team -> "fav_team_card_${team.teamId.ifBlank { team.name }}_$idx" }
+                ) { _, team ->
                     val calendarData = uiState.calendarsByTeamId[team.teamId]
                         ?: FavoriteTeamCalendarData(team = team, isLoading = true)
                     val aiState = uiState.aiSummariesByTeamId[team.teamId] ?: TeamAiSummaryUiState.Idle
@@ -591,8 +597,16 @@ private fun FavoriteClubCalendarCard(
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
+                            val safeRecentMatches = remember(data.recentMatches) {
+                                data.recentMatches.distinctBy {
+                                    it.eventId.ifBlank { "${it.dateDisplay}_${it.opponentName}_${it.teamGoals}_${it.opponentGoals}" }
+                                }
+                            }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(data.recentMatches, key = { "rec_${team.teamId}_${it.eventId}" }) { rm ->
+                                itemsIndexed(
+                                    items = safeRecentMatches,
+                                    key = { idx, rm -> "rec_${team.teamId}_${rm.eventId.ifBlank { rm.opponentName }}_$idx" }
+                                ) { _, rm ->
                                     val badgeColor = when (rm.resultLetter) {
                                         "G" -> TurfEmerald
                                         "E" -> AmberGold

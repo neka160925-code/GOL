@@ -344,7 +344,14 @@ data class RecentTeamMatch(
     val shotsOnTargetFor: Int? = null,
     val shotsOnTargetAgainst: Int? = null,
     val cornersFor: Int? = null
-)
+) {
+    val vedLetter: String
+        get() = when (resultLetter.trim().uppercase()) {
+            "G", "V", "W" -> "V"
+            "E", "D", "T" -> if (teamGoals == opponentGoals) "E" else "D"
+            else -> "D"
+        }
+}
 
 data class VenueSplitStats(
     val matchCount: Int,
@@ -382,7 +389,32 @@ data class TeamRecentFormSummary(
     val avgCornersFor: Double? = null,
     val recentHomeMatches: List<RecentTeamMatch> = emptyList(),
     val recentAwayMatches: List<RecentTeamMatch> = emptyList()
-)
+) {
+    val recentPointsEarned: Int
+        get() = matches.sumOf { m ->
+            when {
+                m.teamGoals > m.opponentGoals -> 3L
+                m.teamGoals == m.opponentGoals -> 1L
+                else -> 0L
+            }.toInt()
+        }
+
+    val recentMaxPoints: Int
+        get() = matches.size * 3
+
+    val vedFormString: String
+        get() = if (matches.isNotEmpty()) {
+            matches.reversed().joinToString("-") { it.vedLetter }
+        } else {
+            formString.map { ch ->
+                when (ch.uppercaseChar()) {
+                    'G', 'V', 'W' -> 'V'
+                    'E', 'T' -> 'E'
+                    else -> 'D'
+                }
+            }.joinToString("-")
+        }
+}
 
 data class PlayerMatchStatLine(
     val eventId: String,

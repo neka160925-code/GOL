@@ -21,6 +21,7 @@ import com.example.data.SportMode
 import com.example.data.SupportedLeagues
 import com.example.data.local.FavoritesPreferencesRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,7 +62,12 @@ class LiveAlertMonitorService : Service() {
         }
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable !is CancellationException) {
+            Log.e(TAG, "Error controlado en servicio de alertas en segundo plano", throwable)
+        }
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + serviceErrorHandler)
     private var pollJob: Job? = null
     private lateinit var notifier: MatchAlertNotifier
     private lateinit var favoritesRepo: FavoritesPreferencesRepository

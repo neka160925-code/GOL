@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
@@ -35,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -227,11 +229,19 @@ fun StandingsScreen(
                         }
                         HorizontalDivider(color = BorderSubtle)
 
+                        val safeRows = remember(uiState.rows) {
+                            uiState.rows.distinctBy {
+                                "${it.groupName}_${it.teamId.ifBlank { it.teamName }}_${it.rank}"
+                            }
+                        }
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 12.dp)
                         ) {
-                            items(uiState.rows, key = { "${it.groupName}_${it.rank}_${it.teamId}" }) { row ->
+                            itemsIndexed(
+                                items = safeRows,
+                                key = { idx, row -> "st_${row.groupName}_${row.teamId.ifBlank { row.teamName }}_$idx" }
+                            ) { _, row ->
                                 val isFav = row.teamId in favoriteTeamIds
                                 StandingTableRow(
                                     row = row,

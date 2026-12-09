@@ -228,7 +228,7 @@ class AmericanFootballRepository {
         val body = executeGet("$BASE_SITE_URL/$effectiveSlug/summary?event=$eventId", forceNetwork = true)
             ?: return@withContext null
 
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
         val cachedStandings = listOfNotNull(existing.homeStanding, existing.awayStanding)
         val parsed = AmericanFootballParser.parseSummary(
             root = root,
@@ -287,7 +287,7 @@ class AmericanFootballRepository {
         val body = executeGet("$BASE_SITE_URL/$effectiveSlug/summary?event=$eventId", forceNetwork = true)
             ?: return@withContext null
 
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
         val parsed = AmericanFootballParser.parseSummary(
             root = root,
             leagueSlug = effectiveSlug,
@@ -818,7 +818,7 @@ class AmericanFootballRepository {
             }
         }
         val body = executeGet(url, forceNetwork = true) ?: return emptyList()
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
         val events = root.optJSONArray("events") ?: return emptyList()
         val leagueName = SupportedLeagues.bySlug(leagueSlug).name
 

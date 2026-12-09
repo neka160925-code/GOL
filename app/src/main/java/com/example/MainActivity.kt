@@ -458,7 +458,8 @@ fun GolMetricsApp(
                                 },
                                 onToggleMatchPreAlert = viewModel::toggleMatchPreAlert,
                                 onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
-                                onToggleFavoriteLeague = viewModel::toggleFavoriteLeague
+                                onToggleFavoriteLeague = viewModel::toggleFavoriteLeague,
+                                onOpenQuickPreview = viewModel::loadQuickPreviewForm
                             )
                         }
 

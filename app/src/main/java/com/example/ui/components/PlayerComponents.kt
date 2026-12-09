@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -160,12 +162,18 @@ fun FeaturedPlayersCarousel(
 ) {
     if (players.isEmpty()) return
 
+    val safePlayers = remember(players) {
+        players.distinctBy { "${it.teamId}_${it.id.ifBlank { it.name }}" }
+    }
     LazyRow(
         modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        items(players, key = { "featured_${it.teamId}_${it.id}" }) { player ->
+        itemsIndexed(
+            items = safePlayers,
+            key = { idx, p -> "featured_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" }
+        ) { _, player ->
             val accent = accentProvider(player)
             val isSelected = player.id == selectedPlayerId
             FeaturedPlayerSpotlightCard(

@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import com.example.data.MatchPrediction
 import com.example.data.MatchStatItem
+import com.example.data.RecentTeamMatch
 import com.example.data.SportMode
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
@@ -379,14 +380,51 @@ fun StatComparisonRow(stat: MatchStatItem) {
 }
 
 @Composable
+fun VedBadgesRow(
+    matches: List<RecentTeamMatch>,
+    fallbackForm: String = ""
+) {
+    if (matches.isEmpty()) {
+        FormBadgesRow(form = fallbackForm)
+        return
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        matches.take(5).reversed().forEach { m ->
+            val letter = m.vedLetter
+            val (bg, fg) = when (letter) {
+                "V" -> TurfEmerald.copy(alpha = 0.2f) to TurfEmerald
+                "E" -> AmberGold.copy(alpha = 0.2f) to AmberGold
+                else -> LiveCrimson.copy(alpha = 0.2f) to LiveCrimson
+            }
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(bg)
+                    .border(0.5.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(4.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = letter,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = fg
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun FormBadgesRow(form: String) {
     if (form.isBlank()) return
+    val clean = form.replace("-", "").trim().uppercase()
+    val isEnglishForm = clean.contains('W') || clean.contains('L')
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        form.takeLast(5).uppercase().forEach { ch ->
-            val (bg, fg, label) = when (ch) {
-                'W', 'G', 'V' -> Triple(TurfEmerald.copy(alpha = 0.2f), TurfEmerald, "G")
-                'D', 'E', 'T' -> Triple(AmberGold.copy(alpha = 0.2f), AmberGold, "E")
-                else -> Triple(LiveCrimson.copy(alpha = 0.2f), LiveCrimson, "P")
+        clean.takeLast(5).forEach { ch ->
+            val (bg, fg, label) = when {
+                ch == 'W' || ch == 'G' || ch == 'V' -> Triple(TurfEmerald.copy(alpha = 0.2f), TurfEmerald, "V")
+                ch == 'E' || ch == 'T' || (ch == 'D' && isEnglishForm) -> Triple(AmberGold.copy(alpha = 0.2f), AmberGold, "E")
+                else -> Triple(LiveCrimson.copy(alpha = 0.2f), LiveCrimson, "D")
             }
             Box(
                 modifier = Modifier

@@ -52,6 +52,7 @@ class FootballRepository {
     private val completedSummaryCache = ConcurrentHashMap<String, String>()
     private val teamPlayersOverviewCache = ConcurrentHashMap<String, TeamPlayersOverview>()
     private val teamInjuriesCache = ConcurrentHashMap<String, String>()
+    private val teamDomesticLeagueCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var upcomingPoolCache: Pair<Long, List<FootballMatch>>? = null
@@ -872,7 +873,9 @@ class FootballRepository {
             awayStanding = awayStanding,
             status = parsed.status,
             currentMinute = parsed.currentMinute,
-            liveStats = parsed.stats.ifEmpty { existing.stats }
+            liveStats = parsed.stats.ifEmpty { existing.stats },
+            homeRecentForm = existing.homeRecentForm,
+            awayRecentForm = existing.awayRecentForm
         )
         parsed.copy(
             stats = parsed.stats.ifEmpty { existing.stats },
@@ -899,7 +902,7 @@ class FootballRepository {
         val body = executeGet(url, forceNetwork = true)
             ?: if (leagueSlug != "all") executeGet("$BASE_SITE_URL/all/summary?event=$eventId", forceNetwork = true) else null
         if (body.isNullOrBlank()) return@withContext null
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
         val parsed = parseMatchSummary(body, leagueSlug, eventId, standings) ?: return@withContext null
 
         val effectiveSlug = parsed.leagueSlug.takeIf { it != "all" } ?: leagueSlug
@@ -1006,8 +1009,24 @@ class FootballRepository {
             val enrichedAwayFormDef = async(Dispatchers.IO) {
                 enrichFormWithBoxscoreStats(effectiveSlug, parsed.awayTeam.id, awayForm)
             }
+            val domesticHomeStandingDef = async(Dispatchers.IO) {
+                if (parsed.homeStanding != null && parsed.homeStanding.played >= 3) {
+                    parsed.homeStanding
+                } else {
+                    resolveTeamDomesticStanding(parsed.homeTeam.id, parsed.homeTeam.name) ?: parsed.homeStanding
+                }
+            }
+            val domesticAwayStandingDef = async(Dispatchers.IO) {
+                if (parsed.awayStanding != null && parsed.awayStanding.played >= 3) {
+                    parsed.awayStanding
+                } else {
+                    resolveTeamDomesticStanding(parsed.awayTeam.id, parsed.awayTeam.name) ?: parsed.awayStanding
+                }
+            }
             val enrichedHomeForm = enrichedHomeFormDef.await() ?: homeForm
             val enrichedAwayForm = enrichedAwayFormDef.await() ?: awayForm
+            val resolvedHomeStanding = domesticHomeStandingDef.await()
+            val resolvedAwayStanding = domesticAwayStandingDef.await()
             val enrichedH2h = headToHead ?: parseHeadToHead(
                 root = root,
                 currentEventId = parsed.id,
@@ -1016,8 +1035,22 @@ class FootballRepository {
                 homeForm = enrichedHomeForm
             )
             val featured = selectFeaturedPlayers(homePlayers + awayPlayers, maxCount = 6)
+            val calibratedPrediction = PoissonPredictionEngine.calculatePrediction(
+                homeTeam = parsed.homeTeam,
+                awayTeam = parsed.awayTeam,
+                homeStanding = resolvedHomeStanding,
+                awayStanding = resolvedAwayStanding,
+                status = parsed.status,
+                currentMinute = parsed.currentMinute,
+                liveStats = parsed.stats,
+                homeRecentForm = enrichedHomeForm,
+                awayRecentForm = enrichedAwayForm
+            )
 
             parsed.copy(
+                homeStanding = resolvedHomeStanding,
+                awayStanding = resolvedAwayStanding,
+                prediction = calibratedPrediction,
                 homeRecentForm = enrichedHomeForm,
                 awayRecentForm = enrichedAwayForm,
                 homePlayers = homePlayers,
@@ -1199,6 +1232,83 @@ class FootballRepository {
         overview
     }
 
+    private fun resolveTeamDomesticLeagueSlug(teamId: String): String? {
+        if (teamId.isBlank()) return null
+        teamDomesticLeagueCache[teamId]?.let { cached ->
+            return cached.takeIf { it.isNotBlank() && it != "all" }
+        }
+        val body = runCatching { executeGet("$BASE_SITE_URL/all/teams/$teamId") }.getOrNull() ?: return null
+        val slug = runCatching {
+            val root = JSONObject(body)
+            val teamObj = root.optJSONObject("team")
+            val fromDefaultObj = teamObj?.optJSONObject("defaultLeague")?.optString("slug")?.takeIf { it.isNotBlank() }
+            val fromDefaultStr = teamObj?.optString("defaultLeague")?.takeIf { it.isNotBlank() && !it.startsWith("{") }
+            val fromLeaguesArr = teamObj?.optJSONArray("leagues")?.optJSONObject(0)?.optString("slug")?.takeIf { it.isNotBlank() }
+            (fromDefaultObj ?: fromDefaultStr ?: fromLeaguesArr)?.takeIf { it != "all" }
+        }.getOrNull()
+        if (!slug.isNullOrBlank()) {
+            teamDomesticLeagueCache[teamId] = slug
+        }
+        return slug
+    }
+
+    private suspend fun resolveTeamDomesticStanding(teamId: String, teamName: String): StandingRow? {
+        val domesticSlug = resolveTeamDomesticLeagueSlug(teamId) ?: return null
+        val table = runCatching { fetchStandings(domesticSlug) }.getOrDefault(emptyList())
+        return table.find { it.teamId == teamId || it.teamName.equals(teamName, ignoreCase = true) }
+    }
+
+    suspend fun fetchMatchWithMultiCompForm(match: FootballMatch): FootballMatch = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val homeFormDef = async(Dispatchers.IO) {
+                match.homeRecentForm?.takeIf { it.matches.isNotEmpty() } ?: runCatching {
+                    fetchTeamRecentForm(match.leagueSlug, match.homeTeam.id, match.homeTeam.shortName, match.id)
+                }.getOrNull()
+            }
+            val awayFormDef = async(Dispatchers.IO) {
+                match.awayRecentForm?.takeIf { it.matches.isNotEmpty() } ?: runCatching {
+                    fetchTeamRecentForm(match.leagueSlug, match.awayTeam.id, match.awayTeam.shortName, match.id)
+                }.getOrNull()
+            }
+            val homeStandingDef = async(Dispatchers.IO) {
+                if (match.homeStanding != null && match.homeStanding.played >= 3) {
+                    match.homeStanding
+                } else {
+                    resolveTeamDomesticStanding(match.homeTeam.id, match.homeTeam.name) ?: match.homeStanding
+                }
+            }
+            val awayStandingDef = async(Dispatchers.IO) {
+                if (match.awayStanding != null && match.awayStanding.played >= 3) {
+                    match.awayStanding
+                } else {
+                    resolveTeamDomesticStanding(match.awayTeam.id, match.awayTeam.name) ?: match.awayStanding
+                }
+            }
+            val homeForm = homeFormDef.await()
+            val awayForm = awayFormDef.await()
+            val homeStanding = homeStandingDef.await()
+            val awayStanding = awayStandingDef.await()
+            val updatedPred = PoissonPredictionEngine.calculatePrediction(
+                homeTeam = match.homeTeam,
+                awayTeam = match.awayTeam,
+                homeStanding = homeStanding,
+                awayStanding = awayStanding,
+                status = match.status,
+                currentMinute = match.currentMinute,
+                liveStats = match.stats,
+                homeRecentForm = homeForm,
+                awayRecentForm = awayForm
+            )
+            match.copy(
+                homeRecentForm = homeForm,
+                awayRecentForm = awayForm,
+                homeStanding = homeStanding,
+                awayStanding = awayStanding,
+                prediction = updatedPred
+            )
+        }
+    }
+
     suspend fun fetchTeamRecentForm(
         leagueSlug: String,
         teamId: String,
@@ -1206,13 +1316,48 @@ class FootballRepository {
         excludeEventId: String = ""
     ): TeamRecentFormSummary? = withContext(Dispatchers.IO) {
         if (teamId.isBlank()) return@withContext null
-        val cacheKey = "${leagueSlug}_${teamId}_${excludeEventId}"
+        val cacheKey = "multicomp_${leagueSlug}_${teamId}_${excludeEventId}"
         recentFormCache[cacheKey]?.let { cached ->
             return@withContext cached
         }
-        val url = "$BASE_SITE_URL/$leagueSlug/teams/$teamId/schedule"
-        val body = executeGet(url) ?: return@withContext null
-        val parsed = parseTeamScheduleToRecentForm(body, teamId, teamName, excludeEventId)
+
+        val domesticSlug = resolveTeamDomesticLeagueSlug(teamId)
+        val candidateSlugs = listOfNotNull(
+            "all",
+            domesticSlug,
+            leagueSlug.takeIf { it.isNotBlank() && it != "all" }
+        ).distinct()
+
+        val completedBatches = coroutineScope {
+            candidateSlugs.map { slug ->
+                async(Dispatchers.IO) {
+                    val url = "$BASE_SITE_URL/$slug/teams/$teamId/schedule"
+                    val body = runCatching { executeGet(url) }.getOrNull() ?: return@async emptyList()
+                    parseTeamScheduleCompletedMatches(
+                        body = body,
+                        defaultLeagueSlug = slug,
+                        teamId = teamId,
+                        excludeEventId = excludeEventId
+                    )
+                }
+            }.awaitAll()
+        }
+
+        val mergedById = linkedMapOf<String, Pair<Long, RecentTeamMatch>>()
+        completedBatches.flatten().forEach { (epochMs, item) ->
+            val dedupKey = item.eventId.takeIf { it.isNotBlank() }
+                ?: "${item.dateDisplay}_${normalizeText(item.opponentName)}"
+            val existing = mergedById[dedupKey]
+            if (existing == null || (!isGenericCompetitionLabel(item.competitionName) && isGenericCompetitionLabel(existing.second.competitionName))) {
+                mergedById[dedupKey] = epochMs to item
+            }
+        }
+
+        val parsed = buildRecentFormSummaryFromCompleted(
+            completed = mergedById.values.toList(),
+            teamId = teamId,
+            teamName = teamName
+        )
         if (parsed != null && parsed.matches.isNotEmpty()) {
             recentFormCache[cacheKey] = parsed
         }
@@ -1223,7 +1368,7 @@ class FootballRepository {
         val effectiveDate = dateRangeParam?.takeIf { it.isNotBlank() } ?: espnYyyyMmDdOffset(0)
         val url = "$BASE_SITE_URL/$leagueSlug/scoreboard?dates=$effectiveDate"
         val body = executeGet(url, forceNetwork = true) ?: return emptyList()
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
 
         val events = root.optJSONArray("events") ?: return emptyList()
         val leagueName = root.optJSONArray("leagues")
@@ -1337,7 +1482,7 @@ class FootballRepository {
         eventId: String,
         standings: List<StandingRow>
     ): FootballMatch? {
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return null
         val header = root.optJSONObject("header") ?: return null
         val comp = header.optJSONArray("competitions")?.optJSONObject(0) ?: return null
         val headerLeague = header.optJSONObject("league")
@@ -2163,7 +2308,7 @@ class FootballRepository {
     }
 
     private fun parseStandings(body: String): List<StandingRow> {
-        val root = JSONObject(body)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
         val rows = mutableListOf<StandingRow>()
         val children = root.optJSONArray("children")
         if (children != null && children.length() > 0) {
@@ -2239,16 +2384,35 @@ class FootballRepository {
         }
     }
 
-    private fun parseTeamScheduleToRecentForm(
-        body: String,
-        teamId: String,
-        teamName: String,
-        excludeEventId: String
-    ): TeamRecentFormSummary? {
-        val root = JSONObject(body)
-        val events = root.optJSONArray("events") ?: return null
-        val completed = mutableListOf<Pair<String, RecentTeamMatch>>()
+    private fun isGenericCompetitionLabel(label: String): Boolean {
+        val norm = label.trim().lowercase()
+        return norm.isBlank() ||
+            norm == "todas las ligas" ||
+            norm == "all" ||
+            norm == "competición" ||
+            norm == "regular season" ||
+            norm == "temporada regular" ||
+            norm == "liga"
+    }
 
+    private fun parseTeamScheduleCompletedMatches(
+        body: String,
+        defaultLeagueSlug: String,
+        teamId: String,
+        excludeEventId: String
+    ): List<Pair<Long, RecentTeamMatch>> {
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val events = root.optJSONArray("events") ?: return emptyList()
+        val rootTeamDefaultLeague = root.optJSONObject("team")
+            ?.optJSONObject("defaultLeague")
+            ?.optString("name")
+            ?.takeIf { it.isNotBlank() }
+        val fallbackLeagueName = SupportedLeagues.bySlug(defaultLeagueSlug).name
+            .takeIf { defaultLeagueSlug != "all" && !it.equals("Todas las Ligas", ignoreCase = true) }
+            ?: rootTeamDefaultLeague
+            ?: ""
+
+        val completed = mutableListOf<Pair<Long, RecentTeamMatch>>()
         for (i in 0 until events.length()) {
             val ev = events.optJSONObject(i) ?: continue
             val evId = ev.optString("id")
@@ -2286,8 +2450,23 @@ class FootballRepository {
                 .ifBlank { oppTeamObj?.optString("logo").orEmpty() }
 
             val dateIso = ev.optString("date")
-            val (_, dateDisp) = formatIsoToLocal(dateIso)
-            val compName = ev.optJSONObject("seasonType")?.optString("name").orEmpty()
+            val epochMs = parseIsoMillis(dateIso) ?: 0L
+            val (_, dateDisp) = formatIsoToLocal(dateIso, epochMs)
+
+            val evLeagueObj = ev.optJSONObject("league")
+            val evLeagueSlug = evLeagueObj?.optString("slug").orEmpty()
+            val evLeagueName = evLeagueObj?.optString("shortName").orEmpty()
+                .ifBlank { evLeagueObj?.optString("name").orEmpty() }
+                .ifBlank { evLeagueObj?.optString("abbreviation").orEmpty() }
+            val seasonTypeName = ev.optJSONObject("seasonType")?.optString("name").orEmpty()
+            val resolvedCompName = when {
+                !isGenericCompetitionLabel(evLeagueName) -> evLeagueName
+                evLeagueSlug.isNotBlank() && evLeagueSlug != "all" -> SupportedLeagues.bySlug(evLeagueSlug).name
+                !isGenericCompetitionLabel(fallbackLeagueName) -> fallbackLeagueName
+                !isGenericCompetitionLabel(seasonTypeName) -> seasonTypeName
+                else -> "Liga"
+            }
+
             val resLetter = when {
                 myScore > oppScore -> "G"
                 myScore == oppScore -> "E"
@@ -2295,7 +2474,7 @@ class FootballRepository {
             }
 
             completed.add(
-                dateIso to RecentTeamMatch(
+                epochMs to RecentTeamMatch(
                     eventId = evId,
                     dateDisplay = dateDisp,
                     opponentName = oppName,
@@ -2304,14 +2483,24 @@ class FootballRepository {
                     teamGoals = myScore,
                     opponentGoals = oppScore,
                     resultLetter = resLetter,
-                    competitionName = compName,
+                    competitionName = resolvedCompName,
                     dateIso = dateIso
                 )
             )
         }
+        return completed
+    }
 
+    private fun buildRecentFormSummaryFromCompleted(
+        completed: List<Pair<Long, RecentTeamMatch>>,
+        teamId: String,
+        teamName: String
+    ): TeamRecentFormSummary? {
         val sortedCompleted = completed
-            .sortedByDescending { it.first }
+            .distinctBy { (_, rm) ->
+                rm.eventId.takeIf { it.isNotBlank() } ?: "${rm.dateDisplay}_${normalizeText(rm.opponentName)}"
+            }
+            .sortedWith(compareByDescending<Pair<Long, RecentTeamMatch>> { it.first }.thenByDescending { it.second.dateIso })
             .map { it.second }
 
         val lastMatches = sortedCompleted.take(5)

@@ -58,8 +58,12 @@ import com.example.update.ApkDownloadStage
 import com.example.update.ApkInstallLaunchResult
 import com.example.update.ApkUpdateInstaller
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -168,7 +172,8 @@ data class MatchesUiState(
     val errorMessage: String? = null,
     val lastUpdatedText: String = "",
     val isShowingCachedData: Boolean = false,
-    val cachedDataTimestampText: String = ""
+    val cachedDataTimestampText: String = "",
+    val loadingQuickPreviewMatchId: String? = null
 ) {
     private fun isFavoriteMatch(match: FootballMatch): Boolean =
         match.homeTeam.id in favoriteTeamIds ||
@@ -496,6 +501,7 @@ class FootballViewModel(
     private val liveCardTacticalJobs = mutableMapOf<String, Job>()
     private var instantAlertsJob: Job? = null
     private var apkDownloadJob: Job? = null
+    private var quickPreviewJob: Job? = null
 
     @Volatile
     private var latestAlertPrefs: AlertPreferences = AlertPreferences()
@@ -509,8 +515,24 @@ class FootballViewModel(
     private var hasLoadedLiveForCurrentSport: Boolean = false
     private var loadedMatchesScopeKey: String? = null
 
+    private val safeCoroutineHandler = CoroutineExceptionHandler { _, throwable ->
+        if (throwable is CancellationException) return@CoroutineExceptionHandler
+        Log.e(TAG, "Excepción no capturada en corrutina de FootballViewModel", throwable)
+    }
+
+    private fun launchSafe(block: suspend CoroutineScope.() -> Unit): Job =
+        viewModelScope.launch(safeCoroutineHandler) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Error controlado en corrutina de FootballViewModel: ${e.message}", e)
+            }
+        }
+
     init {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.preferencesFlow.collect { prefs ->
                 latestAlertPrefs = prefs
                 _matchesState.update {
@@ -528,7 +550,7 @@ class FootballViewModel(
                 evaluatePollingState()
             }
         }
-        viewModelScope.launch {
+        launchSafe {
             historyRepository.recordsFlow.collect { records ->
                 val stats = historyRepository.computeStats(records)
                 _accuracyState.update {
@@ -536,7 +558,7 @@ class FootballViewModel(
                 }
             }
         }
-        viewModelScope.launch {
+        launchSafe {
             appUpdatePrefsRepository.syncInstalledVersion(BuildConfig.VERSION_NAME)
             appUpdatePrefsRepository.prefsFlow.collect { updPrefs ->
                 val effectiveRepo = resolveEffectiveGithubRepo(updPrefs)
@@ -577,7 +599,7 @@ class FootballViewModel(
     }
 
     fun checkForAppUpdate(silent: Boolean = false) {
-        viewModelScope.launch {
+        launchSafe {
             val installedInDataStore = appUpdatePrefsRepository.syncInstalledVersion(BuildConfig.VERSION_NAME)
             val prefs = appUpdatePrefsRepository.getSnapshot()
             val effectiveInstalled = prefs.installedVersionName.ifBlank { installedInDataStore }
@@ -591,7 +613,7 @@ class FootballViewModel(
                         )
                     }
                 }
-                return@launch
+                return@launchSafe
             }
             if (!silent) {
                 _appUpdateState.update { it.copy(isChecking = true, statusMessage = "") }
@@ -655,7 +677,7 @@ class FootballViewModel(
 
     fun saveGithubRepoAndCheckUpdate(repoInput: String) {
         val normalized = GitHubUpdateRepository.normalizeRepoDisplay(repoInput)
-        viewModelScope.launch {
+        launchSafe {
             appUpdatePrefsRepository.saveGithubRepoSlug(normalized)
             _appUpdateState.update { it.copy(configuredRepo = normalized) }
             checkForAppUpdate(silent = false)
@@ -671,7 +693,7 @@ class FootballViewModel(
         if (_appUpdateState.value.downloadProgress.stage == ApkDownloadStage.DOWNLOADING) return
 
         apkDownloadJob?.cancel()
-        apkDownloadJob = viewModelScope.launch {
+        apkDownloadJob = launchSafe {
             apkUpdateInstaller.startDownload(updateInfo).collect { progress ->
                 _appUpdateState.update {
                     it.copy(
@@ -1109,7 +1131,7 @@ class FootballViewModel(
             return
         }
         if (_selectedSport.value != SportMode.SOCCER) return
-        matchesSearchJob = viewModelScope.launch {
+        matchesSearchJob = launchSafe {
             _matchesState.update { it.copy(isSearchingMatchesAndTeams = true) }
             delay(280)
             try {
@@ -1162,7 +1184,7 @@ class FootballViewModel(
     fun loadFavoriteTeamCalendar(team: LeagueTeamOption, forceRefresh: Boolean = false) {
         if (team.teamId.isBlank()) return
         favoriteCalendarJobs[team.teamId]?.cancel()
-        favoriteCalendarJobs[team.teamId] = viewModelScope.launch {
+        favoriteCalendarJobs[team.teamId] = launchSafe {
             _favoritesCalendarState.update { state ->
                 val prev = state.calendarsByTeamId[team.teamId] ?: FavoriteTeamCalendarData(team = team)
                 state.copy(
@@ -1206,7 +1228,7 @@ class FootballViewModel(
     fun refreshAllFavoriteCalendars() {
         val teams = _favoritesCalendarState.value.favoriteTeams
         if (teams.isEmpty()) return
-        viewModelScope.launch {
+        launchSafe {
             _favoritesCalendarState.update { it.copy(isRefreshingAll = true) }
             runCatching { repository.fetchUpcomingPool14Days(forceRefresh = true) }
             teams.forEach { team ->
@@ -1228,7 +1250,7 @@ class FootballViewModel(
             return
         }
         val activeSport = _selectedSport.value
-        favoritesSearchJob = viewModelScope.launch {
+        favoritesSearchJob = launchSafe {
             _favoritesCalendarState.update { it.copy(isSearchingClubs = true) }
             delay(280)
             try {
@@ -1259,7 +1281,7 @@ class FootballViewModel(
     fun generateFavoriteTeamAiSummary(teamId: String) {
         val calendar = _favoritesCalendarState.value.calendarsByTeamId[teamId] ?: return
         favoriteAiJobs[teamId]?.cancel()
-        favoriteAiJobs[teamId] = viewModelScope.launch {
+        favoriteAiJobs[teamId] = launchSafe {
             _favoritesCalendarState.update { state ->
                 state.copy(
                     aiSummariesByTeamId = state.aiSummariesByTeamId + (teamId to TeamAiSummaryUiState.Loading)
@@ -1360,7 +1382,7 @@ class FootballViewModel(
         liveCenterPollingJob?.cancel()
         liveCenterPollingJob = null
         val targetSport = _selectedSport.value
-        liveLoadJob = viewModelScope.launch {
+        liveLoadJob = launchSafe {
             _liveMatchesState.update {
                 it.copy(
                     selectedSport = targetSport,
@@ -1375,7 +1397,7 @@ class FootballViewModel(
                 } else {
                     repository.fetchLiveMatchesAllLeagues()
                 }
-                if (_selectedSport.value != targetSport) return@launch
+                if (_selectedSport.value != targetSport) return@launchSafe
                 hasLoadedLiveForCurrentSport = true
                 if (liveList.isNotEmpty()) {
                     alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
@@ -1446,7 +1468,7 @@ class FootballViewModel(
         if (!isForegroundResumed || currentRoute != ROUTE_LIVE) return
         if (_liveMatchesState.value.matches.none { it.status == MatchStatus.LIVE }) return
 
-        liveCenterPollingJob = viewModelScope.launch {
+        liveCenterPollingJob = launchSafe {
             while (
                 isActive &&
                 isForegroundResumed &&
@@ -1454,14 +1476,14 @@ class FootballViewModel(
                 _selectedSport.value == targetSport &&
                 _liveMatchesState.value.matches.any { it.status == MatchStatus.LIVE }
             ) {
-                delay(LIVE_POLL_INTERVAL_MS)
-                if (!isForegroundResumed || currentRoute != ROUTE_LIVE || _selectedSport.value != targetSport) {
-                    break
-                }
-                if (_liveMatchesState.value.matches.none { it.status == MatchStatus.LIVE }) {
-                    break
-                }
                 try {
+                    delay(LIVE_POLL_INTERVAL_MS)
+                    if (!isForegroundResumed || currentRoute != ROUTE_LIVE || _selectedSport.value != targetSport) {
+                        break
+                    }
+                    if (_liveMatchesState.value.matches.none { it.status == MatchStatus.LIVE }) {
+                        break
+                    }
                     _liveMatchesState.update { it.copy(isRefreshing = true) }
                     val liveList = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
                         americanRepository.fetchLiveMatchesAllLeagues()
@@ -1504,7 +1526,7 @@ class FootballViewModel(
         val dateOpt = _matchesState.value.selectedDateOption
         val scopeKey = "${targetSport.name}_${league}_${dateOpt.name}"
 
-        matchesLoadJob = viewModelScope.launch {
+        matchesLoadJob = launchSafe {
             if (!forceRefresh && dateOpt != DateFilterOption.TODAY) {
                 // Caché local de horarios pasados/futuros cuando no se solicita recarga directa
                 val freshCache = matchesCacheRepository.loadFreshScheduleCache(targetSport, league, dateOpt)
@@ -1524,7 +1546,7 @@ class FootballViewModel(
                     }
                     syncWatchedStatusesAndService(freshCache.matches)
                     evaluatePollingState()
-                    return@launch
+                    return@launchSafe
                 }
             }
 
@@ -1542,7 +1564,7 @@ class FootballViewModel(
                 } else {
                     repository.fetchMatches(league, dateOpt)
                 }
-                if (_selectedSport.value != targetSport) return@launch
+                if (_selectedSport.value != targetSport) return@launchSafe
                 loadedMatchesScopeKey = scopeKey
                 if (fetched.isNotEmpty()) {
                     matchesCacheRepository.saveMatches(targetSport, league, dateOpt, fetched)
@@ -1629,7 +1651,7 @@ class FootballViewModel(
         if (!isForegroundResumed || currentRoute != ROUTE_MATCHES) return
         if (_matchesState.value.matches.none { it.status == MatchStatus.LIVE }) return
 
-        listPollingJob = viewModelScope.launch {
+        listPollingJob = launchSafe {
             while (
                 isActive &&
                 isForegroundResumed &&
@@ -1637,14 +1659,14 @@ class FootballViewModel(
                 _selectedSport.value == targetSport &&
                 _matchesState.value.matches.any { it.status == MatchStatus.LIVE }
             ) {
-                delay(LIVE_POLL_INTERVAL_MS)
-                if (!isForegroundResumed || currentRoute != ROUTE_MATCHES || _selectedSport.value != targetSport) {
-                    break
-                }
-                if (_matchesState.value.matches.none { it.status == MatchStatus.LIVE }) {
-                    break
-                }
                 try {
+                    delay(LIVE_POLL_INTERVAL_MS)
+                    if (!isForegroundResumed || currentRoute != ROUTE_MATCHES || _selectedSport.value != targetSport) {
+                        break
+                    }
+                    if (_matchesState.value.matches.none { it.status == MatchStatus.LIVE }) {
+                        break
+                    }
                     val league = _matchesState.value.selectedLeagueSlug
                     val dateOpt = _matchesState.value.selectedDateOption
                     val fetched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
@@ -1678,6 +1700,60 @@ class FootballViewModel(
         }
     }
 
+    fun loadQuickPreviewForm(match: FootballMatch) {
+        if (match.id.startsWith("sim_")) return
+        val hasBothForms = match.homeRecentForm?.matches?.isNotEmpty() == true &&
+            match.awayRecentForm?.matches?.isNotEmpty() == true
+        if (hasBothForms) return
+
+        quickPreviewJob?.cancel()
+        val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL ||
+            SupportedLeagues.sportOf(match.leagueSlug) == SportMode.AMERICAN_FOOTBALL
+        _matchesState.update { it.copy(loadingQuickPreviewMatchId = match.id) }
+        quickPreviewJob = launchSafe {
+            try {
+                val enriched = if (isAmerican) {
+                    coroutineScope {
+                        val effectiveSlug = if (match.leagueSlug == "all_american" || match.leagueSlug == "all") {
+                            "nfl"
+                        } else {
+                            match.leagueSlug
+                        }
+                        val homeDef = async {
+                            match.homeRecentForm ?: runCatching {
+                                americanRepository.fetchTeamRecentForm(effectiveSlug, match.homeTeam.id, match.homeTeam.shortName, match.id)
+                            }.getOrNull()
+                        }
+                        val awayDef = async {
+                            match.awayRecentForm ?: runCatching {
+                                americanRepository.fetchTeamRecentForm(effectiveSlug, match.awayTeam.id, match.awayTeam.shortName, match.id)
+                            }.getOrNull()
+                        }
+                        match.copy(
+                            homeRecentForm = homeDef.await(),
+                            awayRecentForm = awayDef.await()
+                        )
+                    }
+                } else {
+                    repository.fetchMatchWithMultiCompForm(match)
+                }
+                syncSingleMatchAcrossLists(enriched)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Quick preview multi-comp form load skipped: ${e.message}")
+            } finally {
+                _matchesState.update { state ->
+                    if (state.loadingQuickPreviewMatchId == match.id) {
+                        state.copy(loadingQuickPreviewMatchId = null)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
     fun openMatchDetail(match: FootballMatch) {
         detailLoadJob?.cancel()
         detailPollingJob?.cancel()
@@ -1702,7 +1778,7 @@ class FootballViewModel(
             activeWhatIfScenario = "",
             liveTacticalState = LiveTacticalUiState.Idle
         )
-        viewModelScope.launch {
+        launchSafe {
             val cachedAi = aiCacheRepository.loadFreshAiAnalysis(match.id)
             if (cachedAi != null) {
                 _detailState.update { state ->
@@ -1725,7 +1801,7 @@ class FootballViewModel(
         val current = _detailState.value.match ?: return
         val isAmerican = current.sport == SportMode.AMERICAN_FOOTBALL ||
             SupportedLeagues.sportOf(current.leagueSlug) == SportMode.AMERICAN_FOOTBALL
-        viewModelScope.launch {
+        launchSafe {
             _detailState.update { it.copy(isLiveRefreshing = true) }
             try {
                 val updated = if (isAmerican) {
@@ -1768,7 +1844,7 @@ class FootballViewModel(
 
     private fun fetchInitialMatchDetail(leagueSlug: String, matchId: String) {
         val isAmerican = SupportedLeagues.sportOf(leagueSlug) == SportMode.AMERICAN_FOOTBALL
-        detailLoadJob = viewModelScope.launch {
+        detailLoadJob = launchSafe {
             try {
                 val detail = if (isAmerican) {
                     americanRepository.fetchMatchDetail(leagueSlug, matchId)
@@ -1809,7 +1885,7 @@ class FootballViewModel(
         if (_detailState.value.match?.status != MatchStatus.LIVE) return
         val isAmerican = SupportedLeagues.sportOf(leagueSlug) == SportMode.AMERICAN_FOOTBALL
 
-        detailPollingJob = viewModelScope.launch {
+        detailPollingJob = launchSafe {
             while (
                 isActive &&
                 isForegroundResumed &&
@@ -1817,13 +1893,13 @@ class FootballViewModel(
                 _detailState.value.match?.id == matchId &&
                 _detailState.value.match?.status == MatchStatus.LIVE
             ) {
-                delay(LIVE_POLL_INTERVAL_MS)
-                if (!isForegroundResumed || currentRoute != ROUTE_MATCH_DETAIL) break
-                val current = _detailState.value.match
-                if (current == null || current.id != matchId || current.status != MatchStatus.LIVE) break
-
-                _detailState.update { it.copy(isLiveRefreshing = true) }
                 try {
+                    delay(LIVE_POLL_INTERVAL_MS)
+                    if (!isForegroundResumed || currentRoute != ROUTE_MATCH_DETAIL) break
+                    val current = _detailState.value.match
+                    if (current == null || current.id != matchId || current.status != MatchStatus.LIVE) break
+
+                    _detailState.update { it.copy(isLiveRefreshing = true) }
                     val refreshed = if (isAmerican) {
                         americanRepository.fetchLiveMatchSummary(leagueSlug, matchId, current)
                     } else {
@@ -1857,9 +1933,12 @@ class FootballViewModel(
 
     private fun syncSingleMatchAcrossLists(updated: FootballMatch) {
         _matchesState.update { state ->
-            if (state.matches.none { it.id == updated.id }) state
+            val inMain = state.matches.any { it.id == updated.id }
+            val inSearch = state.upcomingSearchMatches.any { it.id == updated.id }
+            if (!inMain && !inSearch) state
             else state.copy(
-                matches = state.matches.map { if (it.id == updated.id) updated else it },
+                matches = if (inMain) state.matches.map { if (it.id == updated.id) updated else it } else state.matches,
+                upcomingSearchMatches = if (inSearch) state.upcomingSearchMatches.map { if (it.id == updated.id) updated else it } else state.upcomingSearchMatches,
                 lastUpdatedText = nowTimeString()
             )
         }
@@ -1875,7 +1954,7 @@ class FootballViewModel(
     fun analyzeCurrentMatchWithAi(forceRefresh: Boolean = false) {
         val initialMatch = _detailState.value.match ?: return
         detailAiJob?.cancel()
-        detailAiJob = viewModelScope.launch {
+        detailAiJob = launchSafe {
             if (!forceRefresh) {
                 val cachedAi = aiCacheRepository.loadFreshAiAnalysis(initialMatch.id)
                 if (cachedAi != null) {
@@ -1888,7 +1967,7 @@ class FootballViewModel(
                             )
                         )
                     }
-                    return@launch
+                    return@launchSafe
                 }
             }
 
@@ -1964,7 +2043,7 @@ class FootballViewModel(
         val match = _detailState.value.match ?: return
         val key = "${player.teamId}_${player.id}"
         playerAiJobs[key]?.cancel()
-        playerAiJobs[key] = viewModelScope.launch {
+        playerAiJobs[key] = launchSafe {
             _detailState.update { state ->
                 state.copy(playerAiStates = state.playerAiStates + (key to PlayerAiUiState.Loading))
             }
@@ -2000,7 +2079,7 @@ class FootballViewModel(
         val pairs = Top3MatchupBuilder.buildPairs(match)
         if (pairs.isEmpty()) return
         top3AiJob?.cancel()
-        top3AiJob = viewModelScope.launch {
+        top3AiJob = launchSafe {
             _detailState.update { it.copy(top3AiState = Top3AiUiState.Loading) }
             try {
                 val res = aiRepository.analyzeTop3Comparison(match, pairs)
@@ -2049,7 +2128,7 @@ class FootballViewModel(
             isStreaming = true
         )
 
-        matchChatJob = viewModelScope.launch {
+        matchChatJob = launchSafe {
             _detailState.update { state ->
                 state.copy(
                     chatMessages = priorHistory + userMsg + placeholderAssistant,
@@ -2126,7 +2205,7 @@ class FootballViewModel(
         if (trimmed.isEmpty()) return
         val match = _detailState.value.match ?: return
         whatIfJob?.cancel()
-        whatIfJob = viewModelScope.launch {
+        whatIfJob = launchSafe {
             _detailState.update {
                 it.copy(
                     whatIfState = WhatIfUiState.Loading,
@@ -2173,14 +2252,14 @@ class FootballViewModel(
 
     fun saveCurrentPoissonPrediction() {
         val match = _detailState.value.match ?: return
-        viewModelScope.launch {
+        launchSafe {
             runCatching { historyRepository.savePoissonPrediction(match) }
         }
     }
 
     fun toggleFavoriteTeam(team: LeagueTeamOption) {
         val wasFavorite = team.teamId in latestAlertPrefs.favoriteTeamIds
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.toggleFavoriteTeam(team)
             if (!wasFavorite) {
                 val known = collectKnownMatches()
@@ -2194,7 +2273,7 @@ class FootballViewModel(
 
     fun toggleFavoriteLeague(leagueSlug: String) {
         val wasFavorite = leagueSlug in latestAlertPrefs.favoriteLeagueSlugs
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.toggleFavoriteLeague(leagueSlug)
             if (!wasFavorite) {
                 val known = collectKnownMatches()
@@ -2213,7 +2292,7 @@ class FootballViewModel(
                 watchedMatchesMeta = latestAlertPrefs.watchedMatchesMeta.filterNot { it.matchId == match.id }
             )
             latestAlertPrefs = updatedPrefs
-            viewModelScope.launch {
+            launchSafe {
                 favoritesRepository.setWatchedMatch(match, watched = false)
             }
             syncBackgroundAlertService(updatedPrefs)
@@ -2222,7 +2301,7 @@ class FootballViewModel(
             val res = reminderScheduler.scheduleOrActivateWatch(match)
             if (res.scheduled) {
                 alertNotifier.seedMatchSnapshot(match)
-                viewModelScope.launch {
+                launchSafe {
                     favoritesRepository.setWatchedMatch(match, watched = true)
                 }
                 if (res.activateServiceNow &&
@@ -2238,43 +2317,43 @@ class FootballViewModel(
     }
 
     fun setNotificationsEnabled(enabled: Boolean) {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.setNotificationsEnabled(enabled)
         }
     }
 
     fun setNotifyKickoff(enabled: Boolean) {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.setNotifyKickoff(enabled)
         }
     }
 
     fun setNotifyGoals(enabled: Boolean) {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.setNotifyGoals(enabled)
         }
     }
 
     fun setNotifyRedCards(enabled: Boolean) {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.setNotifyRedCards(enabled)
         }
     }
 
     fun setNotifyLivePressure(enabled: Boolean) {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.setNotifyLivePressure(enabled)
         }
     }
 
     fun setPressureScopeAllLive(enabled: Boolean) {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.setPressureScopeAllLive(enabled)
         }
     }
 
     fun setBackgroundInstantAlerts(enabled: Boolean) {
-        viewModelScope.launch {
+        launchSafe {
             favoritesRepository.setBackgroundInstantAlerts(enabled)
         }
     }
@@ -2334,7 +2413,7 @@ class FootballViewModel(
             .count { it.status == MatchStatus.PRE || (it.status == MatchStatus.LIVE && it.currentMinute < 72) }
         if (!forceRefresh && (currentEligible >= 6 || _isLoadingParlayCandidates.value)) return
 
-        viewModelScope.launch {
+        launchSafe {
             _isLoadingParlayCandidates.value = true
             try {
                 val upcoming = if (activeSport == SportMode.AMERICAN_FOOTBALL) {
@@ -2410,7 +2489,7 @@ class FootballViewModel(
                 }
             }
             if (updates.isNotEmpty()) {
-                viewModelScope.launch {
+                launchSafe {
                     favoritesRepository.syncWatchedMatchStatuses(updates)
                 }
             }
@@ -2477,20 +2556,20 @@ class FootballViewModel(
     private fun startInstantAlertsWatcherIfNeeded(targetSport: SportMode) {
         if (instantAlertsJob?.isActive == true) return
         if (!isForegroundResumed) return
-        instantAlertsJob = viewModelScope.launch {
+        instantAlertsJob = launchSafe {
             while (isActive && isForegroundResumed && _selectedSport.value == targetSport) {
-                delay(LIVE_POLL_INTERVAL_MS)
-                if (!isForegroundResumed || _selectedSport.value != targetSport) break
-                val prefs = latestAlertPrefs
-                val hasTargets = prefs.scheduledAlertMatchIds.isNotEmpty() ||
-                    prefs.watchedMatchesMeta.isNotEmpty() ||
-                    prefs.favoriteTeamIds.isNotEmpty() ||
-                    prefs.favoriteLeagueSlugs.isNotEmpty() ||
-                    (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
-                if (!prefs.notificationsEnabled || !hasTargets) break
-
-                // Solo consultar el deporte activo en este momento, nunca ambos al mismo tiempo
                 try {
+                    delay(LIVE_POLL_INTERVAL_MS)
+                    if (!isForegroundResumed || _selectedSport.value != targetSport) break
+                    val prefs = latestAlertPrefs
+                    val hasTargets = prefs.scheduledAlertMatchIds.isNotEmpty() ||
+                        prefs.watchedMatchesMeta.isNotEmpty() ||
+                        prefs.favoriteTeamIds.isNotEmpty() ||
+                        prefs.favoriteLeagueSlugs.isNotEmpty() ||
+                        (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
+                    if (!prefs.notificationsEnabled || !hasTargets) break
+
+                    // Solo consultar el deporte activo en este momento, nunca ambos al mismo tiempo
                     val watched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
                         if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
                             val favs = americanRepository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
@@ -2526,11 +2605,15 @@ class FootballViewModel(
     }
 
     fun verifyPendingPredictionsNow() {
-        viewModelScope.launch {
+        launchSafe {
             _accuracyState.update { it.copy(isVerifying = true) }
             try {
                 historyRepository.evaluateAgainstLoadedMatches(_matchesState.value.matches)
                 historyRepository.evaluateAllPendingFromNetwork()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Pending predictions verification skipped: ${e.message}")
             } finally {
                 _accuracyState.update { it.copy(isVerifying = false) }
             }
@@ -2538,13 +2621,13 @@ class FootballViewModel(
     }
 
     fun deletePredictionRecord(id: String) {
-        viewModelScope.launch {
+        launchSafe {
             historyRepository.deleteRecord(id)
         }
     }
 
     fun clearPredictionHistory() {
-        viewModelScope.launch {
+        launchSafe {
             historyRepository.clearAll()
         }
     }
@@ -2552,7 +2635,7 @@ class FootballViewModel(
     fun loadStandings(leagueSlug: String, forceRefresh: Boolean = false) {
         standingsJob?.cancel()
         val sport = SupportedLeagues.sportOf(leagueSlug)
-        standingsJob = viewModelScope.launch {
+        standingsJob = launchSafe {
             _standingsState.update {
                 it.copy(
                     selectedSport = sport,
@@ -2589,7 +2672,7 @@ class FootballViewModel(
         standalonePlayerAiJobs.values.forEach { it.cancel() }
         standalonePlayerAiJobs.clear()
         val sport = SupportedLeagues.sportOf(leagueSlug)
-        playersJob = viewModelScope.launch {
+        playersJob = launchSafe {
             _playersState.update {
                 it.copy(
                     selectedSport = sport,
@@ -2651,7 +2734,7 @@ class FootballViewModel(
         standalonePlayerAiJobs.clear()
         val leagueSlug = _playersState.value.selectedLeagueSlug
         val sport = SupportedLeagues.sportOf(leagueSlug)
-        playersJob = viewModelScope.launch {
+        playersJob = launchSafe {
             _playersState.update {
                 it.copy(
                     selectedTeam = team,
@@ -2718,7 +2801,7 @@ class FootballViewModel(
         )
         val key = "${player.teamId}_${player.id}"
         standalonePlayerAiJobs[key]?.cancel()
-        standalonePlayerAiJobs[key] = viewModelScope.launch {
+        standalonePlayerAiJobs[key] = launchSafe {
             _playersState.update { st ->
                 st.copy(playerAiStates = st.playerAiStates + (key to PlayerAiUiState.Loading))
             }
@@ -2818,7 +2901,7 @@ class FootballViewModel(
     fun requestLiveTacticalReadingForDetail() {
         val currentMatch = _detailState.value.match ?: return
         liveTacticalJob?.cancel()
-        liveTacticalJob = viewModelScope.launch {
+        liveTacticalJob = launchSafe {
             _detailState.update { it.copy(liveTacticalState = LiveTacticalUiState.Loading) }
             try {
                 val reading = aiRepository.generateLiveTacticalReading(currentMatch)
@@ -2850,7 +2933,7 @@ class FootballViewModel(
     fun requestLiveTacticalReadingForMatch(match: FootballMatch) {
         val matchId = match.id
         liveCardTacticalJobs[matchId]?.cancel()
-        liveCardTacticalJobs[matchId] = viewModelScope.launch {
+        liveCardTacticalJobs[matchId] = launchSafe {
             _liveMatchesState.update { st ->
                 st.copy(liveCardTacticalStates = st.liveCardTacticalStates + (matchId to LiveTacticalUiState.Loading))
             }
@@ -2904,7 +2987,7 @@ class FootballViewModel(
     fun loadPredictorLeague(leagueSlug: String) {
         predictorJob?.cancel()
         val sport = SupportedLeagues.sportOf(leagueSlug)
-        predictorJob = viewModelScope.launch {
+        predictorJob = launchSafe {
             _predictorState.update {
                 it.copy(
                     selectedSport = sport,
@@ -3004,7 +3087,7 @@ class FootballViewModel(
     ) {
         if (home == null || away == null) return
         val sport = SupportedLeagues.sportOf(leagueSlug)
-        viewModelScope.launch {
+        launchSafe {
             val homeForm = runCatching {
                 if (sport == SportMode.AMERICAN_FOOTBALL) {
                     americanRepository.fetchTeamRecentForm(leagueSlug, home.teamId, home.shortName)
@@ -3037,7 +3120,7 @@ class FootballViewModel(
     fun analyzeSimulatedMatchWithAi() {
         val match = _predictorState.value.simulatedMatch ?: return
         labAiJob?.cancel()
-        labAiJob = viewModelScope.launch {
+        labAiJob = launchSafe {
             _predictorState.update { it.copy(aiState = AiAnalysisUiState.Loading) }
             try {
                 val analysis = aiRepository.analyzeMatch(match)

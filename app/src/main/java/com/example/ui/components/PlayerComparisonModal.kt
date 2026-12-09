@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -156,14 +157,17 @@ fun PlayerComparisonModalSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptic = LocalHapticFeedback.current
 
+    val firstPlayer = players.firstOrNull() ?: return
+    val secondPlayer = players.getOrNull(1) ?: return
+    val resolvedInitialA = initialPlayerA ?: firstPlayer
     var playerA by remember(players) {
-        mutableStateOf(initialPlayerA ?: players.first())
+        mutableStateOf(resolvedInitialA)
     }
     var playerB by remember(players) {
         mutableStateOf(
-            initialPlayerB?.takeIf { it.id != (initialPlayerA ?: players.first()).id }
-                ?: players.firstOrNull { it.id != (initialPlayerA ?: players.first()).id }
-                ?: players[1]
+            initialPlayerB?.takeIf { it.id != resolvedInitialA.id }
+                ?: players.firstOrNull { it.id != resolvedInitialA.id }
+                ?: secondPlayer
         )
     }
 
@@ -506,6 +510,7 @@ private fun PlayerSelectorDropdownChip(
             modifier = Modifier
                 .background(CarbonHighlight)
                 .width(240.dp)
+                .heightIn(max = 360.dp)
         ) {
             allPlayers.forEach { candidate ->
                 DropdownMenuItem(

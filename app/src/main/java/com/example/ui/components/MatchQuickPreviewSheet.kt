@@ -30,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
 import com.example.data.MatchStatus
 import com.example.data.SportMode
+import com.example.data.TeamRecentFormSummary
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -136,7 +138,8 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
             )
         )
 
-        val best = candidates.maxByOrNull { it.pct } ?: candidates.first()
+        val best = candidates.maxByOrNull { it.pct } ?: candidates.firstOrNull()
+            ?: Candidate("Victoria $homeName", "Favorito estadístico", 55, listOf("Proyección equilibrada.", "Sin datos adicionales."))
         return StrongestStatisticalTrend(
             pickLabel = best.label,
             subtitle = best.sub,
@@ -145,52 +148,94 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
         )
     }
 
-    // Soccer: weigh model probabilities + recent form + home/away venue splits + standings + odds
-    val homeFormWins = hForm?.matches?.count { it.resultLetter == "G" } ?: 0
-    val awayFormWins = aForm?.matches?.count { it.resultLetter == "G" } ?: 0
+    // Soccer: weigh model probabilities + recent 5-match multi-competition points, goals & venue splits
+    val homeFormWins = hForm?.matches?.count { it.vedLetter == "V" } ?: 0
+    val awayFormWins = aForm?.matches?.count { it.vedLetter == "V" } ?: 0
+    val homePtsRate = hForm?.takeIf { it.recentMaxPoints > 0 }?.let {
+        it.recentPointsEarned.toDouble() / it.recentMaxPoints.toDouble()
+    }
+    val awayPtsRate = aForm?.takeIf { it.recentMaxPoints > 0 }?.let {
+        it.recentPointsEarned.toDouble() / it.recentMaxPoints.toDouble()
+    }
+    val recentPtsEdge = if (homePtsRate != null && awayPtsRate != null) {
+        ((homePtsRate - awayPtsRate) * 7.0).roundToInt().coerceIn(-6, 6)
+    } else 0
+    val homeGoalDiffPerGame = hForm?.let { it.avgGoalsScored - it.avgGoalsConceded } ?: 0.0
+    val awayGoalDiffPerGame = aForm?.let { it.avgGoalsScored - it.avgGoalsConceded } ?: 0.0
+
     val homeSplit = hForm?.homeSplit
     val awaySplit = aForm?.awaySplit
     val rankDiff = if (hStand != null && aStand != null) (aStand.rank - hStand.rank) else 0 // positive = home higher
 
-    val dc1xBoost = ((if (rankDiff >= 4) 3 else 0) + (if (homeFormWins >= 3) 2 else 0) + (if ((homeSplit?.losses ?: 1) == 0) 2 else 0))
-    val dcx2Boost = ((if (rankDiff <= -4) 3 else 0) + (if (awayFormWins >= 3) 2 else 0) + (if ((awaySplit?.losses ?: 1) == 0) 2 else 0))
-    val over15Boost = if ((hForm?.avgGoalsScored ?: 0.0) + (aForm?.avgGoalsScored ?: 0.0) >= 2.8) 2 else 0
-    val over25Boost = if ((match.headToHead?.over25RatePct ?: 0) >= 60) 3 else 0
-    val under25Boost = if ((hForm?.cleanSheetRatePct ?: 0) >= 40 && (aForm?.cleanSheetRatePct ?: 0) >= 40) 3 else 0
-    val bttsBoost = if ((match.headToHead?.bttsRatePct ?: 0) >= 60) 3 else 0
+    val dc1xBoost = (if (rankDiff >= 4) 3 else 0) +
+        (if (homeFormWins >= 3) 2 else 0) +
+        (if ((homeSplit?.losses ?: 1) == 0) 2 else 0) +
+        recentPtsEdge.coerceIn(-4, 5) +
+        (if (homeGoalDiffPerGame >= 0.8) 2 else if (homeGoalDiffPerGame <= -0.8) -2 else 0)
+    val dcx2Boost = (if (rankDiff <= -4) 3 else 0) +
+        (if (awayFormWins >= 3) 2 else 0) +
+        (if ((awaySplit?.losses ?: 1) == 0) 2 else 0) -
+        recentPtsEdge.coerceIn(-5, 4) +
+        (if (awayGoalDiffPerGame >= 0.8) 2 else if (awayGoalDiffPerGame <= -0.8) -2 else 0)
+
+    val combinedRecentAvgGoals = if (hForm != null && aForm != null && hForm.matches.isNotEmpty() && aForm.matches.isNotEmpty()) {
+        (hForm.avgGoalsScored + aForm.avgGoalsScored + hForm.avgGoalsConceded + aForm.avgGoalsConceded) / 2.0
+    } else null
+    val over15Boost = when {
+        combinedRecentAvgGoals != null && combinedRecentAvgGoals >= 3.0 -> 4
+        combinedRecentAvgGoals != null && combinedRecentAvgGoals >= 2.5 -> 2
+        combinedRecentAvgGoals != null && combinedRecentAvgGoals <= 1.7 -> -3
+        else -> 0
+    }
+    val over25Boost = (if ((match.headToHead?.over25RatePct ?: 0) >= 60) 3 else 0) +
+        when {
+            hForm != null && aForm != null && ((hForm.over25RatePct + aForm.over25RatePct) / 2) >= 70 -> 4
+            hForm != null && aForm != null && ((hForm.over25RatePct + aForm.over25RatePct) / 2) <= 30 -> -4
+            else -> 0
+        }
+    val under25Boost = (if ((hForm?.cleanSheetRatePct ?: 0) >= 40 && (aForm?.cleanSheetRatePct ?: 0) >= 40) 3 else 0) +
+        if (combinedRecentAvgGoals != null && combinedRecentAvgGoals <= 2.0) 4 else 0
+    val bttsBoost = (if ((match.headToHead?.bttsRatePct ?: 0) >= 60) 3 else 0) +
+        if (hForm != null && aForm != null && ((hForm.bttsRatePct + aForm.bttsRatePct) / 2) >= 65) 4 else 0
 
     data class SoccerCandidate(val label: String, val sub: String, val pct: Int, val r1: String, val r2: String)
 
     val candidates = mutableListOf<SoccerCandidate>()
+    val homeLastOpp = hForm?.matches?.firstOrNull()?.let {
+        "${it.vedLetter} ${it.teamGoals}-${it.opponentGoals} vs ${it.opponentName} (${it.competitionName})"
+    }
+    val awayLastOpp = aForm?.matches?.firstOrNull()?.let {
+        "${it.vedLetter} ${it.teamGoals}-${it.opponentGoals} vs ${it.opponentName} (${it.competitionName})"
+    }
 
     // 1. Double Chance 1X
-    val dc1xPct = (pred.doubleChance1X + dc1xBoost).coerceIn(45, 91)
+    val dc1xPct = (pred.doubleChance1X + dc1xBoost).coerceIn(45, 92)
     candidates += SoccerCandidate(
         label = "Doble Oportunidad 1X ($homeName o Empate)",
-        sub = "Respaldo de localía y forma",
+        sub = "Respaldo de localía y forma reciente",
         pct = dc1xPct,
         r1 = when {
             hForm != null && hForm.matches.isNotEmpty() ->
-                "$homeName registra racha ${hForm.formString} (${fmt1(hForm.avgGoalsScored)} GF/p) y se fortalece jugando en casa."
+                "$homeName llega con ${hForm.vedFormString} (${hForm.recentPointsEarned}/${hForm.recentMaxPoints} pts, ${hForm.totalGoalsScored}-${hForm.totalGoalsConceded} goles); último: ${homeLastOpp ?: "-"}."
             hStand != null && aStand != null ->
                 "$homeName (#${hStand.rank}, ${hStand.points} pts) parte con solidez en casa ante $awayName (#${aStand.rank})."
             else ->
                 "El factor localía da a $homeName ${pred.homeWinProb}% de triunfo y ${pred.drawProb}% de empate."
         },
         r2 = oddsHint?.let {
-            "Los momios ($it) y el xG local (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)}) confirman alta protección 1X."
-        } ?: "La proyección Poisson (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} xG) respalda evitar la derrota local."
+            "Los momios ($it) y el xG proyectado (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)}) confirman protección 1X ($dc1xPct%)."
+        } ?: "La proyección Poisson calibrada (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} xG) respalda evitar la derrota local."
     )
 
     // 2. Double Chance X2
-    val dcx2Pct = (pred.doubleChanceX2 + dcx2Boost).coerceIn(45, 91)
+    val dcx2Pct = (pred.doubleChanceX2 + dcx2Boost).coerceIn(45, 92)
     candidates += SoccerCandidate(
         label = "Doble Oportunidad X2 (Empate o $awayName)",
-        sub = "Respaldo visitante sólido",
+        sub = "Respaldo visitante en racha",
         pct = dcx2Pct,
         r1 = when {
             aForm != null && aForm.matches.isNotEmpty() ->
-                "$awayName llega con racha ${aForm.formString} y promedio de ${fmt1(aForm.avgGoalsScored)} goles anotados por juego."
+                "$awayName registra ${aForm.vedFormString} (${aForm.recentPointsEarned}/${aForm.recentMaxPoints} pts, ${fmt1(aForm.avgGoalsScored)} GF/p); último: ${awayLastOpp ?: "-"}."
             aStand != null && hStand != null ->
                 "$awayName (#${aStand.rank}, ${aStand.points} pts) supera en tabla a $homeName (#${hStand.rank})."
             else ->
@@ -201,31 +246,35 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
         } ?: "El equilibrio ofensivo visitante (${fmt1(pred.expectedAwayGoals)} xG) sostiene el X2 con $dcx2Pct%."
     )
 
-    // 3. Direct Home Win if strongly favored (>= 64%)
-    if (pred.homeWinProb >= 62) {
-        val hwPct = (pred.homeWinProb + (if (rankDiff >= 5) 2 else 0)).coerceIn(60, 89)
+    // 3. Direct Home Win if strongly favored (>= 60%)
+    if (pred.homeWinProb >= 60) {
+        val hwPct = (pred.homeWinProb + (if (rankDiff >= 5) 2 else 0) + recentPtsEdge.coerceIn(-3, 4)).coerceIn(58, 90)
         candidates += SoccerCandidate(
             label = "Victoria Directa: $homeName (1)",
             sub = "Favorito estadístico claro",
             pct = hwPct,
-            r1 = if (hStand != null && aStand != null) {
+            r1 = if (hForm != null && hForm.matches.isNotEmpty()) {
+                "$homeName suma ${hForm.recentPointsEarned}/${hForm.recentMaxPoints} pts recientes (${hForm.vedFormString}) con ${hForm.totalGoalsScored} GF en 5 juegos."
+            } else if (hStand != null && aStand != null) {
                 "$homeName (#${hStand.rank}) suma ${hStand.points} pts y recibe a un rival en el puesto #${aStand.rank}."
             } else {
                 "$homeName domina el modelo con ${pred.homeWinProb}% de probabilidad de victoria en casa."
             },
             r2 = "xG proyectado favorable (${fmt1(pred.expectedHomeGoals)} a ${fmt1(pred.expectedAwayGoals)})" +
-                (oddsHint?.let { " alineado con los momios ($it)." } ?: " con alta superioridad en casa.")
+                (oddsHint?.let { " alineado con los momios ($it)." } ?: " con alta superioridad reciente.")
         )
     }
 
-    // 4. Direct Away Win if strongly favored (>= 62%)
-    if (pred.awayWinProb >= 62) {
-        val awPct = (pred.awayWinProb + (if (rankDiff <= -5) 2 else 0)).coerceIn(60, 89)
+    // 4. Direct Away Win if strongly favored (>= 60%)
+    if (pred.awayWinProb >= 60) {
+        val awPct = (pred.awayWinProb + (if (rankDiff <= -5) 2 else 0) - recentPtsEdge.coerceIn(-4, 3)).coerceIn(58, 90)
         candidates += SoccerCandidate(
             label = "Victoria Directa: $awayName (2)",
             sub = "Favorito visitante claro",
             pct = awPct,
-            r1 = if (hStand != null && aStand != null) {
+            r1 = if (aForm != null && aForm.matches.isNotEmpty()) {
+                "$awayName acumula ${aForm.recentPointsEarned}/${aForm.recentMaxPoints} pts recientes (${aForm.vedFormString}) y ${fmt1(aForm.avgGoalsScored)} GF/p."
+            } else if (hStand != null && aStand != null) {
                 "$awayName (#${aStand.rank}, ${aStand.points} pts) supera ampliamente en rendimiento a $homeName (#${hStand.rank})."
             } else {
                 "$awayName lidera la proyección como visitante con ${pred.awayWinProb}% de triunfo."
@@ -236,7 +285,7 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
     }
 
     // 5. Over 1.5 Goals (high-probability safety trend)
-    val over15Pct = (em.over15Prob + over15Boost).coerceIn(45, 90)
+    val over15Pct = (em.over15Prob + over15Boost).coerceIn(45, 91)
     candidates += SoccerCandidate(
         label = "Más de 1.5 Goles Totales",
         sub = "Tendencia de anotación constante",
@@ -246,48 +295,59 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
         } else {
             "La suma esperada de goles es ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG entre ambos clubes."
         },
-        r2 = "El modelo Poisson estima un $over15Pct% de ver al menos 2 tantos en los 90 minutos."
+        r2 = "El modelo Poisson calibrado estima un $over15Pct% de ver al menos 2 tantos en el partido."
     )
 
     // 6. Over 2.5 Goals if strong
-    val over25Pct = (pred.over25Prob + over25Boost).coerceIn(35, 86)
+    val over25Pct = (pred.over25Prob + over25Boost).coerceIn(35, 88)
     candidates += SoccerCandidate(
         label = "Más de 2.5 Goles (Altas)",
         sub = "Ritmo ofensivo elevado",
         pct = over25Pct,
-        r1 = "Expectativa combinada de ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG con llegadas constantes.",
+        r1 = if (hForm != null && aForm != null) {
+            "Ritmo reciente de ${fmt1(hForm.avgGoalsScored + aForm.avgGoalsScored)} GF/p combinados (${hForm.totalGoalsScored} GF y ${aForm.totalGoalsScored} GF en sus últimos 5)."
+        } else {
+            "Expectativa combinada de ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG con llegadas constantes."
+        },
         r2 = match.headToHead?.takeIf { it.matches.isNotEmpty() }?.let { h2h ->
             "El historial directo (H2H) promedia ${fmt1(h2h.avgTotalGoals)} goles con ${h2h.over25RatePct}% de Altas +2.5."
-        } ?: "Las defensas conceden espacios suficientes para superar la línea de 2.5 goles ($over25Pct%)."
+        } ?: "El volumen ofensivo reciente respalda superar la línea de 2.5 goles ($over25Pct%)."
     )
 
     // 7. Under 2.5 Goals if strong
-    val under25Pct = (em.under25Prob + under25Boost).coerceIn(35, 86)
+    val under25Pct = (em.under25Prob + under25Boost).coerceIn(35, 88)
     candidates += SoccerCandidate(
         label = "Menos de 2.5 Goles (Bajas)",
         sub = "Duelo cerrado y táctico",
         pct = under25Pct,
         r1 = "Proyección contenida de ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} goles totales entre ambos equipos.",
-        r2 = "El orden defensivo y la baja tasa reciente de +2.5 respaldan un marcador corto ($under25Pct%)."
+        r2 = if (hForm != null && aForm != null) {
+            "Reciben apenas ${fmt1(hForm.avgGoalsConceded)} y ${fmt1(aForm.avgGoalsConceded)} GC/p en sus últimos 5 juegos ($under25Pct%)."
+        } else {
+            "El orden defensivo y la baja tasa reciente de +2.5 respaldan un marcador corto ($under25Pct%)."
+        }
     )
 
     // 8. BTTS Yes if strong
-    val bttsPct = (pred.bttsProb + bttsBoost).coerceIn(35, 86)
+    val bttsPct = (pred.bttsProb + bttsBoost).coerceIn(35, 88)
     candidates += SoccerCandidate(
         label = "Ambos Equipos Marcan: Sí",
         sub = "Producción ofensiva bilateral",
         pct = bttsPct,
-        r1 = "Tanto $homeName (${fmt1(pred.expectedHomeGoals)} xG) como $awayName (${fmt1(pred.expectedAwayGoals)} xG) generan peligro real.",
-        r2 = match.headToHead?.takeIf { it.matches.isNotEmpty() }?.let { h2h ->
+        r1 = "Tanto $homeName (${fmt1(pred.expectedHomeGoals)} xG) como $awayName (${fmt1(pred.expectedAwayGoals)} xG) generan peligro constante.",
+        r2 = if (hForm != null && aForm != null) {
+            "Sus últimos 5 juegos muestran Ambos Marcan en ${hForm.bttsRatePct}% ($homeName) y ${aForm.bttsRatePct}% ($awayName)."
+        } else match.headToHead?.takeIf { it.matches.isNotEmpty() }?.let { h2h ->
             "En sus últimos cruces directos ambos anotaron en el ${h2h.bttsRatePct}% de los partidos."
         } ?: "Sus promedios recientes de goles a favor y en contra apuntan a anotaciones en ambas porterías."
     )
 
-    val best = candidates.maxByOrNull { it.pct } ?: candidates.first()
+    val best = candidates.maxByOrNull { it.pct } ?: candidates.firstOrNull()
+        ?: SoccerCandidate("Doble Oportunidad 1X ($homeName)", "Respaldo estadístico", 55, "Sin tendencia dominante.", "Modelo calibrado estable.")
     return StrongestStatisticalTrend(
         pickLabel = best.label,
         subtitle = best.sub,
-        confidencePct = best.pct.coerceIn(50, 91),
+        confidencePct = best.pct.coerceIn(50, 92),
         reasons = listOf(best.r1, best.r2)
     )
 }
@@ -297,12 +357,20 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
 fun MatchQuickPreviewBottomSheet(
     match: FootballMatch,
     isReminderScheduled: Boolean,
+    isLoadingRecentForm: Boolean = false,
     onBellClick: () -> Unit,
     onEnterMatch: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val trend = remember(match.id, match.homeTeam.score, match.awayTeam.score, match.homeRecentForm, match.awayRecentForm) {
+    val trend = remember(
+        match.id,
+        match.homeTeam.score,
+        match.awayTeam.score,
+        match.homeRecentForm,
+        match.awayRecentForm,
+        match.prediction
+    ) {
         computeStrongestStatisticalTrend(match)
     }
     val isLive = match.status == MatchStatus.LIVE
@@ -733,7 +801,18 @@ fun MatchQuickPreviewBottomSheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
+
+            // Multi-Competition Recent Form Strip (V / E / D, Goals F/C, League Rivals)
+            if (isLoadingRecentForm || match.homeRecentForm != null || match.awayRecentForm != null) {
+                QuickPreviewRecentFormCard(
+                    match = match,
+                    isLoading = isLoadingRecentForm
+                )
+                Spacer(Modifier.height(14.dp))
+            } else {
+                Spacer(Modifier.height(4.dp))
+            }
 
             // Primary Neon Green Button: 'Entrar al partido →'
             Button(
@@ -760,6 +839,125 @@ fun MatchQuickPreviewBottomSheet(
                     modifier = Modifier.size(18.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickPreviewRecentFormCard(
+    match: FootballMatch,
+    isLoading: Boolean
+) {
+    val homeForm = match.homeRecentForm
+    val awayForm = match.awayRecentForm
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CarbonElevated,
+        border = BorderStroke(1.dp, BorderSubtle),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("quick_sheet_recent_form_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "RACHA RECIENTE (ÚLT. 5 • LIGA Y COPAS)",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.5.sp
+                    ),
+                    color = TacticalCyan
+                )
+            }
+
+            if (isLoading && homeForm == null && awayForm == null) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = TurfEmerald,
+                    trackColor = PitchObsidian
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Consultando últimos 5 resultados domésticos y de copa...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Spacer(Modifier.height(8.dp))
+                homeForm?.takeIf { it.matches.isNotEmpty() }?.let { hf ->
+                    QuickTeamStreakBlock(
+                        teamName = match.homeTeam.shortName,
+                        form = hf,
+                        accent = TurfEmerald
+                    )
+                }
+                if (homeForm?.matches?.isNotEmpty() == true && awayForm?.matches?.isNotEmpty() == true) {
+                    HorizontalDivider(
+                        color = BorderSubtle.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+                awayForm?.takeIf { it.matches.isNotEmpty() }?.let { af ->
+                    QuickTeamStreakBlock(
+                        teamName = match.awayTeam.shortName,
+                        form = af,
+                        accent = TacticalCyan
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickTeamStreakBlock(
+    teamName: String,
+    form: TeamRecentFormSummary,
+    accent: Color
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = teamName,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            VedBadgesRow(matches = form.matches, fallbackForm = form.formString)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "${form.recentPointsEarned}/${form.recentMaxPoints} pts • ${form.totalGoalsScored} GF / ${form.totalGoalsConceded} GC (${fmt1(form.avgGoalsScored)} GF/p)",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        val recentSummaryLine = form.matches.take(3).joinToString("  •  ") { m ->
+            val compTag = m.competitionName.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+            "${m.vedLetter} ${m.teamGoals}-${m.opponentGoals} ${m.opponentName}$compTag"
+        }
+        if (recentSummaryLine.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = recentSummaryLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
