@@ -1383,13 +1383,31 @@ class FootballViewModel(
         liveCenterPollingJob = null
         val targetSport = _selectedSport.value
         liveLoadJob = launchSafe {
-            _liveMatchesState.update {
-                it.copy(
-                    selectedSport = targetSport,
-                    isLoading = showFullLoader,
-                    isRefreshing = !showFullLoader,
-                    errorMessage = null
-                )
+            val cachedLive = if (showFullLoader) {
+                matchesCacheRepository.loadLiveFallback(targetSport)
+            } else null
+            if (cachedLive != null && cachedLive.matches.isNotEmpty() && _selectedSport.value == targetSport) {
+                _liveMatchesState.update {
+                    it.copy(
+                        selectedSport = targetSport,
+                        matches = cachedLive.matches,
+                        isLoading = false,
+                        isRefreshing = true,
+                        errorMessage = null,
+                        lastUpdatedText = "Caché (${cachedLive.savedAtDisplay}) • sincronizando...",
+                        isShowingCachedData = false,
+                        cachedDataTimestampText = ""
+                    )
+                }
+            } else {
+                _liveMatchesState.update {
+                    it.copy(
+                        selectedSport = targetSport,
+                        isLoading = showFullLoader,
+                        isRefreshing = !showFullLoader,
+                        errorMessage = null
+                    )
+                }
             }
             try {
                 val liveList = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
@@ -1550,13 +1568,35 @@ class FootballViewModel(
                 }
             }
 
-            _matchesState.update {
-                it.copy(
-                    selectedSport = targetSport,
-                    isLoading = showFullLoader,
-                    isRefreshing = !showFullLoader,
-                    errorMessage = null
-                )
+            // Carga instantánea desde DataStore antes de consultar la red para evitar bloqueos de UI
+            val instantCache = if (dateOpt == DateFilterOption.TODAY) {
+                matchesCacheRepository.loadLaunchSnapshot(targetSport, league, dateOpt)
+            } else {
+                matchesCacheRepository.loadMatches(targetSport, league, dateOpt)
+            }
+
+            if (instantCache != null && instantCache.matches.isNotEmpty() && _selectedSport.value == targetSport) {
+                _matchesState.update {
+                    it.copy(
+                        selectedSport = targetSport,
+                        matches = instantCache.matches,
+                        isLoading = false,
+                        isRefreshing = true,
+                        errorMessage = null,
+                        lastUpdatedText = "Caché (${instantCache.savedAtDisplay}) • actualizando...",
+                        isShowingCachedData = false,
+                        cachedDataTimestampText = ""
+                    )
+                }
+            } else {
+                _matchesState.update {
+                    it.copy(
+                        selectedSport = targetSport,
+                        isLoading = showFullLoader,
+                        isRefreshing = !showFullLoader,
+                        errorMessage = null
+                    )
+                }
             }
             try {
                 val fetched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {

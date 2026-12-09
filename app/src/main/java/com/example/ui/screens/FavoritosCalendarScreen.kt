@@ -216,7 +216,7 @@ fun FavoritosCalendarScreen(
         ) {
             val isSearching = uiState.clubSearchQuery.trim().length >= 2
             if (isSearching) {
-                item(key = "club_search_results") {
+                item(key = "club_search_results", contentType = "club_search_results") {
                     ClubSearchResultsCard(
                         query = uiState.clubSearchQuery.trim(),
                         results = uiState.clubSearchResults,
@@ -228,7 +228,7 @@ fun FavoritosCalendarScreen(
             }
 
             if (uiState.favoriteTeams.isEmpty()) {
-                item(key = "favorites_empty_state") {
+                item(key = "favorites_empty_state", contentType = "favorites_empty_state") {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = CarbonSurface,
@@ -278,7 +278,8 @@ fun FavoritosCalendarScreen(
                 val safeFavoriteTeams = uiState.favoriteTeams.distinctBy { it.teamId.ifBlank { it.name } }
                 itemsIndexed(
                     items = safeFavoriteTeams,
-                    key = { idx, team -> "fav_team_card_${team.teamId.ifBlank { team.name }}_$idx" }
+                    key = { idx, team -> "fav_team_card_${team.teamId.ifBlank { team.name }}_$idx" },
+                    contentType = { _, _ -> "fav_team_calendar_card" }
                 ) { _, team ->
                     val calendarData = uiState.calendarsByTeamId[team.teamId]
                         ?: FavoriteTeamCalendarData(team = team, isLoading = true)
@@ -605,7 +606,8 @@ private fun FavoriteClubCalendarCard(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(
                                     items = safeRecentMatches,
-                                    key = { idx, rm -> "rec_${team.teamId}_${rm.eventId.ifBlank { rm.opponentName }}_$idx" }
+                                    key = { idx, rm -> "rec_${team.teamId}_${rm.eventId.ifBlank { rm.opponentName }}_$idx" },
+                                    contentType = { _, _ -> "recent_fixture_pill" }
                                 ) { _, rm ->
                                     val badgeColor = when (rm.resultLetter) {
                                         "G" -> TurfEmerald

@@ -119,7 +119,11 @@ fun StandingsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(LeagueCategory.entries, key = { it.name }) { category ->
+                items(
+                    items = LeagueCategory.entries,
+                    key = { it.name },
+                    contentType = { "category_chip" }
+                ) { category ->
                     val selected = uiState.selectedLeagueCategory == category
                     FilterChip(
                         selected = selected,
@@ -151,7 +155,11 @@ fun StandingsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(visibleLeagues, key = { it.slug }) { league ->
+            items(
+                items = visibleLeagues,
+                key = { it.slug },
+                contentType = { "league_chip" }
+            ) { league ->
                 val selected = uiState.selectedLeagueSlug == league.slug
                 FilterChip(
                     selected = selected,
@@ -240,7 +248,8 @@ fun StandingsScreen(
                         ) {
                             itemsIndexed(
                                 items = safeRows,
-                                key = { idx, row -> "st_${row.groupName}_${row.teamId.ifBlank { row.teamName }}_$idx" }
+                                key = { idx, row -> "st_${row.groupName}_${row.teamId.ifBlank { row.teamName }}_$idx" },
+                                contentType = { _, _ -> "standing_row" }
                             ) { _, row ->
                                 val isFav = row.teamId in favoriteTeamIds
                                 StandingTableRow(

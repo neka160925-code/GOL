@@ -172,7 +172,7 @@ fun FavoritesAlertsScreen(
         ) {
             // Permission prompt for Android 13+
             if (!permissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                item {
+                item(key = "alerts_permission_prompt", contentType = "alerts_permission_prompt") {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = AmberGold.copy(alpha = 0.12f),
@@ -217,7 +217,7 @@ fun FavoritesAlertsScreen(
             }
 
             // Local Alert Toggles
-            item {
+            item(key = "alerts_local_toggles", contentType = "alerts_local_toggles") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -335,7 +335,7 @@ fun FavoritesAlertsScreen(
             }
 
             // Favorite Leagues
-            item {
+            item(key = "alerts_favorite_leagues", contentType = "alerts_favorite_leagues") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -406,7 +406,7 @@ fun FavoritesAlertsScreen(
             }
 
             // Favorite Teams
-            item {
+            item(key = "alerts_favorite_teams", contentType = "alerts_favorite_teams") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -476,7 +476,7 @@ fun FavoritesAlertsScreen(
             }
 
             // App Auto-Update (GitHub Releases)
-            item {
+            item(key = "alerts_github_updater", contentType = "alerts_github_updater") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -574,7 +574,7 @@ fun FavoritesAlertsScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            item(key = "alerts_bottom_spacer", contentType = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
         }
     }
 }

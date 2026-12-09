@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -182,7 +183,7 @@ fun AccuracyHistoryScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Summary Scorecard
-            item {
+            item(key = "accuracy_summary_card", contentType = "accuracy_summary_card") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -281,11 +282,11 @@ fun AccuracyHistoryScreen(
 
             // Accuracy Charts by League
             if (stats.byLeague.isNotEmpty()) {
-                item {
+                item(key = "accuracy_league_charts", contentType = "accuracy_league_charts") {
                     LeagueAccuracyChartsSection(byLeague = stats.byLeague)
                 }
             } else if (uiState.records.isNotEmpty()) {
-                item {
+                item(key = "accuracy_charts_pending", contentType = "accuracy_charts_pending") {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = CarbonSurface,
@@ -322,7 +323,7 @@ fun AccuracyHistoryScreen(
             }
 
             if (uiState.records.isEmpty()) {
-                item {
+                item(key = "accuracy_empty_state", contentType = "accuracy_empty_state") {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = MaterialTheme.shapes.large,
@@ -356,13 +357,17 @@ fun AccuracyHistoryScreen(
                     }
                 }
             } else {
-                item {
+                item(key = "accuracy_records_header", contentType = "accuracy_records_header") {
                     Text(
                         text = "Pronósticos Registrados (${uiState.records.size})",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                     )
                 }
-                items(uiState.records, key = { it.id }) { rec ->
+                items(
+                    items = uiState.records,
+                    key = { it.id },
+                    contentType = { "prediction_record" }
+                ) { rec ->
                     PredictionRecordCard(
                         record = rec,
                         onDelete = { onDeleteRecord(rec.id) }
@@ -370,7 +375,7 @@ fun AccuracyHistoryScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            item(key = "accuracy_bottom_spacer", contentType = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
@@ -634,19 +639,25 @@ private fun LeagueAccuracyChartsSection(
                                     .fillMaxWidth()
                                     .height(144.dp)
                             ) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
-                                    listOf(0f, 0.25f, 0.50f, 0.75f, 1f).forEach { frac ->
-                                        val y = size.height * frac
-                                        drawLine(
-                                            color = if (frac == 0.5f) Color(0x40FFC400) else Color(0x289FB0C2),
-                                            start = Offset(0f, y),
-                                            end = Offset(size.width, y),
-                                            strokeWidth = if (frac == 0.5f) 1.8f else 1.2f,
-                                            pathEffect = dash
-                                        )
-                                    }
-                                }
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .drawWithCache {
+                                            val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                                            onDrawBehind {
+                                                listOf(0f, 0.25f, 0.50f, 0.75f, 1f).forEach { frac ->
+                                                    val y = size.height * frac
+                                                    drawLine(
+                                                        color = if (frac == 0.5f) Color(0x40FFC400) else Color(0x289FB0C2),
+                                                        start = Offset(0f, y),
+                                                        end = Offset(size.width, y),
+                                                        strokeWidth = if (frac == 0.5f) 1.8f else 1.2f,
+                                                        pathEffect = dash
+                                                    )
+                                                }
+                                            }
+                                        }
+                                )
 
                                 Row(
                                     modifier = Modifier.fillMaxSize(),
@@ -676,6 +687,11 @@ private fun LeagueAccuracyChartsSection(
                                                     lg.hitRatePct >= 45 -> TacticalCyan
                                                     else -> AmberGold
                                                 }
+                                                val barBrush = remember(barAccent) {
+                                                    Brush.verticalGradient(
+                                                        colors = listOf(barAccent, barAccent.copy(alpha = 0.45f))
+                                                    )
+                                                }
                                                 Text(
                                                     text = "${lg.hitRatePct}%",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
@@ -698,11 +714,7 @@ private fun LeagueAccuracyChartsSection(
                                                         )
                                                     }
                                                     drawRoundRect(
-                                                        brush = Brush.verticalGradient(
-                                                            colors = listOf(barAccent, barAccent.copy(alpha = 0.45f)),
-                                                            startY = top,
-                                                            endY = size.height
-                                                        ),
+                                                        brush = barBrush,
                                                         topLeft = Offset(0f, top),
                                                         size = Size(size.width, barHeight),
                                                         cornerRadius = CornerRadius(8f, 8f)

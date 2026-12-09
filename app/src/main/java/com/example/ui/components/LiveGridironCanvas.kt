@@ -57,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -424,6 +426,81 @@ fun LiveGraphicalGridironScreen(
             Spacer(Modifier.height(8.dp))
 
             // 100-Yard Gridiron Canvas
+            val precomputedGridironPins = remember(events) {
+                val last5Key = events
+                    .filter { it.isKeyEvent }
+                    .ifEmpty {
+                        events.filter {
+                            it.kind == EventKind.GOAL ||
+                                it.kind == EventKind.PENALTY_GOAL ||
+                                it.kind == EventKind.SHOT ||
+                                it.kind == EventKind.RED_CARD
+                        }
+                    }
+                    .take(5)
+                val laneFracs = floatArrayOf(0.24f, 0.72f, 0.36f, 0.62f, 0.48f)
+                last5Key.mapIndexed { idx, ev ->
+                    val yard = resolveGridironBallYard(
+                        situation = null,
+                        activeEvent = ev,
+                        selectedEventIndex = idx + 1
+                    )
+                    val shortTag = when (ev.kind) {
+                        EventKind.GOAL -> "TD"
+                        EventKind.SHOT -> "FG"
+                        EventKind.PENALTY_GOAL -> "SAF"
+                        EventKind.RED_CARD -> "TO"
+                        else -> ev.playerName.split(" ").firstOrNull()?.take(6) ?: "Jug."
+                    }
+                    PrecomputedGridironPin(
+                        yardFraction = (yard / 100f).coerceIn(0.05f, 0.95f),
+                        laneFraction = laneFracs[idx % laneFracs.size],
+                        pinColor = resolveGridironEventColor(ev, null),
+                        labelText = "${ev.minuteDisplay} $shortTag".trim()
+                    )
+                }
+            }
+            val driveOverlaySpec = remember(selectedEventIndex, situation, activeEvent) {
+                val latestPlayNarrative = when {
+                    selectedEventIndex == 0 && situation?.lastPlayText?.isNotBlank() == true -> situation.lastPlayText
+                    activeEvent != null -> activeEvent.detailText
+                    else -> situation?.lastPlayText.orEmpty()
+                }
+                val parsedYardsDelta = extractGridironPlayYards(latestPlayNarrative)
+                val isHomeOffensiveAdvance = when {
+                    selectedEventIndex == 0 && situation != null -> situation.possessionIsHome
+                    activeEvent != null -> activeEvent.isHome
+                    else -> true
+                }
+                val shouldDrawDriveArc = (parsedYardsDelta != null && parsedYardsDelta != 0) || (
+                    activeEvent != null && (
+                        activeEvent.kind == EventKind.GOAL ||
+                            activeEvent.kind == EventKind.SHOT ||
+                            activeEvent.kind == EventKind.CORNER
+                        )
+                    )
+                val lowerNarr = latestPlayNarrative.lowercase()
+                val isTouchdownFlash = activeEvent?.kind == EventKind.GOAL || "touchdown" in lowerNarr
+                val isFieldGoalFlash = activeEvent?.kind == EventKind.SHOT ||
+                    activeEvent?.kind == EventKind.PENALTY_GOAL ||
+                    "gol de campo" in lowerNarr ||
+                    "field goal" in lowerNarr
+                val isInterceptionFlash = activeEvent?.kind == EventKind.RED_CARD ||
+                    "intercep" in lowerNarr ||
+                    "balón suelto" in lowerNarr ||
+                    "fumble" in lowerNarr
+                GridironDriveOverlaySpec(
+                    parsedYardsDelta = parsedYardsDelta,
+                    isHomeOffensiveAdvance = isHomeOffensiveAdvance,
+                    shouldDrawDriveArc = shouldDrawDriveArc,
+                    isTouchdownFlash = isTouchdownFlash,
+                    isFieldGoalFlash = isFieldGoalFlash,
+                    isInterceptionFlash = isInterceptionFlash
+                )
+            }
+            val reusableArrowPath = remember { Path() }
+            val reusableDrivePath = remember { Path() }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -432,6 +509,125 @@ fun LiveGraphicalGridironScreen(
                     .border(1.5.dp, BorderSubtle, RoundedCornerShape(16.dp))
                     .background(PitchObsidian)
             ) {
+                // Static 100-yard field, markings, gradients & key pins cached off the animation loop
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val padX = w * 0.025f
+                            val padY = h * 0.068f
+                            val totalW = w - padX * 2f
+                            val fieldH = h - padY * 2f
+                            val endZoneW = totalW * 0.09f
+                            val playX = padX + endZoneW
+                            val playW = totalW - endZoneW * 2f
+                            val stripeW = playW / 10f
+
+                            val leftRedZoneBrush = Brush.horizontalGradient(
+                                colors = listOf(LiveCrimson.copy(alpha = 0.14f), LiveCrimson.copy(alpha = 0.04f)),
+                                startX = playX,
+                                endX = playX + playW * 0.20f
+                            )
+                            val rightRedZoneBrush = Brush.horizontalGradient(
+                                colors = listOf(LiveCrimson.copy(alpha = 0.04f), LiveCrimson.copy(alpha = 0.14f)),
+                                startX = playX + playW * 0.80f,
+                                endX = playX + playW
+                            )
+                            val rzTagLayout = textMeasurer.measure(
+                                "ZONA ROJA",
+                                yardTextStyle.copy(color = LiveCrimson, fontWeight = FontWeight.ExtraBold, fontSize = 8.sp)
+                            )
+                            val placedKeyPills = mutableListOf<Offset>()
+                            val cachedGridironPins = precomputedGridironPins.map { p ->
+                                val ex = playX + playW * p.yardFraction
+                                val ey = padY + fieldH * p.laneFraction
+                                val measured = textMeasurer.measure(p.labelText, keyEventLabelStyle.copy(color = p.pinColor))
+                                val pillW = measured.size.width + 8f
+                                val pillH = measured.size.height + 3f
+                                val px = (ex - pillW / 2f).coerceIn(playX + 2f, playX + playW - pillW - 2f)
+                                var py = (ey + 7f).coerceIn(padY + 18f, padY + fieldH - pillH - 18f)
+                                if (placedKeyPills.any { abs(it.x - px) < pillW * 0.85f && abs(it.y - py) < pillH + 3f }) {
+                                    py = (ey - pillH - 7f).coerceIn(padY + 18f, padY + fieldH - pillH - 18f)
+                                }
+                                placedKeyPills += Offset(px, py)
+                                CachedGridironPinLayout(
+                                    dotCenter = Offset(ex, ey),
+                                    pinColor = p.pinColor,
+                                    measured = measured,
+                                    pillTopLeft = Offset(px, py),
+                                    pillSize = Size(pillW, pillH)
+                                )
+                            }
+                            val pinCorner = CornerRadius(5f, 5f)
+                            val pinStroke = Stroke(width = 1f)
+
+                            onDrawBehind {
+                                drawRect(color = PitchObsidian, topLeft = Offset.Zero, size = size)
+                                drawRect(color = TurfEmerald.copy(alpha = 0.24f), topLeft = Offset(padX, padY), size = Size(endZoneW, fieldH))
+                                drawRect(color = TacticalCyan.copy(alpha = 0.24f), topLeft = Offset(playX + playW, padY), size = Size(endZoneW, fieldH))
+
+                                for (i in 0 until 10) {
+                                    drawRect(
+                                        color = if (i % 2 == 0) PitchTurfDark else PitchTurfLight,
+                                        topLeft = Offset(playX + i * stripeW, padY),
+                                        size = Size(stripeW + 1f, fieldH)
+                                    )
+                                }
+
+                                drawRect(brush = leftRedZoneBrush, topLeft = Offset(playX, padY), size = Size(playW * 0.20f, fieldH))
+                                drawRect(brush = rightRedZoneBrush, topLeft = Offset(playX + playW * 0.80f, padY), size = Size(playW * 0.20f, fieldH))
+
+                                drawGridironMarkings(
+                                    padX = padX,
+                                    padY = padY,
+                                    totalW = totalW,
+                                    fieldH = fieldH,
+                                    endZoneW = endZoneW,
+                                    playX = playX,
+                                    playW = playW,
+                                    homeAbbr = match.homeTeam.abbreviation,
+                                    awayAbbr = match.awayTeam.abbreviation,
+                                    textMeasurer = textMeasurer,
+                                    yardTextStyle = yardTextStyle,
+                                    endZoneStyle = endZoneStyle
+                                )
+
+                                if (situation?.isRedZone == true) {
+                                    val rzStart = if (!situation.possessionIsHome) playX else playX + playW * 0.80f
+                                    drawText(
+                                        textLayoutResult = rzTagLayout,
+                                        topLeft = Offset(rzStart + (playW * 0.20f - rzTagLayout.size.width) / 2f, padY + 4f)
+                                    )
+                                }
+
+                                cachedGridironPins.forEach { cp ->
+                                    drawCircle(color = cp.pinColor.copy(alpha = 0.30f), radius = 8.5f, center = cp.dotCenter)
+                                    drawCircle(color = cp.pinColor, radius = 4.2f, center = cp.dotCenter)
+                                    drawRoundRect(
+                                        color = PitchObsidian.copy(alpha = 0.88f),
+                                        topLeft = cp.pillTopLeft,
+                                        size = cp.pillSize,
+                                        cornerRadius = pinCorner
+                                    )
+                                    drawRoundRect(
+                                        color = cp.pinColor.copy(alpha = 0.72f),
+                                        topLeft = cp.pillTopLeft,
+                                        size = cp.pillSize,
+                                        cornerRadius = pinCorner,
+                                        style = pinStroke
+                                    )
+                                    drawText(
+                                        textLayoutResult = cp.measured,
+                                        topLeft = Offset(cp.pillTopLeft.x + 4f, cp.pillTopLeft.y + 1.5f)
+                                    )
+                                }
+                            }
+                        }
+                )
+
+                // Lightweight Animated Foreground Layer (Red Zone pulse, Line of Scrimmage, Drive Arc, Football Oval)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
@@ -439,56 +635,10 @@ fun LiveGraphicalGridironScreen(
                     val padY = h * 0.068f
                     val totalW = w - padX * 2f
                     val fieldH = h - padY * 2f
-
-                    // End zones (10% each side) + 100-yard playing field (80%)
                     val endZoneW = totalW * 0.09f
                     val playX = padX + endZoneW
                     val playW = totalW - endZoneW * 2f
 
-                    // 1. Stadium apron
-                    drawRect(color = PitchObsidian, topLeft = Offset.Zero, size = size)
-
-                    // 2. End Zones (Home Left, Away Right)
-                    drawRect(
-                        color = TurfEmerald.copy(alpha = 0.24f),
-                        topLeft = Offset(padX, padY),
-                        size = Size(endZoneW, fieldH)
-                    )
-                    drawRect(
-                        color = TacticalCyan.copy(alpha = 0.24f),
-                        topLeft = Offset(playX + playW, padY),
-                        size = Size(endZoneW, fieldH)
-                    )
-
-                    // 3. 10 Alternating 10-yard Turf Stripes
-                    val stripeW = playW / 10f
-                    for (i in 0 until 10) {
-                        drawRect(
-                            color = if (i % 2 == 0) PitchTurfDark else PitchTurfLight,
-                            topLeft = Offset(playX + i * stripeW, padY),
-                            size = Size(stripeW + 1f, fieldH)
-                        )
-                    }
-
-                    // 4. Subtle Red Zone Shading (both 20-yd zones subtly shaded; active Red Zone emphasized)
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(LiveCrimson.copy(alpha = 0.14f), LiveCrimson.copy(alpha = 0.04f)),
-                            startX = playX,
-                            endX = playX + playW * 0.20f
-                        ),
-                        topLeft = Offset(playX, padY),
-                        size = Size(playW * 0.20f, fieldH)
-                    )
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(LiveCrimson.copy(alpha = 0.04f), LiveCrimson.copy(alpha = 0.14f)),
-                            startX = playX + playW * 0.80f,
-                            endX = playX + playW
-                        ),
-                        topLeft = Offset(playX + playW * 0.80f, padY),
-                        size = Size(playW * 0.20f, fieldH)
-                    )
                     if (situation?.isRedZone == true) {
                         val rzLeft = !situation.possessionIsHome
                         val rzStart = if (rzLeft) playX else playX + playW * 0.80f
@@ -503,95 +653,8 @@ fun LiveGraphicalGridironScreen(
                             size = Size(playW * 0.20f, fieldH),
                             style = Stroke(width = 2.4f)
                         )
-                        val rzTag = textMeasurer.measure(
-                            "ZONA ROJA",
-                            yardTextStyle.copy(color = LiveCrimson, fontWeight = FontWeight.ExtraBold, fontSize = 8.sp)
-                        )
-                        drawText(
-                            textLayoutResult = rzTag,
-                            topLeft = Offset(rzStart + (playW * 0.20f - rzTag.size.width) / 2f, padY + 4f)
-                        )
                     }
 
-                    // 5. Yard Lines, Hash Marks & High-Contrast Yard Numbers (10..50..10)
-                    drawGridironMarkings(
-                        padX = padX,
-                        padY = padY,
-                        totalW = totalW,
-                        fieldH = fieldH,
-                        endZoneW = endZoneW,
-                        playX = playX,
-                        playW = playW,
-                        homeAbbr = match.homeTeam.abbreviation,
-                        awayAbbr = match.awayTeam.abbreviation,
-                        textMeasurer = textMeasurer,
-                        yardTextStyle = yardTextStyle,
-                        endZoneStyle = endZoneStyle
-                    )
-
-                    // 5b. Last 5 Key Event Pins on the 100-yard Gridiron Canvas
-                    val last5GridironKeyEvents = events
-                        .filter { it.isKeyEvent }
-                        .ifEmpty {
-                            events.filter {
-                                it.kind in setOf(
-                                    EventKind.GOAL,
-                                    EventKind.PENALTY_GOAL,
-                                    EventKind.SHOT,
-                                    EventKind.RED_CARD
-                                )
-                            }
-                        }
-                        .take(5)
-                    val placedKeyPills = mutableListOf<Offset>()
-                    last5GridironKeyEvents.forEachIndexed { idx, ev ->
-                        val yard = resolveGridironBallYard(
-                            situation = null,
-                            activeEvent = ev,
-                            selectedEventIndex = idx + 1
-                        )
-                        val ex = playX + playW * (yard / 100f).coerceIn(0.05f, 0.95f)
-                        val laneFrac = listOf(0.24f, 0.72f, 0.36f, 0.62f, 0.48f)[idx % 5]
-                        val ey = padY + fieldH * laneFrac
-                        val pinColor = resolveGridironEventColor(ev, null)
-
-                        drawCircle(color = pinColor.copy(alpha = 0.30f), radius = 8.5f, center = Offset(ex, ey))
-                        drawCircle(color = pinColor, radius = 4.2f, center = Offset(ex, ey))
-
-                        val shortTag = when (ev.kind) {
-                            EventKind.GOAL -> "TD"
-                            EventKind.SHOT -> "FG"
-                            EventKind.PENALTY_GOAL -> "SAF"
-                            EventKind.RED_CARD -> "TO"
-                            else -> ev.playerName.split(" ").firstOrNull()?.take(6) ?: "Jug."
-                        }
-                        val labelStr = "${ev.minuteDisplay} $shortTag".trim()
-                        val measured = textMeasurer.measure(labelStr, keyEventLabelStyle.copy(color = pinColor))
-                        val pillW = measured.size.width + 8f
-                        val pillH = measured.size.height + 3f
-                        val px = (ex - pillW / 2f).coerceIn(playX + 2f, playX + playW - pillW - 2f)
-                        var py = (ey + 7f).coerceIn(padY + 18f, padY + fieldH - pillH - 18f)
-                        if (placedKeyPills.any { abs(it.x - px) < pillW * 0.85f && abs(it.y - py) < pillH + 3f }) {
-                            py = (ey - pillH - 7f).coerceIn(padY + 18f, padY + fieldH - pillH - 18f)
-                        }
-                        placedKeyPills += Offset(px, py)
-                        drawRoundRect(
-                            color = PitchObsidian.copy(alpha = 0.88f),
-                            topLeft = Offset(px, py),
-                            size = Size(pillW, pillH),
-                            cornerRadius = CornerRadius(5f, 5f)
-                        )
-                        drawRoundRect(
-                            color = pinColor.copy(alpha = 0.72f),
-                            topLeft = Offset(px, py),
-                            size = Size(pillW, pillH),
-                            cornerRadius = CornerRadius(5f, 5f),
-                            style = Stroke(width = 1f)
-                        )
-                        drawText(textLayoutResult = measured, topLeft = Offset(px + 4f, py + 1.5f))
-                    }
-
-                    // 6. Line of Scrimmage (Cyan) & First Down Line (Amber) + Drive Direction Arrow
                     val ballX = playX + playW * (animatedYard / 100f).coerceIn(0f, 1f)
                     val ballY = padY + fieldH * animatedBallY
 
@@ -611,41 +674,20 @@ fun LiveGraphicalGridironScreen(
                             end = Offset(fdX, padY + fieldH),
                             strokeWidth = 3.2f
                         )
-                        // Subtle directional chevron showing attack direction
                         val dirSign = if (situation.possessionIsHome) 1f else -1f
                         val arrowCenterX = ballX + dirSign * 22f
-                        val arrowPath = Path().apply {
-                            moveTo(arrowCenterX + dirSign * 7f, ballY)
-                            lineTo(arrowCenterX - dirSign * 4f, ballY - 6f)
-                            lineTo(arrowCenterX - dirSign * 4f, ballY + 6f)
-                            close()
-                        }
+                        reusableArrowPath.reset()
+                        reusableArrowPath.moveTo(arrowCenterX + dirSign * 7f, ballY)
+                        reusableArrowPath.lineTo(arrowCenterX - dirSign * 4f, ballY - 6f)
+                        reusableArrowPath.lineTo(arrowCenterX - dirSign * 4f, ballY + 6f)
+                        reusableArrowPath.close()
                         val possColor = if (situation.possessionIsHome) TurfEmerald else TacticalCyan
-                        drawPath(path = arrowPath, color = possColor.copy(alpha = 0.85f))
+                        drawPath(path = reusableArrowPath, color = possColor.copy(alpha = 0.85f))
                     }
 
-                    // 7. Drive / Scoring Pass-Run Trajectory Arc & Gained Yardage Advance Band
-                    val latestPlayNarrative = when {
-                        selectedEventIndex == 0 && situation?.lastPlayText?.isNotBlank() == true -> situation.lastPlayText
-                        activeEvent != null -> activeEvent.detailText
-                        else -> situation?.lastPlayText.orEmpty()
-                    }
-                    val parsedYardsDelta = extractGridironPlayYards(latestPlayNarrative)
-                    val isHomeOffensiveAdvance = when {
-                        selectedEventIndex == 0 && situation != null -> situation.possessionIsHome
-                        activeEvent != null -> activeEvent.isHome
-                        else -> true
-                    }
-                    val shouldDrawDriveArc = (parsedYardsDelta != null && parsedYardsDelta != 0) || (
-                        activeEvent != null && (
-                            activeEvent.kind == EventKind.GOAL ||
-                                activeEvent.kind == EventKind.SHOT ||
-                                activeEvent.kind == EventKind.CORNER
-                            )
-                        )
-                    if (shouldDrawDriveArc) {
-                        val deltaYards = (parsedYardsDelta?.toFloat() ?: 16f).coerceIn(-25f, 55f)
-                        val originYard = if (isHomeOffensiveAdvance) {
+                    if (driveOverlaySpec.shouldDrawDriveArc) {
+                        val deltaYards = (driveOverlaySpec.parsedYardsDelta?.toFloat() ?: 16f).coerceIn(-25f, 55f)
+                        val originYard = if (driveOverlaySpec.isHomeOffensiveAdvance) {
                             (animatedYard - deltaYards).coerceIn(2f, 98f)
                         } else {
                             (animatedYard + deltaYards).coerceIn(2f, 98f)
@@ -663,17 +705,16 @@ fun LiveGraphicalGridironScreen(
                         }
                         val midX = (ox + ballX) / 2f
                         val ctrlY = (oy + ballY) / 2f - fieldH * 0.16f
-                        val drivePath = Path().apply {
-                            moveTo(ox, oy)
-                            quadraticTo(midX, ctrlY, ballX, ballY)
-                        }
+                        reusableDrivePath.reset()
+                        reusableDrivePath.moveTo(ox, oy)
+                        reusableDrivePath.quadraticTo(midX, ctrlY, ballX, ballY)
                         drawPath(
-                            path = drivePath,
+                            path = reusableDrivePath,
                             color = actionAccent.copy(alpha = 0.24f),
                             style = Stroke(width = 7f, cap = StrokeCap.Round)
                         )
                         drawPath(
-                            path = drivePath,
+                            path = reusableDrivePath,
                             color = actionAccent.copy(alpha = 0.92f),
                             style = Stroke(
                                 width = 3f,
@@ -683,26 +724,15 @@ fun LiveGraphicalGridironScreen(
                         )
                     }
 
-                    // 7b. Animated Flash Burst ("Destello animado") on Touchdown, Field Goal, or Interception
-                    val lowerNarr = latestPlayNarrative.lowercase()
-                    val isTouchdownFlash = activeEvent?.kind == EventKind.GOAL || "touchdown" in lowerNarr
-                    val isFieldGoalFlash = activeEvent?.kind == EventKind.SHOT ||
-                        activeEvent?.kind == EventKind.PENALTY_GOAL ||
-                        "gol de campo" in lowerNarr ||
-                        "field goal" in lowerNarr
-                    val isInterceptionFlash = activeEvent?.kind == EventKind.RED_CARD ||
-                        "intercep" in lowerNarr ||
-                        "balón suelto" in lowerNarr ||
-                        "fumble" in lowerNarr
-                    if (isTouchdownFlash || isFieldGoalFlash || isInterceptionFlash) {
+                    if (driveOverlaySpec.isTouchdownFlash || driveOverlaySpec.isFieldGoalFlash || driveOverlaySpec.isInterceptionFlash) {
                         val flashColor = when {
-                            isInterceptionFlash -> LiveCrimson
-                            isTouchdownFlash -> TurfEmerald
+                            driveOverlaySpec.isInterceptionFlash -> LiveCrimson
+                            driveOverlaySpec.isTouchdownFlash -> TurfEmerald
                             else -> AmberGold
                         }
                         val flashBreath = 0.35f + 0.65f * sin(pulseProgress * PI).toFloat()
-                        if (isTouchdownFlash) {
-                            val ezLeft = if (isHomeOffensiveAdvance) playX + playW else padX
+                        if (driveOverlaySpec.isTouchdownFlash) {
+                            val ezLeft = if (driveOverlaySpec.isHomeOffensiveAdvance) playX + playW else padX
                             drawRect(
                                 color = flashColor.copy(alpha = 0.28f * flashBreath),
                                 topLeft = Offset(ezLeft, padY),
@@ -715,7 +745,7 @@ fun LiveGraphicalGridironScreen(
                                 style = Stroke(width = 3.2f)
                             )
                         }
-                        val burstRadius = 20f + 44f * pulseProgress
+                        val burstRadius = (20f + 44f * pulseProgress).coerceAtLeast(1f)
                         drawCircle(
                             brush = Brush.radialGradient(
                                 colors = listOf(flashColor.copy(alpha = (1f - pulseProgress) * 0.65f), Color.Transparent),
@@ -731,52 +761,34 @@ fun LiveGraphicalGridironScreen(
                             center = Offset(ballX, ballY),
                             style = Stroke(width = 2.6f)
                         )
+                        val r1 = 15f + 8f * pulseProgress
+                        val r2 = 25f + 20f * pulseProgress
+                        val rayCol = flashColor.copy(alpha = (1f - pulseProgress) * 0.85f)
                         for (rayIdx in 0 until 8) {
-                            val angle = (rayIdx * 45.0) * PI / 180.0
-                            val r1 = 15f + 8f * pulseProgress
-                            val r2 = 25f + 20f * pulseProgress
+                            val c = GRIDIRON_RAY_COS[rayIdx]
+                            val s = GRIDIRON_RAY_SIN[rayIdx]
                             drawLine(
-                                color = flashColor.copy(alpha = (1f - pulseProgress) * 0.85f),
-                                start = Offset(ballX + (r1 * cos(angle)).toFloat(), ballY + (r1 * sin(angle)).toFloat()),
-                                end = Offset(ballX + (r2 * cos(angle)).toFloat(), ballY + (r2 * sin(angle)).toFloat()),
+                                color = rayCol,
+                                start = Offset(ballX + r1 * c, ballY + r1 * s),
+                                end = Offset(ballX + r2 * c, ballY + r2 * s),
                                 strokeWidth = 2.2f,
                                 cap = StrokeCap.Round
                             )
                         }
                     }
 
-                    // 8. Radar Pulse & Football Oval Marker
                     val waveR = 13f + 22f * pulseProgress
                     drawCircle(
                         color = actionAccent.copy(alpha = (1f - pulseProgress) * 0.55f),
                         radius = waveR,
                         center = Offset(ballX, ballY)
                     )
-                    // Football oval
-                    drawOval(
-                        color = PitchObsidian,
-                        topLeft = Offset(ballX - 13f, ballY - 8.5f),
-                        size = Size(26f, 17f)
-                    )
-                    drawOval(
-                        color = AmberGold,
-                        topLeft = Offset(ballX - 11f, ballY - 6.8f),
-                        size = Size(22f, 13.6f)
-                    )
-                    drawLine(
-                        color = Color.White,
-                        start = Offset(ballX - 5f, ballY),
-                        end = Offset(ballX + 5f, ballY),
-                        strokeWidth = 1.6f
-                    )
-                    for (dx in listOf(-3f, 0f, 3f)) {
-                        drawLine(
-                            color = Color.White,
-                            start = Offset(ballX + dx, ballY - 2.4f),
-                            end = Offset(ballX + dx, ballY + 2.4f),
-                            strokeWidth = 1.2f
-                        )
-                    }
+                    drawOval(color = PitchObsidian, topLeft = Offset(ballX - 13f, ballY - 8.5f), size = Size(26f, 17f))
+                    drawOval(color = AmberGold, topLeft = Offset(ballX - 11f, ballY - 6.8f), size = Size(22f, 13.6f))
+                    drawLine(color = Color.White, start = Offset(ballX - 5f, ballY), end = Offset(ballX + 5f, ballY), strokeWidth = 1.6f)
+                    drawLine(color = Color.White, start = Offset(ballX - 3f, ballY - 2.4f), end = Offset(ballX - 3f, ballY + 2.4f), strokeWidth = 1.2f)
+                    drawLine(color = Color.White, start = Offset(ballX, ballY - 2.4f), end = Offset(ballX, ballY + 2.4f), strokeWidth = 1.2f)
+                    drawLine(color = Color.White, start = Offset(ballX + 3f, ballY - 2.4f), end = Offset(ballX + 3f, ballY + 2.4f), strokeWidth = 1.2f)
                 }
 
                 // Top-Center Live Score + Clock Pill
@@ -1382,3 +1394,31 @@ private fun GridironSituationPillOverlay(
         }
     }
 }
+
+private data class PrecomputedGridironPin(
+    val yardFraction: Float,
+    val laneFraction: Float,
+    val pinColor: Color,
+    val labelText: String
+)
+
+private data class CachedGridironPinLayout(
+    val dotCenter: Offset,
+    val pinColor: Color,
+    val measured: TextLayoutResult,
+    val pillTopLeft: Offset,
+    val pillSize: Size
+)
+
+private data class GridironDriveOverlaySpec(
+    val parsedYardsDelta: Int?,
+    val isHomeOffensiveAdvance: Boolean,
+    val shouldDrawDriveArc: Boolean,
+    val isTouchdownFlash: Boolean,
+    val isFieldGoalFlash: Boolean,
+    val isInterceptionFlash: Boolean
+)
+
+private val GRIDIRON_RAY_COS = FloatArray(8) { idx -> cos(idx * PI / 4.0).toFloat() }
+private val GRIDIRON_RAY_SIN = FloatArray(8) { idx -> sin(idx * PI / 4.0).toFloat() }
+

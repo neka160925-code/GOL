@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -305,9 +306,16 @@ fun TacticalLineupPitchSection(
                 val widthPx = constraints.maxWidth.toFloat()
                 val heightPx = constraints.maxHeight.toFloat()
 
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawDarkNeonTacticalPitch(isFullPitch = viewMode == PitchViewMode.BOTH)
-                }
+                val isFullPitchMode = viewMode == PitchViewMode.BOTH
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            onDrawBehind {
+                                drawDarkNeonTacticalPitch(isFullPitch = isFullPitchMode)
+                            }
+                        }
+                )
 
                 positionedPlayers.forEach { node ->
                     val isSelected = selectedPlayer?.player?.name == node.player.name &&

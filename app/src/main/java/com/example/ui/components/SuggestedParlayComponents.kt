@@ -171,11 +171,11 @@ fun SuggestedParlaysContent(
         }
 
         // Risk tier filter chips
-        item {
+        item(key = "parlay_risk_filter_row", contentType = "parlay_risk_filter_row") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                item {
+                item(key = "parlay_tier_all", contentType = "parlay_tier_chip") {
                     FilterChip(
                         selected = selectedTier == null,
                         onClick = { selectedTier = null },
@@ -187,7 +187,11 @@ fun SuggestedParlaysContent(
                         )
                     )
                 }
-                items(ParlayRiskTier.entries) { tier ->
+                items(
+                    items = ParlayRiskTier.entries,
+                    key = { it.name },
+                    contentType = { "parlay_tier_chip" }
+                ) { tier ->
                     val count = tickets.count { it.tier == tier }
                     val accent = tierAccentColor(tier)
                     val tierLabel = when {
@@ -216,7 +220,7 @@ fun SuggestedParlaysContent(
 
         when {
             isLoadingCandidates && tickets.isEmpty() -> {
-                item {
+                item(key = "parlay_loading_suggestions", contentType = "parlay_loading_suggestions") {
                     CompactAiShimmerCard(
                         message = "Buscando partidos y armando parleys sugeridos...",
                         accentColor = TurfEmerald
@@ -225,7 +229,7 @@ fun SuggestedParlaysContent(
             }
 
             visibleTickets.isEmpty() -> {
-                item {
+                item(key = "parlay_empty_suggestions", contentType = "parlay_empty_suggestions") {
                     Surface(
                         shape = MaterialTheme.shapes.large,
                         color = CarbonSurface,
@@ -268,7 +272,11 @@ fun SuggestedParlaysContent(
             }
 
             else -> {
-                items(visibleTickets, key = { it.id }) { ticket ->
+                items(
+                    items = visibleTickets,
+                    key = { it.id },
+                    contentType = { "suggested_parlay_card" }
+                ) { ticket ->
                     SuggestedParlayCard(
                         ticket = ticket,
                         selectedSport = selectedSport,
@@ -283,7 +291,7 @@ fun SuggestedParlaysContent(
             }
         }
 
-        item { Spacer(Modifier.height(16.dp)) }
+        item(key = "suggested_bottom_spacer", contentType = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
     }
 }
 

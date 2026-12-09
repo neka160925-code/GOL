@@ -95,7 +95,7 @@ fun PredictorLabScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Hero Banner with generated stadium visual asset
-        item {
+        item(key = "predictor_hero_banner", contentType = "predictor_hero_banner") {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -153,7 +153,7 @@ fun PredictorLabScreen(
         }
 
         // Quick link to Accuracy History (Poisson vs AI)
-        item {
+        item(key = "predictor_accuracy_banner", contentType = "predictor_accuracy_banner") {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -202,12 +202,16 @@ fun PredictorLabScreen(
 
         // League Category Selector (Soccer only)
         if (uiState.selectedSport == SportMode.SOCCER) {
-            item {
+            item(key = "predictor_category_selector", contentType = "predictor_category_selector") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(LeagueCategory.entries, key = { it.name }) { category ->
+                    items(
+                        items = LeagueCategory.entries,
+                        key = { it.name },
+                        contentType = { "category_chip" }
+                    ) { category ->
                         val selected = uiState.selectedLeagueCategory == category
                         FilterChip(
                             selected = selected,
@@ -231,13 +235,17 @@ fun PredictorLabScreen(
         }
 
         // League Selector
-        item {
+        item(key = "predictor_league_selector", contentType = "predictor_league_selector") {
             val visibleLeagues = SupportedLeagues.leaguesFor(uiState.selectedSport, uiState.selectedLeagueCategory)
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(visibleLeagues, key = { it.slug }) { league ->
+                items(
+                    items = visibleLeagues,
+                    key = { it.slug },
+                    contentType = { "league_chip" }
+                ) { league ->
                     val selected = uiState.selectedLeagueSlug == league.slug
                     FilterChip(
                         selected = selected,
@@ -256,7 +264,7 @@ fun PredictorLabScreen(
         }
 
         if (uiState.isLoadingTeams) {
-            item {
+            item(key = "predictor_loading_teams", contentType = "predictor_loading_teams") {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -273,7 +281,7 @@ fun PredictorLabScreen(
                 }
             }
         } else if (uiState.teams.isEmpty()) {
-            item {
+            item(key = "predictor_empty_teams", contentType = "predictor_empty_teams") {
                 Text(
                     text = uiState.errorMessage ?: "Selecciona una liga para comparar equipos.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -283,7 +291,7 @@ fun PredictorLabScreen(
             }
         } else {
             // Team Pickers Card
-            item {
+            item(key = "predictor_team_pickers", contentType = "predictor_team_pickers") {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -341,37 +349,37 @@ fun PredictorLabScreen(
             }
 
             uiState.simulatedMatch?.let { simMatch ->
-                item {
+                item(key = "sim_poisson_card", contentType = "sim_poisson_card") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         PoissonPredictionCard(match = simMatch)
                     }
                 }
-                item {
+                item(key = "sim_expanded_markets", contentType = "sim_expanded_markets") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         ExpandedMarketsCard(match = simMatch)
                     }
                 }
-                item {
+                item(key = "sim_value_bet", contentType = "sim_value_bet") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         ValueBetCalculatorCard(match = simMatch)
                     }
                 }
-                item {
+                item(key = "sim_home_away_trends", contentType = "sim_home_away_trends") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         HomeAwayMarketTrendsSection(match = simMatch)
                     }
                 }
-                item {
+                item(key = "sim_season_comparison", contentType = "sim_season_comparison") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         SeasonComparisonSection(match = simMatch)
                     }
                 }
-                item {
+                item(key = "sim_recent_goals", contentType = "sim_recent_goals") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         RecentGoalsHistorySection(match = simMatch)
                     }
                 }
-                item {
+                item(key = "sim_ai_prediction", contentType = "sim_ai_prediction") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                         AiPredictionSection(
                             aiState = uiState.aiState,

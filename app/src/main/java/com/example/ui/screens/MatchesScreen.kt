@@ -479,6 +479,28 @@ fun MatchesScreen(
                     uiState.isSearchingMatchesAndTeams
                 )
 
+            val favoriteMatchesToday = remember(uiState.filteredMatches, uiState.favoriteTeamIds) {
+                if (uiState.favoriteTeamIds.isEmpty()) emptyList()
+                else uiState.filteredMatches
+                    .filter { it.homeTeam.id in uiState.favoriteTeamIds || it.awayTeam.id in uiState.favoriteTeamIds }
+                    .distinctBy {
+                        it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
+                    }
+                    .sortedWith(
+                        compareBy<FootballMatch>(
+                            {
+                                when (it.status) {
+                                    MatchStatus.LIVE -> 0
+                                    MatchStatus.PRE -> 1
+                                    MatchStatus.POST -> 2
+                                }
+                            },
+                            { it.dateEpochMs },
+                            { it.homeTeam.shortName }
+                        )
+                    )
+            }
+
             val groupedLeagues = remember(uiState.filteredMatches, uiState.favoriteLeagueSlugs) {
                 buildLeagueGroups(
                     matches = uiState.filteredMatches,
@@ -575,7 +597,7 @@ fun MatchesScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         if (isSearchActive && (uiState.isSearchingMatchesAndTeams || uiState.searchMatchedTeams.isNotEmpty())) {
-                            item(key = "search_clubs_strip") {
+                            item(key = "search_clubs_strip", contentType = "search_clubs_strip") {
                                 SearchClubsFavoriteStrip(
                                     query = uiState.searchQuery.trim(),
                                     clubs = uiState.searchMatchedTeams,
@@ -586,14 +608,35 @@ fun MatchesScreen(
                             }
                         }
 
+                        // Highlighted Top Section: '⭐ Mis Equipos Hoy'
+                        if (favoriteMatchesToday.isNotEmpty()) {
+                            item(key = "my_teams_today_card", contentType = "my_teams_today_card") {
+                                FavoriteTeamsTodayCard(
+                                    matches = favoriteMatchesToday,
+                                    favoriteTeamIds = uiState.favoriteTeamIds,
+                                    scheduledAlertMatchIds = uiState.scheduledAlertMatchIds,
+                                    onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
+                                    onBellClick = ::handleBellClick,
+                                    onMatchRowClick = { match ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        quickPreviewMatchId = match.id
+                                        onOpenQuickPreview(match)
+                                    }
+                                )
+                            }
+                        }
+
                         // 2. Competition-Grouped League Cards + 3. Ultra-Compact Rows
                         items(
                             items = groupedLeagues,
-                            key = { "league_group_${it.leagueSlug}" }
+                            key = { "league_group_${it.leagueSlug}" },
+                            contentType = { "league_group_card" }
                         ) { group ->
                             LeagueGroupCard(
                                 group = group,
+                                favoriteTeamIds = uiState.favoriteTeamIds,
                                 scheduledAlertMatchIds = uiState.scheduledAlertMatchIds,
+                                onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
                                 onTogglePinLeague = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onToggleFavoriteLeague(group.leagueSlug)
@@ -614,11 +657,14 @@ fun MatchesScreen(
                             )
                             items(
                                 items = searchUpcomingGroups,
-                                key = { "search_upcoming_${it.leagueSlug}" }
+                                key = { "search_upcoming_${it.leagueSlug}" },
+                                contentType = { "league_group_card" }
                             ) { group ->
                                 LeagueGroupCard(
                                     group = group,
+                                    favoriteTeamIds = uiState.favoriteTeamIds,
                                     scheduledAlertMatchIds = uiState.scheduledAlertMatchIds,
+                                    onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
                                     onTogglePinLeague = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onToggleFavoriteLeague(group.leagueSlug)
@@ -642,8 +688,10 @@ fun MatchesScreen(
         if (quickPreviewMatch != null) {
             MatchQuickPreviewBottomSheet(
                 match = quickPreviewMatch,
+                favoriteTeamIds = uiState.favoriteTeamIds,
                 isReminderScheduled = quickPreviewMatch.id in uiState.scheduledAlertMatchIds,
                 isLoadingRecentForm = uiState.loadingQuickPreviewMatchId == quickPreviewMatch.id,
+                onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
                 onBellClick = { handleBellClick(quickPreviewMatch) },
                 onEnterMatch = {
                     val target = quickPreviewMatch
@@ -1128,9 +1176,111 @@ private fun SofascoreTopControlBar(
 }
 
 @Composable
+private fun FavoriteTeamsTodayCard(
+    matches: List<FootballMatch>,
+    favoriteTeamIds: Set<String>,
+    scheduledAlertMatchIds: Set<String>,
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
+    onBellClick: (FootballMatch) -> Unit,
+    onMatchRowClick: (FootballMatch) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = CarbonSurface,
+        border = BorderStroke(1.2.dp, AmberGold.copy(alpha = 0.72f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("my_teams_today_card")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(AmberGold.copy(alpha = 0.14f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = PitchObsidian.copy(alpha = 0.85f),
+                        border = BorderStroke(0.75.dp, AmberGold.copy(alpha = 0.65f)),
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = null,
+                                tint = AmberGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "⭐ Mis Equipos Hoy",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = AmberGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Clubes favoritos fijados arriba",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = TurfEmeraldContainer.copy(alpha = 0.85f),
+                    border = BorderStroke(0.75.dp, TurfEmerald.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = "${matches.size} ${if (matches.size == 1) "juego" else "juegos"}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = TurfEmerald,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = AmberGold.copy(alpha = 0.35f))
+
+            matches.forEachIndexed { index, match ->
+                CompactSofascoreMatchRow(
+                    match = match,
+                    favoriteTeamIds = favoriteTeamIds,
+                    isReminderScheduled = match.id in scheduledAlertMatchIds,
+                    showLeagueBadge = true,
+                    onToggleFavoriteTeam = onToggleFavoriteTeam,
+                    onBellClick = { onBellClick(match) },
+                    onClick = { onMatchRowClick(match) }
+                )
+                if (index < matches.lastIndex) {
+                    HorizontalDivider(
+                        color = BorderSubtle.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LeagueGroupCard(
     group: LeagueMatchGroup,
+    favoriteTeamIds: Set<String>,
     scheduledAlertMatchIds: Set<String>,
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
     onTogglePinLeague: () -> Unit,
     onBellClick: (FootballMatch) -> Unit,
     onMatchRowClick: (FootballMatch) -> Unit,
@@ -1259,7 +1409,10 @@ private fun LeagueGroupCard(
             group.matches.forEachIndexed { index, match ->
                 CompactSofascoreMatchRow(
                     match = match,
+                    favoriteTeamIds = favoriteTeamIds,
                     isReminderScheduled = match.id in scheduledAlertMatchIds,
+                    showLeagueBadge = false,
+                    onToggleFavoriteTeam = onToggleFavoriteTeam,
                     onBellClick = { onBellClick(match) },
                     onClick = { onMatchRowClick(match) }
                 )
@@ -1277,7 +1430,10 @@ private fun LeagueGroupCard(
 @Composable
 private fun CompactSofascoreMatchRow(
     match: FootballMatch,
+    favoriteTeamIds: Set<String>,
     isReminderScheduled: Boolean,
+    showLeagueBadge: Boolean = false,
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
     onBellClick: () -> Unit,
     onClick: () -> Unit
 ) {
@@ -1287,6 +1443,8 @@ private fun CompactSofascoreMatchRow(
     val aScore = match.awayTeam.score ?: 0
     val homeWon = isPost && hScore > aScore
     val awayWon = isPost && aScore > hScore
+    val isHomeFav = match.homeTeam.id in favoriteTeamIds
+    val isAwayFav = match.awayTeam.id in favoriteTeamIds
 
     Row(
         modifier = Modifier
@@ -1346,14 +1504,26 @@ private fun CompactSofascoreMatchRow(
                 )
         )
 
-        // Center Column: Home Crest + Name (top), Away Crest + Name (bottom)
+        // Center Column: Home Crest + Name + Star (top), Away Crest + Name + Star (bottom)
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            if (showLeagueBadge) {
+                Text(
+                    text = SupportedLeagues.bySlug(match.leagueSlug).shortName,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    color = TacticalCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TeamCrest(
                     logoUrl = match.homeTeam.logoUrl,
@@ -1364,21 +1534,51 @@ private fun CompactSofascoreMatchRow(
                 Text(
                     text = match.homeTeam.shortName,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (homeWon || isLive) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (homeWon || isLive || isHomeFav) FontWeight.Bold else FontWeight.Medium
                     ),
                     color = when {
                         homeWon -> TurfEmerald
                         awayWon -> MaterialTheme.colorScheme.onSurfaceVariant
+                        isHomeFav -> AmberGold
                         else -> MaterialTheme.colorScheme.onSurface
                     },
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                IconButton(
+                    onClick = {
+                        onToggleFavoriteTeam(
+                            LeagueTeamOption(
+                                teamId = match.homeTeam.id,
+                                name = match.homeTeam.name,
+                                shortName = match.homeTeam.shortName,
+                                logoUrl = match.homeTeam.logoUrl,
+                                rank = match.homeStanding?.rank ?: 0,
+                                leagueSlug = match.leagueSlug
+                            )
+                        )
+                    },
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag("match_home_star_${match.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isHomeFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (isHomeFav) {
+                            "Quitar ${match.homeTeam.shortName} de favoritos"
+                        } else {
+                            "Seguir a ${match.homeTeam.shortName}"
+                        },
+                        tint = if (isHomeFav) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TeamCrest(
                     logoUrl = match.awayTeam.logoUrl,
@@ -1389,16 +1589,46 @@ private fun CompactSofascoreMatchRow(
                 Text(
                     text = match.awayTeam.shortName,
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (awayWon || isLive) FontWeight.Bold else FontWeight.Medium
+                        fontWeight = if (awayWon || isLive || isAwayFav) FontWeight.Bold else FontWeight.Medium
                     ),
                     color = when {
                         awayWon -> TacticalCyan
                         homeWon -> MaterialTheme.colorScheme.onSurfaceVariant
+                        isAwayFav -> AmberGold
                         else -> MaterialTheme.colorScheme.onSurface
                     },
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+                IconButton(
+                    onClick = {
+                        onToggleFavoriteTeam(
+                            LeagueTeamOption(
+                                teamId = match.awayTeam.id,
+                                name = match.awayTeam.name,
+                                shortName = match.awayTeam.shortName,
+                                logoUrl = match.awayTeam.logoUrl,
+                                rank = match.awayStanding?.rank ?: 0,
+                                leagueSlug = match.leagueSlug
+                            )
+                        )
+                    },
+                    modifier = Modifier
+                        .size(28.dp)
+                        .testTag("match_away_star_${match.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isAwayFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (isAwayFav) {
+                            "Quitar ${match.awayTeam.shortName} de favoritos"
+                        } else {
+                            "Seguir a ${match.awayTeam.shortName}"
+                        },
+                        tint = if (isAwayFav) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
 
@@ -1581,7 +1811,8 @@ private fun SearchClubsFavoriteStrip(
                 ) {
                     itemsIndexed(
                         items = uniqueClubs,
-                        key = { idx, club -> "search_club_${club.teamId.ifBlank { club.name }}_$idx" }
+                        key = { idx, club -> "search_club_${club.teamId.ifBlank { club.name }}_$idx" },
+                        contentType = { _, _ -> "search_club_pill" }
                     ) { _, team ->
                         val isFav = team.teamId in favoriteTeamIds
                         Surface(

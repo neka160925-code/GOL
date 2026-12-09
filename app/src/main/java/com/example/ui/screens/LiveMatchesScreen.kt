@@ -289,7 +289,8 @@ fun LiveMatchesScreen(
                 ) {
                     itemsIndexed(
                         items = safeMatches,
-                        key = { idx, m -> "live_${m.leagueSlug}_${m.id.ifBlank { "${m.homeTeam.id}_${m.awayTeam.id}" }}_$idx" }
+                        key = { idx, m -> "live_${m.leagueSlug}_${m.id.ifBlank { "${m.homeTeam.id}_${m.awayTeam.id}" }}_$idx" },
+                        contentType = { _, _ -> "live_match_card" }
                     ) { _, match ->
                         LiveMatchCard(
                             match = match,

@@ -102,7 +102,7 @@ fun MatchesListShimmerSkeleton(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (!isLive) {
-            item(key = "shimmer_top_banner") {
+            item(key = "shimmer_top_banner", contentType = "shimmer_top_banner") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -135,7 +135,11 @@ fun MatchesListShimmerSkeleton(
             }
         }
 
-        items(itemCount, key = { "shimmer_match_card_$it" }) {
+        items(
+            count = itemCount,
+            key = { "shimmer_match_card_$it" },
+            contentType = { "shimmer_match_card" }
+        ) {
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = CarbonSurface,

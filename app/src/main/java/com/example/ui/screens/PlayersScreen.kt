@@ -147,7 +147,11 @@ fun PlayersScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(LeagueCategory.entries, key = { it.name }) { category ->
+                items(
+                    items = LeagueCategory.entries,
+                    key = { it.name },
+                    contentType = { "category_chip" }
+                ) { category ->
                     val selected = uiState.selectedLeagueCategory == category
                     FilterChip(
                         selected = selected,
@@ -180,7 +184,11 @@ fun PlayersScreen(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(visibleLeagues, key = { it.slug }) { league ->
+            items(
+                items = visibleLeagues,
+                key = { it.slug },
+                contentType = { "league_chip" }
+            ) { league ->
                 val selected = uiState.selectedLeagueSlug == league.slug
                 FilterChip(
                     selected = selected,
@@ -212,7 +220,8 @@ fun PlayersScreen(
             ) {
                 itemsIndexed(
                     items = safeTeams,
-                    key = { idx, team -> "players_team_${team.teamId.ifBlank { team.name }}_$idx" }
+                    key = { idx, team -> "players_team_${team.teamId.ifBlank { team.name }}_$idx" },
+                    contentType = { _, _ -> "club_chip" }
                 ) { _, team ->
                     val selected = uiState.selectedTeam?.teamId == team.teamId
                     Surface(
@@ -305,7 +314,7 @@ fun PlayersScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (featured.isNotEmpty()) {
-                        item {
+                        item(key = "featured_players_carousel", contentType = "featured_players_carousel") {
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
@@ -345,7 +354,7 @@ fun PlayersScreen(
                     }
 
                     // Search + position filters
-                    item {
+                    item(key = "players_search_filters", contentType = "players_search_filters") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = uiState.searchQuery,
@@ -382,7 +391,8 @@ fun PlayersScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(
                                     items = PlayerPositionFilter.entriesForSport(uiState.selectedSport),
-                                    key = { it.name }
+                                    key = { it.name },
+                                    contentType = { "position_filter_chip" }
                                 ) { filter ->
                                     val selected = uiState.positionFilter == filter
                                     FilterChip(
@@ -405,7 +415,7 @@ fun PlayersScreen(
                         }
                     }
 
-                    item {
+                    item(key = "players_section_header", contentType = "players_section_header") {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -453,7 +463,7 @@ fun PlayersScreen(
                     }
 
                     if (players.isEmpty()) {
-                        item {
+                        item(key = "players_empty_state", contentType = "players_empty_state") {
                             Surface(
                                 shape = MaterialTheme.shapes.large,
                                 color = CarbonSurface,
@@ -484,7 +494,8 @@ fun PlayersScreen(
                         val safePlayers = players.distinctBy { "${it.teamId}_${it.id.ifBlank { it.name }}" }
                         itemsIndexed(
                             items = safePlayers,
-                            key = { idx, p -> "pl_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" }
+                            key = { idx, p -> "pl_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" },
+                            contentType = { _, _ -> "player_stat_card" }
                         ) { _, player ->
                             val playerAiKey = "${player.teamId}_${player.id}"
                             PlayerDetailStatCard(
@@ -501,7 +512,7 @@ fun PlayersScreen(
                         }
                     }
 
-                    item { Spacer(Modifier.height(16.dp)) }
+                    item(key = "players_bottom_spacer", contentType = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
                 }
 
                 if (showCompareSheet && overview != null && overview.allPlayers.size >= 2) {

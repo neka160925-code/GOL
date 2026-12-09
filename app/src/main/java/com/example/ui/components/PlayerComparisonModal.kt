@@ -44,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -611,83 +612,96 @@ private fun PlayerRadarComparisonChart(
         )
     }
 
-    Canvas(modifier = modifier) {
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val radius = minOf(size.width, size.height) * 0.34f
-        val sides = 6
-        val angleStep = (2.0 * PI / sides).toFloat()
-        val startAngle = (-PI / 2.0).toFloat()
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val radius = minOf(size.width, size.height) * 0.34f
+            val sides = 6
+            val angleStep = (2.0 * PI / sides).toFloat()
+            val startAngle = (-PI / 2.0).toFloat()
 
-        fun vertexAt(idx: Int, scale: Float): Offset {
-            val angle = startAngle + idx * angleStep
-            return Offset(
-                x = center.x + radius * scale * cos(angle),
-                y = center.y + radius * scale * sin(angle)
-            )
-        }
-
-        // Cobweb rings (25%, 50%, 75%, 100%)
-        listOf(0.25f, 0.50f, 0.75f, 1f).forEach { ring ->
-            val path = Path()
-            for (i in 0 until sides) {
-                val p = vertexAt(i, ring)
-                if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            fun vertexAt(idx: Int, scale: Float): Offset {
+                val angle = startAngle + idx * angleStep
+                return Offset(
+                    x = center.x + radius * scale * cos(angle),
+                    y = center.y + radius * scale * sin(angle)
+                )
             }
-            path.close()
-            drawPath(
-                path = path,
-                color = BorderSubtle.copy(alpha = if (ring == 1f) 0.85f else 0.48f),
-                style = Stroke(width = if (ring == 1f) 1.8f else 1.2f)
-            )
-        }
 
-        // Spokes + Labels
-        val labelStyle = TextStyle(
-            color = Color(0xFFD5E1ED),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        for (i in 0 until sides) {
-            val outer = vertexAt(i, 1f)
-            drawLine(
-                color = BorderSubtle.copy(alpha = 0.55f),
-                start = center,
-                end = outer,
-                strokeWidth = 1.2f
-            )
-
-            val labelPt = vertexAt(i, 1.24f)
-            val measured = textMeasurer.measure(axisLabels[i], style = labelStyle)
-            val topLeft = Offset(
-                x = (labelPt.x - measured.size.width / 2f).coerceIn(4f, size.width - measured.size.width - 4f),
-                y = (labelPt.y - measured.size.height / 2f).coerceIn(2f, size.height - measured.size.height - 2f)
-            )
-            drawText(
-                textLayoutResult = measured,
-                topLeft = topLeft
-            )
-        }
-
-        fun drawPlayerPolygon(values: List<Float>, color: Color) {
-            val polyPath = Path()
-            val points = values.mapIndexed { idx, v -> vertexAt(idx, v.coerceIn(0.12f, 1f)) }
-            points.forEachIndexed { idx, pt ->
-                if (idx == 0) polyPath.moveTo(pt.x, pt.y) else polyPath.lineTo(pt.x, pt.y)
+            val ringPaths = listOf(0.25f, 0.50f, 0.75f, 1f).map { ring ->
+                val p = Path()
+                for (i in 0 until sides) {
+                    val pt = vertexAt(i, ring)
+                    if (i == 0) p.moveTo(pt.x, pt.y) else p.lineTo(pt.x, pt.y)
+                }
+                p.close()
+                ring to p
             }
-            polyPath.close()
 
-            drawPath(path = polyPath, color = color.copy(alpha = 0.22f))
-            drawPath(path = polyPath, color = color, style = Stroke(width = 4.5f))
-            points.forEach { pt ->
-                drawCircle(color = PitchObsidian, radius = 6.5f, center = pt)
-                drawCircle(color = color, radius = 4.5f, center = pt)
+            val labelStyle = TextStyle(
+                color = Color(0xFFD5E1ED),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            val spokes = (0 until sides).map { i ->
+                val outer = vertexAt(i, 1f)
+                val labelPt = vertexAt(i, 1.24f)
+                val measured = textMeasurer.measure(axisLabels[i], style = labelStyle)
+                val topLeft = Offset(
+                    x = (labelPt.x - measured.size.width / 2f).coerceIn(4f, size.width - measured.size.width - 4f),
+                    y = (labelPt.y - measured.size.height / 2f).coerceIn(2f, size.height - measured.size.height - 2f)
+                )
+                Triple(outer, measured, topLeft)
+            }
+
+            fun buildPolyData(values: List<Float>): Pair<Path, List<Offset>> {
+                val polyPath = Path()
+                val pts = values.mapIndexed { idx, v -> vertexAt(idx, v.coerceIn(0.12f, 1f)) }
+                pts.forEachIndexed { idx, pt ->
+                    if (idx == 0) polyPath.moveTo(pt.x, pt.y) else polyPath.lineTo(pt.x, pt.y)
+                }
+                polyPath.close()
+                return polyPath to pts
+            }
+
+            val (pathA, ptsA) = buildPolyData(valuesA)
+            val (pathB, ptsB) = buildPolyData(valuesB)
+            val polyStroke = Stroke(width = 4.5f)
+            val ringOuterStroke = Stroke(width = 1.8f)
+            val ringInnerStroke = Stroke(width = 1.2f)
+
+            onDrawBehind {
+                ringPaths.forEach { (ring, path) ->
+                    drawPath(
+                        path = path,
+                        color = BorderSubtle.copy(alpha = if (ring == 1f) 0.85f else 0.48f),
+                        style = if (ring == 1f) ringOuterStroke else ringInnerStroke
+                    )
+                }
+                spokes.forEach { (outer, measured, topLeft) ->
+                    drawLine(
+                        color = BorderSubtle.copy(alpha = 0.55f),
+                        start = center,
+                        end = outer,
+                        strokeWidth = 1.2f
+                    )
+                    drawText(textLayoutResult = measured, topLeft = topLeft)
+                }
+                drawPath(path = pathA, color = TurfEmerald.copy(alpha = 0.22f))
+                drawPath(path = pathA, color = TurfEmerald, style = polyStroke)
+                ptsA.forEach { pt ->
+                    drawCircle(color = PitchObsidian, radius = 6.5f, center = pt)
+                    drawCircle(color = TurfEmerald, radius = 4.5f, center = pt)
+                }
+                drawPath(path = pathB, color = TacticalCyan.copy(alpha = 0.22f))
+                drawPath(path = pathB, color = TacticalCyan, style = polyStroke)
+                ptsB.forEach { pt ->
+                    drawCircle(color = PitchObsidian, radius = 6.5f, center = pt)
+                    drawCircle(color = TacticalCyan, radius = 4.5f, center = pt)
+                }
             }
         }
-
-        // Player A (#00E676) & Player B (#00B0FF)
-        drawPlayerPolygon(valuesA, TurfEmerald)
-        drawPlayerPolygon(valuesB, TacticalCyan)
-    }
+    )
 }
 
 @Composable

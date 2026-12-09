@@ -349,7 +349,11 @@ fun MatchAiQuickAssistantCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(end = 4.dp)
             ) {
-                items(quickPrompts) { prompt ->
+                items(
+                    items = quickPrompts,
+                    key = { it },
+                    contentType = { "quick_chat_prompt" }
+                ) { prompt ->
                     Surface(
                         onClick = {
                             if (!isChatLoading) {
@@ -733,7 +737,11 @@ fun WhatIfSimulatorModalSheet(
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(presetScenarios) { preset ->
+                items(
+                    items = presetScenarios,
+                    key = { it },
+                    contentType = { "what_if_preset" }
+                ) { preset ->
                     val isSelected = scenarioInput.equals(preset, ignoreCase = true)
                     Surface(
                         onClick = {

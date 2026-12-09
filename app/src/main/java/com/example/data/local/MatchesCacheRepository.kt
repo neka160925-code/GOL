@@ -45,6 +45,9 @@ class MatchesCacheRepository(private val context: Context) {
     private fun poolKey(sport: SportMode) =
         stringPreferencesKey("cache_pool_${sport.name}")
 
+    private fun lastViewedSnapshotKey(sport: SportMode) =
+        stringPreferencesKey("cache_last_viewed_${sport.name}")
+
     suspend fun saveMatches(
         sport: SportMode,
         leagueSlug: String,
@@ -53,9 +56,11 @@ class MatchesCacheRepository(private val context: Context) {
     ) {
         if (matches.isEmpty()) return
         val nowMs = System.currentTimeMillis()
+        val encoded = encodePayload(matches, nowMs)
         runCatching {
             context.matchesCacheDataStore.edit { prefs ->
-                prefs[bucketKey(sport, leagueSlug, dateOption)] = encodePayload(matches, nowMs)
+                prefs[bucketKey(sport, leagueSlug, dateOption)] = encoded
+                prefs[lastViewedSnapshotKey(sport)] = encoded
 
                 val existingPool = decodePayload(prefs[poolKey(sport)].orEmpty())?.matches.orEmpty()
                 val mergedPool = (matches + existingPool)
@@ -64,6 +69,26 @@ class MatchesCacheRepository(private val context: Context) {
                 prefs[poolKey(sport)] = encodePayload(mergedPool, nowMs)
             }
         }
+    }
+
+    suspend fun loadLaunchSnapshot(
+        sport: SportMode,
+        leagueSlug: String,
+        dateOption: DateFilterOption
+    ): CachedMatchesResult? {
+        return loadMatches(sport, leagueSlug, dateOption) ?: runCatching {
+            val prefs = context.matchesCacheDataStore.data.first()
+            val snap = decodePayload(prefs[lastViewedSnapshotKey(sport)].orEmpty())
+                ?: return@runCatching null
+            val allSlug = SupportedLeagues.allChipFor(sport).slug
+            val scoped = if (leagueSlug == allSlug || leagueSlug == "all") {
+                snap.matches
+            } else {
+                snap.matches.filter { it.leagueSlug == leagueSlug }.ifEmpty { snap.matches }
+            }
+            if (scoped.isEmpty()) return@runCatching null
+            refreshLocalDisplays(snap.copy(matches = scoped))
+        }.getOrNull()
     }
 
     suspend fun loadFreshScheduleCache(

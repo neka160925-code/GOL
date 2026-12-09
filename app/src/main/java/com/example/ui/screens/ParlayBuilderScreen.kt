@@ -270,7 +270,7 @@ fun ParlayBuilderScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
             // Summary / Diagnostic Card
-            item {
+            item(key = "parlay_summary_card", contentType = "parlay_summary_card") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -443,7 +443,11 @@ fun ParlayBuilderScreen(
 
             // Active Legs List
             if (legs.isNotEmpty()) {
-                items(legs, key = { it.id }) { leg ->
+                items(
+                    items = legs,
+                    key = { it.id },
+                    contentType = { "parlay_leg_card" }
+                ) { leg ->
                     ParlayLegCard(
                         leg = leg,
                         onUpdateOdd = { odd -> onUpdateLegOdd(leg.id, odd) },
@@ -453,7 +457,7 @@ fun ParlayBuilderScreen(
             }
 
             // Quick Match Picker to build Parlay directly inside this screen
-            item {
+            item(key = "parlay_quick_picker", contentType = "parlay_quick_picker") {
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = CarbonSurface,
@@ -587,7 +591,7 @@ fun ParlayBuilderScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            item(key = "parlay_bottom_spacer", contentType = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
         }
         }
     }

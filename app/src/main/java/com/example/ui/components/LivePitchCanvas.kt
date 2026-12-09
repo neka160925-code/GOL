@@ -62,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -506,6 +507,65 @@ fun LiveGraphicalPitchScreen(
             Spacer(Modifier.height(8.dp))
 
             // High-Contrast Tactical Stadium Canvas + 24dp Player Circular Tokens Overlay
+            val precomputedHeatBlobs = remember(events, homePossession) {
+                events.asSequence()
+                    .filter {
+                        it.kind == EventKind.SHOT ||
+                            it.kind == EventKind.GOAL ||
+                            it.kind == EventKind.PENALTY_GOAL ||
+                            it.kind == EventKind.CORNER
+                    }
+                    .take(8)
+                    .map { ev ->
+                        val (hx, hy) = computePitchCoordinates(ev, homePossession)
+                        Triple(hx, hy, ev.isHome)
+                    }
+                    .toList()
+            }
+            val precomputedKeyPins = remember(events, homePossession) {
+                val majorKinds = setOf(
+                    EventKind.GOAL,
+                    EventKind.PENALTY_GOAL,
+                    EventKind.OWN_GOAL,
+                    EventKind.RED_CARD,
+                    EventKind.YELLOW_CARD,
+                    EventKind.SHOT,
+                    EventKind.CORNER
+                )
+                val last5KeyEvents = events
+                    .filter { it.isKeyEvent }
+                    .ifEmpty { events.filter { it.kind in majorKinds } }
+                    .take(5)
+                last5KeyEvents.mapIndexed { idx, ev ->
+                    val (ex, ey) = computePitchCoordinates(ev, homePossession)
+                    val laneNudgeY = ((idx % 3) - 1) * 0.08f
+                    val safeY = (ey + laneNudgeY).coerceIn(0.18f, 0.82f)
+                    val minTxt = ev.minuteDisplay.ifBlank { "${ev.minuteValue}'" }
+                    val shortPlayer = extractHorizontalShortSurname(ev.playerName).ifBlank {
+                        when (ev.kind) {
+                            EventKind.GOAL, EventKind.PENALTY_GOAL -> "Gol"
+                            EventKind.RED_CARD -> "Roja"
+                            EventKind.YELLOW_CARD -> "Amar."
+                            EventKind.SHOT -> "Tiro"
+                            EventKind.CORNER -> "Córner"
+                            else -> "Acción"
+                        }
+                    }
+                    PrecomputedPitchPin(
+                        normX = ex,
+                        normY = safeY,
+                        kind = ev.kind,
+                        isHome = ev.isHome,
+                        label = "$minTxt $shortPlayer"
+                    )
+                }
+            }
+            val reusableActivePath = remember { Path() }
+            val reusableAimPath = remember { Path() }
+            val reusableConePath = remember { Path() }
+            val reusableChevronPath = remember { Path() }
+            val activeDashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(14f, 8f), 0f) }
+
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -521,6 +581,144 @@ fun LiveGraphicalPitchScreen(
                 val fieldW = widthPx - padX * 2f
                 val fieldH = heightPx - padY * 2f
 
+                // Cached Static Pitch Layer (apron, floodlight brushes, grass stripes, pitch lines, heat blobs & event pills)
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val w = size.width
+                            val h = size.height
+                            val cPadX = w * 0.042f
+                            val cPadY = h * 0.068f
+                            val cFieldW = w - cPadX * 2f
+                            val cFieldH = h - cPadY * 2f
+                            val leftFloodBrush = Brush.radialGradient(
+                                colors = listOf(TurfEmerald.copy(alpha = 0.08f), Color.Transparent),
+                                center = Offset(0f, 0f),
+                                radius = (w * 0.45f).coerceAtLeast(1f)
+                            )
+                            val rightFloodBrush = Brush.radialGradient(
+                                colors = listOf(TacticalCyan.copy(alpha = 0.08f), Color.Transparent),
+                                center = Offset(w, 0f),
+                                radius = (w * 0.45f).coerceAtLeast(1f)
+                            )
+                            val blobRadius = (cFieldH * 0.24f).coerceAtLeast(1f)
+                            val cachedHeatDrawItems = precomputedHeatBlobs.map { (hx, hy, isHomeBlob) ->
+                                val center = Offset(cPadX + cFieldW * hx, cPadY + cFieldH * hy)
+                                val col = if (isHomeBlob) TurfEmerald else TacticalCyan
+                                val brush = Brush.radialGradient(
+                                    colors = listOf(col.copy(alpha = 0.20f), col.copy(alpha = 0.06f), Color.Transparent),
+                                    center = center,
+                                    radius = blobRadius
+                                )
+                                center to brush
+                            }
+                            val placedLabels = mutableListOf<Offset>()
+                            val cachedPins = precomputedKeyPins.map { pin ->
+                                val pinPos = Offset(cPadX + cFieldW * pin.normX, cPadY + cFieldH * pin.normY)
+                                val pinColor = when (pin.kind) {
+                                    EventKind.OWN_GOAL, EventKind.RED_CARD -> LiveCrimson
+                                    EventKind.YELLOW_CARD -> AmberGold
+                                    else -> if (pin.isHome) TurfEmerald else TacticalCyan
+                                }
+                                val measured = textMeasurer.measure(pin.label, keyEventLabelStyle.copy(color = pinColor))
+                                val pillW = measured.size.width + 10f
+                                val pillH = measured.size.height + 4f
+                                val pillX = (pinPos.x - pillW / 2f).coerceIn(cPadX + 4f, cPadX + cFieldW - pillW - 4f)
+                                var pillY = (pinPos.y + 9f).coerceIn(cPadY + 14f, cPadY + cFieldH - pillH - 14f)
+                                for (attempt in 0..3) {
+                                    val collides = placedLabels.any { prev ->
+                                        abs(prev.x - pillX) < pillW * 0.85f && abs(prev.y - pillY) < pillH + 3f
+                                    }
+                                    if (!collides) break
+                                    pillY = if (attempt % 2 == 0) {
+                                        (pinPos.y - pillH - 9f - attempt * 6f).coerceIn(cPadY + 14f, cPadY + cFieldH - pillH - 14f)
+                                    } else {
+                                        (pillY + pillH + 4f).coerceIn(cPadY + 14f, cPadY + cFieldH - pillH - 14f)
+                                    }
+                                }
+                                placedLabels += Offset(pillX, pillY)
+                                CachedPitchPinLayout(
+                                    pinPos = pinPos,
+                                    kind = pin.kind,
+                                    pinColor = pinColor,
+                                    measured = measured,
+                                    pillTopLeft = Offset(pillX, pillY),
+                                    pillSize = Size(pillW, pillH)
+                                )
+                            }
+                            val stripeW = cFieldW / 10f
+                            val pillBorderStroke = Stroke(width = 1.1f)
+                            val pillCorner = CornerRadius(6f, 6f)
+
+                            onDrawBehind {
+                                drawRect(color = Color(0xFF06110E), topLeft = Offset.Zero, size = size)
+                                drawCircle(brush = leftFloodBrush, radius = w * 0.45f, center = Offset(0f, 0f))
+                                drawCircle(brush = rightFloodBrush, radius = w * 0.45f, center = Offset(w, 0f))
+
+                                for (i in 0 until 10) {
+                                    drawRect(
+                                        color = if (i % 2 == 0) PitchTurfDark else PitchTurfLight,
+                                        topLeft = Offset(cPadX + i * stripeW, cPadY),
+                                        size = Size(stripeW + 1f, cFieldH)
+                                    )
+                                }
+
+                                cachedHeatDrawItems.forEach { (center, brush) ->
+                                    drawCircle(brush = brush, radius = blobRadius, center = center)
+                                }
+
+                                drawPitchMarkings(cPadX, cPadY, cFieldW, cFieldH)
+
+                                cachedPins.forEach { cp ->
+                                    when (cp.kind) {
+                                        EventKind.YELLOW_CARD, EventKind.RED_CARD -> {
+                                            drawRoundRect(
+                                                color = PitchObsidian,
+                                                topLeft = Offset(cp.pinPos.x - 5.2f, cp.pinPos.y - 7.2f),
+                                                size = Size(10.4f, 14.4f),
+                                                cornerRadius = CornerRadius(2.5f, 2.5f)
+                                            )
+                                            drawRoundRect(
+                                                color = cp.pinColor,
+                                                topLeft = Offset(cp.pinPos.x - 4f, cp.pinPos.y - 6f),
+                                                size = Size(8f, 12f),
+                                                cornerRadius = CornerRadius(2f, 2f)
+                                            )
+                                        }
+                                        EventKind.GOAL, EventKind.PENALTY_GOAL -> {
+                                            drawCircle(color = cp.pinColor.copy(alpha = 0.38f), radius = 11f, center = cp.pinPos)
+                                            drawCircle(color = PitchObsidian, radius = 6.5f, center = cp.pinPos)
+                                            drawCircle(color = cp.pinColor, radius = 5f, center = cp.pinPos)
+                                        }
+                                        else -> {
+                                            drawCircle(color = cp.pinColor.copy(alpha = 0.28f), radius = 8f, center = cp.pinPos)
+                                            drawCircle(color = cp.pinColor, radius = 4.2f, center = cp.pinPos)
+                                        }
+                                    }
+                                    drawRoundRect(
+                                        color = PitchObsidian.copy(alpha = 0.88f),
+                                        topLeft = cp.pillTopLeft,
+                                        size = cp.pillSize,
+                                        cornerRadius = pillCorner
+                                    )
+                                    drawRoundRect(
+                                        color = cp.pinColor.copy(alpha = 0.70f),
+                                        topLeft = cp.pillTopLeft,
+                                        size = cp.pillSize,
+                                        cornerRadius = pillCorner,
+                                        style = pillBorderStroke
+                                    )
+                                    drawText(
+                                        textLayoutResult = cp.measured,
+                                        topLeft = Offset(cp.pillTopLeft.x + 5f, cp.pillTopLeft.y + 2f)
+                                    )
+                                }
+                            }
+                        }
+                )
+
+                // Lightweight Animated Foreground Canvas (possession sweep, danger pulse, attack arrows, active trajectory & ball)
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
@@ -529,58 +727,27 @@ fun LiveGraphicalPitchScreen(
                     val cFieldW = w - cPadX * 2f
                     val cFieldH = h - cPadY * 2f
 
-                    // 1. Stadium Outer Grass Apron & Floodlight Corner Glow
-                    drawRect(
-                        color = Color(0xFF06110E),
-                        topLeft = Offset.Zero,
-                        size = size
+                    val activeOffset = Offset(
+                        x = cPadX + cFieldW * animatedBallX,
+                        y = cPadY + cFieldH * animatedBallY
                     )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(TurfEmerald.copy(alpha = 0.08f), Color.Transparent),
-                            center = Offset(0f, 0f),
-                            radius = w * 0.45f
-                        ),
-                        radius = w * 0.45f,
-                        center = Offset(0f, 0f)
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(TacticalCyan.copy(alpha = 0.08f), Color.Transparent),
-                            center = Offset(w, 0f),
-                            radius = w * 0.45f
-                        ),
-                        radius = w * 0.45f,
-                        center = Offset(w, 0f)
+                    val originOffset = Offset(
+                        x = cPadX + cFieldW * animatedOriginX,
+                        y = cPadY + cFieldH * animatedOriginY
                     )
 
-                    // 2. 10 Alternating Mowed Turf Stripes
-                    val stripeCount = 10
-                    val stripeW = cFieldW / stripeCount
-                    for (i in 0 until stripeCount) {
-                        drawRect(
-                            color = if (i % 2 == 0) PitchTurfDark else PitchTurfLight,
-                            topLeft = Offset(cPadX + i * stripeW, cPadY),
-                            size = Size(stripeW + 1f, cFieldH)
-                        )
-                    }
-
-                    // 3. Territorial Possession Heat Zones + Event Hotspots
-                    drawAttackHeatZones(
+                    drawDynamicAttackOverlay(
                         padX = cPadX,
                         padY = cPadY,
                         fieldW = cFieldW,
                         fieldH = cFieldH,
                         animatedPossRatio = animatedPossRatio,
-                        events = events,
-                        homePossession = homePossession,
-                        ballPos = Offset(cPadX + cFieldW * animatedBallX, cPadY + cFieldH * animatedBallY),
+                        ballPos = activeOffset,
                         isHomeAttacking = isHomeAttacking,
                         pulseProgress = pulseProgress,
-                        isLive = isLive
+                        isLive = isLive || events.isNotEmpty()
                     )
 
-                    // 4. Neon Danger Zone Pulse inside target rival penalty area
                     if (isDangerousAction) {
                         val pulseAccent = when (activeEvent?.kind) {
                             EventKind.GOAL, EventKind.PENALTY_GOAL -> if (isHomeAttacking) TurfEmerald else TacticalCyan
@@ -599,10 +766,6 @@ fun LiveGraphicalPitchScreen(
                         )
                     }
 
-                    // 5. Crisp White Pitch Markings + Penalty Arcs + Corner Arcs + Goal Nets
-                    drawPitchMarkings(cPadX, cPadY, cFieldW, cFieldH)
-
-                    // 6. Animated Attack Flow Arrows along active attacking corridor
                     drawAttackFlowArrows(
                         padX = cPadX,
                         padY = cPadY,
@@ -611,29 +774,8 @@ fun LiveGraphicalPitchScreen(
                         isHomeAttacking = isHomeAttacking,
                         ballY = animatedBallY,
                         pulseProgress = pulseProgress,
-                        isLive = isLive || activeEvent != null
-                    )
-
-                    // 7. Last 5 Key Event Markers with minute & player labels
-                    drawHistoricalEventPins(
-                        events = events,
-                        homePossession = homePossession,
-                        padX = cPadX,
-                        padY = cPadY,
-                        fieldW = cFieldW,
-                        fieldH = cFieldH,
-                        textMeasurer = textMeasurer,
-                        labelStyle = keyEventLabelStyle
-                    )
-
-                    // 8. Active Event Visuals: Curved Trajectory, Shot Cone, Cards, Goal Shockwave, Animated Ball
-                    val activeOffset = Offset(
-                        x = cPadX + cFieldW * animatedBallX,
-                        y = cPadY + cFieldH * animatedBallY
-                    )
-                    val originOffset = Offset(
-                        x = cPadX + cFieldW * animatedOriginX,
-                        y = cPadY + cFieldH * animatedOriginY
+                        isLive = isLive || activeEvent != null,
+                        reusablePath = reusableChevronPath
                     )
 
                     drawActiveEventOverlay(
@@ -650,7 +792,11 @@ fun LiveGraphicalPitchScreen(
                         ballSpinAngle = ballSpinAngle,
                         isLive = isLive,
                         isHomeAttacking = isHomeAttacking,
-                        isDangerousAction = isDangerousAction
+                        isDangerousAction = isDangerousAction,
+                        reusableCurvePath = reusableActivePath,
+                        reusableAimPath = reusableAimPath,
+                        reusableConePath = reusableConePath,
+                        staticDashEffect = activeDashEffect
                     )
                 }
 
@@ -1426,22 +1572,39 @@ private fun VisorPlayerMiniPopup(
     }
 }
 
-private fun DrawScope.drawAttackHeatZones(
+private data class PrecomputedPitchPin(
+    val normX: Float,
+    val normY: Float,
+    val kind: EventKind,
+    val isHome: Boolean,
+    val label: String
+)
+
+private data class CachedPitchPinLayout(
+    val pinPos: Offset,
+    val kind: EventKind,
+    val pinColor: Color,
+    val measured: androidx.compose.ui.text.TextLayoutResult,
+    val pillTopLeft: Offset,
+    val pillSize: Size
+)
+
+private val PITCH_EIGHT_RAY_COS = FloatArray(8) { cos(it * PI / 4.0).toFloat() }
+private val PITCH_EIGHT_RAY_SIN = FloatArray(8) { sin(it * PI / 4.0).toFloat() }
+private val PITCH_BALL_SEAM_ANGLES = floatArrayOf(0f, 72f, 144f, 216f, 288f)
+
+private fun DrawScope.drawDynamicAttackOverlay(
     padX: Float,
     padY: Float,
     fieldW: Float,
     fieldH: Float,
     animatedPossRatio: Float,
-    events: List<MatchEvent>,
-    homePossession: Float,
     ballPos: Offset,
     isHomeAttacking: Boolean,
     pulseProgress: Float,
     isLive: Boolean
 ) {
     val splitX = padX + fieldW * animatedPossRatio
-
-    // Territorial possession gradient
     drawRect(
         brush = Brush.horizontalGradient(
             colors = listOf(
@@ -1469,32 +1632,9 @@ private fun DrawScope.drawAttackHeatZones(
         size = Size(fieldW, fieldH)
     )
 
-    // Heat blobs from recent attacking events (shots, corners, goals)
-    events.filter {
-        it.kind == EventKind.SHOT ||
-            it.kind == EventKind.GOAL ||
-            it.kind == EventKind.PENALTY_GOAL ||
-            it.kind == EventKind.CORNER
-    }.take(8).forEach { ev ->
-        val (hx, hy) = computePitchCoordinates(ev, homePossession)
-        val center = Offset(padX + fieldW * hx, padY + fieldH * hy)
-        val col = if (ev.isHome) TurfEmerald else TacticalCyan
-        val blobRadius = fieldH * 0.24f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(col.copy(alpha = 0.20f), col.copy(alpha = 0.06f), Color.Transparent),
-                center = center,
-                radius = blobRadius
-            ),
-            radius = blobRadius,
-            center = center
-        )
-    }
-
-    // Live active ball thermal glow
-    if (isLive || events.isNotEmpty()) {
+    if (isLive) {
         val activeCol = if (isHomeAttacking) TurfEmerald else TacticalCyan
-        val heatR = fieldH * (0.25f + 0.06f * sin(pulseProgress * PI).toFloat())
+        val heatR = (fieldH * (0.25f + 0.06f * sin(pulseProgress * PI).toFloat())).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(activeCol.copy(alpha = 0.26f), Color.Transparent),
@@ -1570,7 +1710,8 @@ private fun DrawScope.drawAttackFlowArrows(
     isHomeAttacking: Boolean,
     ballY: Float,
     pulseProgress: Float,
-    isLive: Boolean
+    isLive: Boolean,
+    reusablePath: Path
 ) {
     if (!isLive) return
     val arrowCol = if (isHomeAttacking) TurfEmerald else TacticalCyan
@@ -1579,20 +1720,20 @@ private fun DrawScope.drawAttackFlowArrows(
     val startX = if (isHomeAttacking) padX + fieldW * 0.44f else padX + fieldW * 0.56f
     val span = fieldW * 0.34f
     val chevronSize = fieldH * 0.048f
+    val chevronStroke = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
     for (i in 0 until 4) {
         val phase = (pulseProgress + i * 0.25f) % 1f
         val cx = startX + dir * span * phase
         val alpha = sin(phase * PI).toFloat().coerceIn(0f, 1f) * 0.72f
-        val chevronPath = Path().apply {
-            moveTo(cx - dir * chevronSize, laneY - chevronSize)
-            lineTo(cx + dir * chevronSize * 0.6f, laneY)
-            lineTo(cx - dir * chevronSize, laneY + chevronSize)
-        }
+        reusablePath.reset()
+        reusablePath.moveTo(cx - dir * chevronSize, laneY - chevronSize)
+        reusablePath.lineTo(cx + dir * chevronSize * 0.6f, laneY)
+        reusablePath.lineTo(cx - dir * chevronSize, laneY + chevronSize)
         drawPath(
-            path = chevronPath,
+            path = reusablePath,
             color = arrowCol.copy(alpha = alpha),
-            style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            style = chevronStroke
         )
     }
 }
@@ -1847,7 +1988,11 @@ private fun DrawScope.drawActiveEventOverlay(
     ballSpinAngle: Float,
     isLive: Boolean,
     isHomeAttacking: Boolean,
-    isDangerousAction: Boolean
+    isDangerousAction: Boolean,
+    reusableCurvePath: Path,
+    reusableAimPath: Path,
+    reusableConePath: Path,
+    staticDashEffect: PathEffect
 ) {
     val trailAccent = when (activeEvent?.kind) {
         EventKind.GOAL, EventKind.PENALTY_GOAL -> if (isHomeAttacking) TurfEmerald else TacticalCyan
@@ -1855,7 +2000,6 @@ private fun DrawScope.drawActiveEventOverlay(
         else -> if (isHomeAttacking) TurfEmerald else TacticalCyan
     }
 
-    // Estela de ataque: Glowing neon dotted trajectory + ball motion wake toward target rival penalty area
     val showAttackTrail = isDangerousAction || (
         activeEvent != null && (
             activeEvent.kind == EventKind.GOAL ||
@@ -1886,18 +2030,16 @@ private fun DrawScope.drawActiveEventOverlay(
         val arcLift = if (activeEvent?.kind == EventKind.CORNER) -fieldH * 0.22f else -fieldH * 0.11f
         val controlPt = Offset(midX, ((trailStart.y + activeOffset.y) / 2f + arcLift).coerceIn(padY, padY + fieldH))
 
-        // Build-up curved neon dotted path to the animated ball
-        val curvePath = Path().apply {
-            moveTo(trailStart.x, trailStart.y)
-            quadraticTo(controlPt.x, controlPt.y, activeOffset.x, activeOffset.y)
-        }
+        reusableCurvePath.reset()
+        reusableCurvePath.moveTo(trailStart.x, trailStart.y)
+        reusableCurvePath.quadraticTo(controlPt.x, controlPt.y, activeOffset.x, activeOffset.y)
         drawPath(
-            path = curvePath,
+            path = reusableCurvePath,
             color = trailAccent.copy(alpha = 0.24f),
             style = Stroke(width = 7.5f, cap = StrokeCap.Round)
         )
         drawPath(
-            path = curvePath,
+            path = reusableCurvePath,
             color = trailAccent.copy(alpha = 0.94f),
             style = Stroke(
                 width = 3.2f,
@@ -1906,25 +2048,23 @@ private fun DrawScope.drawActiveEventOverlay(
             )
         )
 
-        // Aiming neon dotted attack line from animated ball into rival penalty box
         val distToBox = abs(targetBoxX - activeOffset.x)
         if (distToBox > fieldW * 0.03f) {
-            val aimPath = Path().apply {
-                moveTo(activeOffset.x, activeOffset.y)
-                lineTo(targetBoxX, targetBoxY)
-            }
+            reusableAimPath.reset()
+            reusableAimPath.moveTo(activeOffset.x, activeOffset.y)
+            reusableAimPath.lineTo(targetBoxX, targetBoxY)
             drawPath(
-                path = aimPath,
+                path = reusableAimPath,
                 color = trailAccent.copy(alpha = 0.22f),
                 style = Stroke(width = 6f, cap = StrokeCap.Round)
             )
             drawPath(
-                path = aimPath,
+                path = reusableAimPath,
                 color = trailAccent.copy(alpha = 0.90f),
                 style = Stroke(
                     width = 2.8f,
                     cap = StrokeCap.Round,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), dashPhase)
+                    pathEffect = staticDashEffect
                 )
             )
             drawCircle(
@@ -1935,7 +2075,6 @@ private fun DrawScope.drawActiveEventOverlay(
             )
         }
 
-        // Animated ball motion-wake trail behind the ball
         for (step in 1..3) {
             val t = (1f - step * 0.085f).coerceIn(0f, 1f)
             val inv = 1f - t
@@ -1948,38 +2087,36 @@ private fun DrawScope.drawActiveEventOverlay(
             )
         }
 
-        // Shooting / Goal cone toward target goalmouth
         if (activeEvent?.kind == EventKind.SHOT || activeEvent?.kind == EventKind.GOAL || activeEvent?.kind == EventKind.PENALTY_GOAL) {
             val targetGoalX = if (activeEvent.isHome) padX + fieldW else padX
             val goalTopY = padY + fieldH * 0.41f
             val goalBotY = padY + fieldH * 0.59f
             val shotOrigin = if (activeEvent.kind == EventKind.SHOT) activeOffset else originOffset
-            val conePath = Path().apply {
-                moveTo(shotOrigin.x, shotOrigin.y)
-                lineTo(targetGoalX, goalTopY)
-                lineTo(targetGoalX, goalBotY)
-                close()
-            }
+            reusableConePath.reset()
+            reusableConePath.moveTo(shotOrigin.x, shotOrigin.y)
+            reusableConePath.lineTo(targetGoalX, goalTopY)
+            reusableConePath.lineTo(targetGoalX, goalBotY)
+            reusableConePath.close()
             drawPath(
-                path = conePath,
+                path = reusableConePath,
                 color = actionAccent.copy(alpha = 0.20f)
             )
         }
     }
 
-    // Offside defensive line highlight
     if (activeEvent?.kind == EventKind.OFFSIDE) {
         drawLine(
             color = AmberGold.copy(alpha = 0.78f),
             start = Offset(activeOffset.x, padY),
             end = Offset(activeOffset.x, padY + fieldH),
             strokeWidth = 2.5f,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+            pathEffect = staticDashEffect
         )
     }
 
-    // Animated Flash Burst ("Destello animado") on Goal, Own Goal, Shot on target, or Red Card
-    val isGoalFlash = activeEvent?.kind in setOf(EventKind.GOAL, EventKind.PENALTY_GOAL, EventKind.OWN_GOAL)
+    val isGoalFlash = activeEvent?.kind == EventKind.GOAL ||
+        activeEvent?.kind == EventKind.PENALTY_GOAL ||
+        activeEvent?.kind == EventKind.OWN_GOAL
     val isShotOrRedFlash = activeEvent?.kind == EventKind.RED_CARD ||
         (activeEvent?.kind == EventKind.SHOT && PlayByPlayTranslator.isSoccerShotOnTarget(activeEvent.detailText))
     if (isGoalFlash || isShotOrRedFlash) {
@@ -1988,7 +2125,7 @@ private fun DrawScope.drawActiveEventOverlay(
             isGoalFlash -> if (isHomeAttacking) TurfEmerald else TacticalCyan
             else -> AmberGold
         }
-        val flashRadius = (if (isGoalFlash) 24f else 18f) + (if (isGoalFlash) 44f else 28f) * pulseProgress
+        val flashRadius = ((if (isGoalFlash) 24f else 18f) + (if (isGoalFlash) 44f else 28f) * pulseProgress).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(flashCol.copy(alpha = (1f - pulseProgress) * 0.65f), Color.Transparent),
@@ -1998,21 +2135,23 @@ private fun DrawScope.drawActiveEventOverlay(
             radius = flashRadius,
             center = activeOffset
         )
+        val r1 = 14f + 6f * pulseProgress
+        val r2 = (if (isGoalFlash) 30f else 22f) + 18f * pulseProgress
+        val rayColor = flashCol.copy(alpha = (1f - pulseProgress) * 0.85f)
+        val rayStroke = if (isGoalFlash) 2.5f else 1.8f
         for (rayIdx in 0 until 8) {
-            val angle = (rayIdx * 45.0) * PI / 180.0
-            val r1 = 14f + 6f * pulseProgress
-            val r2 = (if (isGoalFlash) 30f else 22f) + 18f * pulseProgress
+            val c = PITCH_EIGHT_RAY_COS[rayIdx]
+            val s = PITCH_EIGHT_RAY_SIN[rayIdx]
             drawLine(
-                color = flashCol.copy(alpha = (1f - pulseProgress) * 0.85f),
-                start = Offset(activeOffset.x + (r1 * cos(angle)).toFloat(), activeOffset.y + (r1 * sin(angle)).toFloat()),
-                end = Offset(activeOffset.x + (r2 * cos(angle)).toFloat(), activeOffset.y + (r2 * sin(angle)).toFloat()),
-                strokeWidth = if (isGoalFlash) 2.5f else 1.8f,
+                color = rayColor,
+                start = Offset(activeOffset.x + r1 * c, activeOffset.y + r1 * s),
+                end = Offset(activeOffset.x + r2 * c, activeOffset.y + r2 * s),
+                strokeWidth = rayStroke,
                 cap = StrokeCap.Round
             )
         }
     }
 
-    // Pulsing radar wave around the ball / active zone
     val waveRadius = 13f + 26f * pulseProgress
     val waveAlpha = if (isLive || activeEvent != null) (1f - pulseProgress) * 0.78f else 0.28f
     drawCircle(
@@ -2027,7 +2166,6 @@ private fun DrawScope.drawActiveEventOverlay(
         style = Stroke(width = 1.8f)
     )
 
-    // Action icon / Animated Soccer Ball
     when (activeEvent?.kind) {
         EventKind.YELLOW_CARD, EventKind.RED_CARD -> {
             val cardCol = if (activeEvent.kind == EventKind.RED_CARD) LiveCrimson else AmberGold
@@ -2045,18 +2183,13 @@ private fun DrawScope.drawActiveEventOverlay(
             )
         }
         else -> {
-            // Soccer ball glow + rotating seam lines
-            drawCircle(
-                color = actionAccent.copy(alpha = 0.35f),
-                radius = 16.5f,
-                center = activeOffset
-            )
+            drawCircle(color = actionAccent.copy(alpha = 0.35f), radius = 16.5f, center = activeOffset)
             drawCircle(color = PitchObsidian, radius = 13f, center = activeOffset)
             drawCircle(color = Color.White, radius = 10f, center = activeOffset)
             drawCircle(color = actionAccent, radius = 4.5f, center = activeOffset)
 
             val spinOffset = if (isLive) ballSpinAngle else 0f
-            for (angleDeg in listOf(0, 72, 144, 216, 288)) {
+            for (angleDeg in PITCH_BALL_SEAM_ANGLES) {
                 val rad = Math.toRadians((angleDeg + spinOffset).toDouble())
                 val ex = activeOffset.x + (9.6f * cos(rad)).toFloat()
                 val ey = activeOffset.y + (9.6f * sin(rad)).toFloat()

@@ -12,9 +12,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,6 +74,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -379,7 +382,7 @@ fun MatchDetailScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 1. Scoreboard Card
-            item {
+            item(key = "detail_scoreboard_header", contentType = "detail_scoreboard_header") {
                 MatchScoreboardHeader(
                     match = match,
                     favoriteTeamIds = favoriteTeamIds,
@@ -393,7 +396,7 @@ fun MatchDetailScreen(
 
             // 2. Always accessible Live Graphical Screen at top of En Vivo tab (Pitch for Soccer, 100-Yd Gridiron for NFL/NCAAF)
             if (selectedTab == 0) {
-                item {
+                item(key = "detail_live_radar", contentType = "detail_live_radar") {
                     val safeIdx = selectedPitchEventIdx.coerceIn(0, (match.events.size - 1).coerceAtLeast(0))
                     if (match.sport == SportMode.AMERICAN_FOOTBALL) {
                         LiveGraphicalGridironScreen(
@@ -420,7 +423,7 @@ fun MatchDetailScreen(
             }
 
             // 3. Sub-navigation Tabs
-            item {
+            item(key = "detail_sub_tabs", contentType = "detail_sub_tabs") {
                 PrimaryScrollableTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = CarbonSurface,
@@ -450,7 +453,7 @@ fun MatchDetailScreen(
             }
 
             // 3b. Quick Match AI Chat & "¿Qué pasaría si...?" Scenario Simulator
-            item {
+            item(key = "detail_ai_assistant", contentType = "detail_ai_assistant") {
                 MatchAiQuickAssistantCard(
                     match = match,
                     chatMessages = uiState.chatMessages,
@@ -467,20 +470,9 @@ fun MatchDetailScreen(
             // 4. Tab Content
             when (selectedTab) {
                 0 -> {
-                    // En Vivo: Event timeline (tapping an event shows it on the graphical pitch/gridiron!)
-                    item {
-                        Text(
-                            text = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-                                "Cronología de Anotaciones y Drives (toca una jugada para verla en el emparrillado)"
-                            } else {
-                                "Cronología de Acciones (toca un evento para verlo en cancha)"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    // En Vivo: Clean Vertical Timeline (Goals, Cards, Substitutions + Live Radar Link)
                     if (match.events.isEmpty()) {
-                        item {
+                        item(key = "detail_empty_timeline", contentType = "empty_section") {
                             EmptySectionCard(
                                 title = if (match.status == MatchStatus.PRE) {
                                     "El partido aún no comienza"
@@ -491,7 +483,7 @@ fun MatchDetailScreen(
                                     if (match.sport == SportMode.AMERICAN_FOOTBALL) {
                                         "Cuando inicie a las ${match.localTimeDisplay}, verás los touchdowns, goles de campo, castigos y yardas en vivo sobre el emparrillado."
                                     } else {
-                                        "Cuando inicie a las ${match.localTimeDisplay}, verás los goles, remates, córners y tarjetas en vivo sobre la pantalla gráfica."
+                                        "Cuando inicie a las ${match.localTimeDisplay}, verás los goles, tarjetas y cambios en vivo en la línea de tiempo."
                                     }
                                 } else {
                                     "El visor en vivo se actualiza automáticamente cada 20 segundos."
@@ -500,20 +492,11 @@ fun MatchDetailScreen(
                             )
                         }
                     } else {
-                        itemsIndexed(match.events, key = { idx, ev -> "${ev.id}_$idx" }) { idx, ev ->
-                            val evTeamLabel = if (ev.kind == EventKind.KICKOFF_OR_STATUS && ev.teamId.isBlank()) {
-                                "Partido"
-                            } else if (ev.isHome) {
-                                match.homeTeam.shortName
-                            } else {
-                                match.awayTeam.shortName
-                            }
-                            EventTimelineRow(
-                                event = ev,
-                                isSelected = idx == selectedPitchEventIdx,
-                                teamName = evTeamLabel,
-                                sport = match.sport,
-                                onClick = { selectedPitchEventIdx = idx }
+                        item(key = "detail_vertical_timeline", contentType = "vertical_timeline_card") {
+                            VerticalMatchTimelineCard(
+                                match = match,
+                                selectedEventIndex = selectedPitchEventIdx,
+                                onSelectEventIndex = { selectedPitchEventIdx = it }
                             )
                         }
                     }
@@ -521,19 +504,19 @@ fun MatchDetailScreen(
 
                 1 -> {
                     // Estadísticas Completas + Cara a Cara + Tendencias Local/Visita + Goles Anteriores
-                    item {
+                    item(key = "detail_tab1_stats", contentType = "match_stats_section") {
                         MatchStatsSection(match = match)
                     }
-                    item {
+                    item(key = "detail_tab1_h2h", contentType = "h2h_section") {
                         HeadToHeadSection(match = match)
                     }
-                    item {
+                    item(key = "detail_tab1_trends", contentType = "home_away_trends") {
                         HomeAwayMarketTrendsSection(match = match)
                     }
-                    item {
+                    item(key = "detail_tab1_recent_goals", contentType = "recent_goals_history") {
                         RecentGoalsHistorySection(match = match)
                     }
-                    item {
+                    item(key = "detail_tab1_season_comp", contentType = "season_comparison") {
                         SeasonComparisonSection(match = match)
                     }
                 }
@@ -541,10 +524,10 @@ fun MatchDetailScreen(
                 2 -> {
                     // Bajas y Lesionados + Jugadores Destacados + Estadísticas + Partidos Anteriores
                     val showCurrentMatch = match.status != MatchStatus.PRE
-                    item {
+                    item(key = "detail_tab2_injuries", contentType = "injuries_section") {
                         InjuriesAndSuspensionsSection(match = match)
                     }
-                    item {
+                    item(key = "detail_tab2_top3", contentType = "top3_players_section") {
                         Top3KeyPlayersComparisonSection(
                             match = match,
                             top3AiState = uiState.top3AiState,
@@ -557,7 +540,7 @@ fun MatchDetailScreen(
                         )
                     }
                     if (match.featuredPlayers.isNotEmpty()) {
-                        item {
+                        item(key = "detail_tab2_featured_carousel", contentType = "featured_players_carousel") {
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
@@ -591,7 +574,7 @@ fun MatchDetailScreen(
                         }
                     }
 
-                    item {
+                    item(key = "detail_tab2_player_filters", contentType = "player_filters_row") {
                         val allMatchPlayers = remember(match.homePlayers, match.awayPlayers, match.featuredPlayers) {
                             (match.homePlayers + match.awayPlayers).ifEmpty { match.featuredPlayers }
                         }
@@ -633,7 +616,11 @@ fun MatchDetailScreen(
                                     1 to match.homeTeam.shortName,
                                     2 to match.awayTeam.shortName
                                 )
-                                items(filterOptions) { (idx, label) ->
+                                items(
+                                    items = filterOptions,
+                                    key = { it.first },
+                                    contentType = { "player_team_filter_chip" }
+                                ) { (idx, label) ->
                                     val selected = playerTeamFilter == idx
                                     val accent = when (idx) {
                                         1 -> TurfEmerald
@@ -667,7 +654,7 @@ fun MatchDetailScreen(
                     }
 
                     if (displayedPlayers.isEmpty()) {
-                        item {
+                        item(key = "detail_tab2_empty_players", contentType = "empty_section") {
                             EmptySectionCard(
                                 title = if (uiState.isLoading) {
                                     "Cargando estadísticas de jugadores..."
@@ -687,7 +674,8 @@ fun MatchDetailScreen(
                         }
                         itemsIndexed(
                             items = safeDisplayedPlayers,
-                            key = { idx, p -> "mp_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" }
+                            key = { idx, p -> "mp_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" },
+                            contentType = { _, _ -> "player_stat_card" }
                         ) { _, player ->
                             val playerAiKey = "${player.teamId}_${player.id}"
                             PlayerDetailStatCard(
@@ -707,13 +695,13 @@ fun MatchDetailScreen(
 
                 3 -> {
                     // Predicción Poisson + Mercados Ampliados + Calculadora +EV / Kelly + Gemini AI
-                    item {
+                    item(key = "detail_tab3_poisson", contentType = "poisson_prediction_card") {
                         PoissonPredictionCard(match = match)
                     }
-                    item {
+                    item(key = "detail_tab3_expanded", contentType = "expanded_markets_card") {
                         ExpandedMarketsCard(match = match)
                     }
-                    item {
+                    item(key = "detail_tab3_valuebet", contentType = "value_bet_card") {
                         ValueBetCalculatorCard(
                             match = match,
                             onAddToParlay = { market, odd ->
@@ -721,7 +709,7 @@ fun MatchDetailScreen(
                             }
                         )
                     }
-                    item {
+                    item(key = "detail_tab3_save_actions", contentType = "save_prediction_actions") {
                         Surface(
                             shape = MaterialTheme.shapes.medium,
                             color = CarbonSurface,
@@ -795,7 +783,7 @@ fun MatchDetailScreen(
                             }
                         }
                     }
-                    item {
+                    item(key = "detail_tab3_ai_section", contentType = "ai_prediction_section") {
                         AiPredictionSection(
                             aiState = uiState.aiState,
                             onAnalyzeClick = onAnalyzeWithAi,
@@ -810,11 +798,11 @@ fun MatchDetailScreen(
 
                 4 -> {
                     // Alineaciones y Datos del Estadio
-                    item {
+                    item(key = "detail_tab4_info", contentType = "match_info_card") {
                         MatchInfoCard(match = match)
                     }
                     if (match.homeLineup != null || match.awayLineup != null) {
-                        item {
+                        item(key = "detail_tab4_lineups", contentType = "lineups_section") {
                             LineupsSection(
                                 homeLineup = match.homeLineup,
                                 awayLineup = match.awayLineup,
@@ -825,7 +813,7 @@ fun MatchDetailScreen(
                             )
                         }
                     } else {
-                        item {
+                        item(key = "detail_tab4_empty_lineups", contentType = "empty_section") {
                             EmptySectionCard(
                                 title = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
                                     "Roster y titulares aún no publicados"
@@ -844,7 +832,7 @@ fun MatchDetailScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(16.dp)) }
+            item(key = "detail_bottom_spacer", contentType = "bottom_spacer") { Spacer(Modifier.height(16.dp)) }
         }
 
         if (showWhatIfSheet) {
@@ -1206,9 +1194,144 @@ private fun FavoriteTeamPill(
 }
 
 @Composable
+private fun VerticalMatchTimelineCard(
+    match: FootballMatch,
+    selectedEventIndex: Int,
+    onSelectEventIndex: (Int) -> Unit
+) {
+    var showAllEvents by remember(match.id) { mutableStateOf(false) }
+    var filterKey by remember(match.id) { mutableIntStateOf(0) } // 0 = Todos, 1 = Goles/Cards/Cambios
+    val timelineEvents = remember(match.events, filterKey) {
+        if (filterKey == 1) {
+            match.events.filter {
+                it.kind == EventKind.GOAL ||
+                    it.kind == EventKind.PENALTY_GOAL ||
+                    it.kind == EventKind.OWN_GOAL ||
+                    it.kind == EventKind.YELLOW_CARD ||
+                    it.kind == EventKind.RED_CARD ||
+                    it.kind == EventKind.SUBSTITUTION
+            }.ifEmpty { match.events }
+        } else {
+            match.events
+        }
+    }
+    val visibleEvents = if (showAllEvents || timelineEvents.size <= 20) {
+        timelineEvents
+    } else {
+        timelineEvents.take(20)
+    }
+    val indexByEvent = remember(match.events) {
+        match.events.mapIndexed { idx, ev -> "${ev.id}_$idx" to idx }.toMap()
+    }
+
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = CarbonSurface,
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("vertical_match_timeline_card")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                            "Línea de Tiempo • Drives y Puntos"
+                        } else {
+                            "Línea de Tiempo • Goles, Tarjetas y Cambios"
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Toca cualquier evento para verlo en el radar 2D",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (match.sport != SportMode.AMERICAN_FOOTBALL) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (filterKey == 1) TurfEmeraldContainer else CarbonElevated,
+                        border = BorderStroke(
+                            0.85.dp,
+                            if (filterKey == 1) TurfEmerald else BorderSubtle
+                        ),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { filterKey = if (filterKey == 0) 1 else 0 }
+                            .testTag("timeline_filter_key_btn")
+                    ) {
+                        Text(
+                            text = if (filterKey == 1) "Solo clave" else "Todos (${match.events.size})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (filterKey == 1) TurfEmerald else TacticalCyan,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+            Spacer(Modifier.height(8.dp))
+
+            visibleEvents.forEachIndexed { localIdx, ev ->
+                val originalIdx = match.events.indexOfFirst { it === ev }.let {
+                    if (it >= 0) it else indexByEvent.values.elementAtOrNull(localIdx) ?: localIdx
+                }
+                key("${ev.id}_$localIdx") {
+                    val evTeamLabel = if (ev.kind == EventKind.KICKOFF_OR_STATUS && ev.teamId.isBlank()) {
+                        "Partido"
+                    } else if (ev.isHome) {
+                        match.homeTeam.shortName
+                    } else {
+                        match.awayTeam.shortName
+                    }
+                    EventTimelineRow(
+                        event = ev,
+                        isSelected = originalIdx == selectedEventIndex,
+                        isFirst = localIdx == 0,
+                        isLast = localIdx == visibleEvents.lastIndex,
+                        teamName = evTeamLabel,
+                        sport = match.sport,
+                        onClick = { onSelectEventIndex(originalIdx) }
+                    )
+                }
+            }
+
+            if (timelineEvents.size > 20) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { showAllEvents = !showAllEvents },
+                    border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (showAllEvents) {
+                            "Mostrar primeros 20 eventos"
+                        } else {
+                            "Ver todos los eventos (${timelineEvents.size})"
+                        },
+                        color = TacticalCyan
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EventTimelineRow(
     event: MatchEvent,
     isSelected: Boolean,
+    isFirst: Boolean,
+    isLast: Boolean,
     teamName: String,
     sport: SportMode = SportMode.SOCCER,
     onClick: () -> Unit
@@ -1217,77 +1340,163 @@ private fun EventTimelineRow(
         EventKind.GOAL, EventKind.PENALTY_GOAL -> TurfEmerald
         EventKind.OWN_GOAL, EventKind.RED_CARD -> LiveCrimson
         EventKind.YELLOW_CARD -> AmberGold
+        EventKind.SUBSTITUTION -> TacticalCyan
         EventKind.SHOT, EventKind.CORNER -> TacticalCyan
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    val icon = when (event.kind) {
-        EventKind.GOAL, EventKind.PENALTY_GOAL, EventKind.OWN_GOAL ->
-            if (sport == SportMode.AMERICAN_FOOTBALL) Icons.Default.SportsFootball else Icons.Default.SportsSoccer
-        EventKind.CORNER, EventKind.OFFSIDE -> Icons.Default.Flag
-        EventKind.SUBSTITUTION -> Icons.Default.SwapHoriz
-        else -> Icons.Default.Sports
+    val kindLabel = when (event.kind) {
+        EventKind.GOAL -> if (sport == SportMode.AMERICAN_FOOTBALL) "TOUCHDOWN" else "GOL"
+        EventKind.PENALTY_GOAL -> if (sport == SportMode.AMERICAN_FOOTBALL) "SAFETY" else "GOL PENAL"
+        EventKind.OWN_GOAL -> "AUTOGOL"
+        EventKind.YELLOW_CARD -> "AMARILLA"
+        EventKind.RED_CARD -> "EXPULSIÓN"
+        EventKind.SUBSTITUTION -> "CAMBIO"
+        EventKind.CORNER -> "CÓRNER"
+        EventKind.SHOT -> if (sport == SportMode.AMERICAN_FOOTBALL) "GOL DE CAMPO" else "REMATE"
+        EventKind.OFFSIDE -> "F. DE JUEGO"
+        EventKind.FOUL -> "FALTA"
+        EventKind.VAR -> "VAR"
+        else -> ""
     }
 
-    Surface(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .testTag("timeline_event_${event.id}"),
-        shape = RoundedCornerShape(12.dp),
-        color = if (isSelected) CarbonElevated else CarbonSurface,
-        border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 1.dp,
-            color = if (isSelected) accent else BorderSubtle
-        )
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Left Continuous Vertical Rail + Circular Node
+        Column(
+            modifier = Modifier
+                .width(34.dp)
+                .fillMaxHeight(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = accent.copy(alpha = 0.16f)
-            ) {
-                Text(
-                    text = event.minuteDisplay.ifBlank { "${event.minuteValue}'" },
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = accent,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(18.dp)
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .weight(1f)
+                    .background(if (isFirst) Color.Transparent else BorderSubtle.copy(alpha = 0.85f))
             )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = buildString {
-                        append(teamName)
-                        if (event.playerName.isNotBlank()) {
-                            append(" • ")
-                            append(event.playerName)
+            Surface(
+                shape = CircleShape,
+                color = if (isSelected) accent.copy(alpha = 0.28f) else CarbonElevated,
+                border = BorderStroke(
+                    width = if (isSelected) 1.5.dp else 1.dp,
+                    color = accent.copy(alpha = if (isSelected) 1f else 0.72f)
+                ),
+                modifier = Modifier.size(26.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    when (event.kind) {
+                        EventKind.YELLOW_CARD, EventKind.RED_CARD -> {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 9.dp, height = 13.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(accent)
+                            )
                         }
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = when {
-                        teamName == "Partido" -> MaterialTheme.colorScheme.onSurfaceVariant
-                        event.isHome -> TurfEmerald
-                        else -> TacticalCyan
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = event.detailText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                        else -> {
+                            val icon = when (event.kind) {
+                                EventKind.GOAL, EventKind.PENALTY_GOAL, EventKind.OWN_GOAL ->
+                                    if (sport == SportMode.AMERICAN_FOOTBALL) Icons.Default.SportsFootball else Icons.Default.SportsSoccer
+                                EventKind.CORNER, EventKind.OFFSIDE -> Icons.Default.Flag
+                                EventKind.SUBSTITUTION -> Icons.Default.SwapHoriz
+                                else -> Icons.Default.Sports
+                            }
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = kindLabel.ifBlank { null },
+                                tint = accent,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .weight(1f)
+                    .background(if (isLast) Color.Transparent else BorderSubtle.copy(alpha = 0.85f))
+            )
+        }
+
+        Spacer(Modifier.width(6.dp))
+
+        // Right Event Content Bubble
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 4.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = if (isSelected) CarbonElevated else PitchObsidian.copy(alpha = 0.62f),
+            border = BorderStroke(
+                width = if (isSelected) 1.25.dp else 0.75.dp,
+                color = if (isSelected) accent else BorderSubtle.copy(alpha = 0.72f)
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = event.minuteDisplay.ifBlank { "${event.minuteValue}'" },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                Spacer(Modifier.width(9.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = buildString {
+                                append(teamName)
+                                if (event.playerName.isNotBlank()) {
+                                    append(" • ")
+                                    append(event.playerName)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = when {
+                                teamName == "Partido" -> MaterialTheme.colorScheme.onSurfaceVariant
+                                event.isHome -> TurfEmerald
+                                else -> TacticalCyan
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (kindLabel.isNotBlank()) {
+                            Text(
+                                text = kindLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                ),
+                                color = accent
+                            )
+                        }
+                    }
+                    Text(
+                        text = event.detailText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
         }
     }

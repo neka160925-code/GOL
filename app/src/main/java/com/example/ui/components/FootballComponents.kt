@@ -33,19 +33,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.SubcomposeAsyncImage
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.MatchPrediction
 import com.example.data.MatchStatItem
 import com.example.data.RecentTeamMatch
@@ -158,22 +165,43 @@ fun TeamCrest(
     accentColor: Color = TurfEmerald
 ) {
     if (logoUrl.isNotBlank()) {
-        SubcomposeAsyncImage(
-            model = logoUrl,
-            contentDescription = "Escudo de $abbreviation",
+        val context = LocalContext.current
+        val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
+        val request = remember(logoUrl, sizePx) {
+            ImageRequest.Builder(context)
+                .data(logoUrl)
+                .size(sizePx)
+                .memoryCacheKey("${logoUrl}_$sizePx")
+                .diskCacheKey(logoUrl)
+                .crossfade(100)
+                .build()
+        }
+        var showFallback by remember(logoUrl) { mutableStateOf(true) }
+        Box(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(CarbonHighlight.copy(alpha = 0.55f))
-                .padding(3.dp),
-            contentScale = ContentScale.Fit,
-            loading = {
-                TeamMonogramFallback(abbreviation = abbreviation, size = size, accentColor = accentColor)
-            },
-            error = {
-                TeamMonogramFallback(abbreviation = abbreviation, size = size, accentColor = accentColor)
+                .background(CarbonHighlight.copy(alpha = 0.55f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (showFallback) {
+                TeamMonogramFallback(
+                    abbreviation = abbreviation,
+                    size = size,
+                    accentColor = accentColor
+                )
             }
-        )
+            AsyncImage(
+                model = request,
+                contentDescription = "Escudo de $abbreviation",
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(3.dp),
+                contentScale = ContentScale.Fit,
+                onSuccess = { showFallback = false },
+                onError = { showFallback = true }
+            )
+        }
     } else {
         TeamMonogramFallback(abbreviation = abbreviation, size = size, accentColor = accentColor)
     }
@@ -379,6 +407,8 @@ fun StatComparisonRow(stat: MatchStatItem) {
     }
 }
 
+private val DrawNeutralGray = Color(0xFF82909F)
+
 @Composable
 fun VedBadgesRow(
     matches: List<RecentTeamMatch>,
@@ -388,26 +418,35 @@ fun VedBadgesRow(
         FormBadgesRow(form = fallbackForm)
         return
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        matches.take(5).reversed().forEach { m ->
-            val letter = m.vedLetter
-            val (bg, fg) = when (letter) {
-                "V" -> TurfEmerald.copy(alpha = 0.2f) to TurfEmerald
-                "E" -> AmberGold.copy(alpha = 0.2f) to AmberGold
-                else -> LiveCrimson.copy(alpha = 0.2f) to LiveCrimson
+    val ordered = remember(matches) {
+        val lastFive = matches.take(5).reversed().map { it.vedLetter }
+        val padCount = (5 - lastFive.size).coerceAtLeast(0)
+        List(padCount) { "-" } + lastFive
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        ordered.forEach { letter ->
+            val (bg, fg, borderCol) = when (letter) {
+                "V" -> Triple(TurfEmerald, Color(0xFF06130D), TurfEmerald)
+                "E" -> Triple(DrawNeutralGray, Color(0xFF0B1117), DrawNeutralGray)
+                "D" -> Triple(LiveCrimson, Color.White, LiveCrimson)
+                else -> Triple(CarbonElevated, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), BorderSubtle)
             }
             Box(
                 modifier = Modifier
-                    .size(18.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .size(20.dp)
+                    .clip(CircleShape)
                     .background(bg)
-                    .border(0.5.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(4.dp)),
+                    .border(0.75.dp, borderCol.copy(alpha = 0.85f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = letter,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = fg
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp
+                    ),
+                    color = fg,
+                    maxLines = 1
                 )
             }
         }
@@ -417,27 +456,43 @@ fun VedBadgesRow(
 @Composable
 fun FormBadgesRow(form: String) {
     if (form.isBlank()) return
-    val clean = form.replace("-", "").trim().uppercase()
-    val isEnglishForm = clean.contains('W') || clean.contains('L')
-    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-        clean.takeLast(5).forEach { ch ->
-            val (bg, fg, label) = when {
-                ch == 'W' || ch == 'G' || ch == 'V' -> Triple(TurfEmerald.copy(alpha = 0.2f), TurfEmerald, "V")
-                ch == 'E' || ch == 'T' || (ch == 'D' && isEnglishForm) -> Triple(AmberGold.copy(alpha = 0.2f), AmberGold, "E")
-                else -> Triple(LiveCrimson.copy(alpha = 0.2f), LiveCrimson, "D")
+    val normalized = remember(form) {
+        val clean = form.replace("-", "").trim().uppercase()
+        val isEnglishForm = clean.contains('W') || clean.contains('L')
+        val letters = clean.takeLast(5).map { ch ->
+            when {
+                ch == 'W' || ch == 'G' || ch == 'V' -> "V"
+                ch == 'E' || ch == 'T' || (ch == 'D' && isEnglishForm) -> "E"
+                else -> "D"
+            }
+        }
+        val padCount = (5 - letters.size).coerceAtLeast(0)
+        List(padCount) { "-" } + letters
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        normalized.forEach { label ->
+            val (bg, fg, borderCol) = when (label) {
+                "V" -> Triple(TurfEmerald, Color(0xFF06130D), TurfEmerald)
+                "E" -> Triple(DrawNeutralGray, Color(0xFF0B1117), DrawNeutralGray)
+                "D" -> Triple(LiveCrimson, Color.White, LiveCrimson)
+                else -> Triple(CarbonElevated, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), BorderSubtle)
             }
             Box(
                 modifier = Modifier
-                    .size(18.dp)
-                    .clip(RoundedCornerShape(4.dp))
+                    .size(20.dp)
+                    .clip(CircleShape)
                     .background(bg)
-                    .border(0.5.dp, fg.copy(alpha = 0.45f), RoundedCornerShape(4.dp)),
+                    .border(0.75.dp, borderCol.copy(alpha = 0.85f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = fg
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp
+                    ),
+                    color = fg,
+                    maxLines = 1
                 )
             }
         }

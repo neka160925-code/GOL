@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,7 +25,9 @@ import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -50,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
+import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.TeamRecentFormSummary
@@ -356,8 +362,10 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
 @Composable
 fun MatchQuickPreviewBottomSheet(
     match: FootballMatch,
+    favoriteTeamIds: Set<String> = emptySet(),
     isReminderScheduled: Boolean,
     isLoadingRecentForm: Boolean = false,
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     onBellClick: () -> Unit,
     onEnterMatch: () -> Unit,
     onDismiss: () -> Unit
@@ -516,6 +524,25 @@ fun MatchQuickPreviewBottomSheet(
                                 color = TurfEmerald
                             )
                         }
+                        Spacer(Modifier.height(6.dp))
+                        val isHomeFav = match.homeTeam.id in favoriteTeamIds
+                        QuickTeamFavoritePill(
+                            isFavorite = isHomeFav,
+                            teamName = match.homeTeam.shortName,
+                            onClick = {
+                                onToggleFavoriteTeam(
+                                    LeagueTeamOption(
+                                        teamId = match.homeTeam.id,
+                                        name = match.homeTeam.name,
+                                        shortName = match.homeTeam.shortName,
+                                        logoUrl = match.homeTeam.logoUrl,
+                                        rank = match.homeStanding?.rank ?: 0,
+                                        leagueSlug = match.leagueSlug
+                                    )
+                                )
+                            },
+                            testTag = "quick_sheet_home_fav_btn"
+                        )
                     }
 
                     // Center Score or Time
@@ -584,6 +611,25 @@ fun MatchQuickPreviewBottomSheet(
                                 color = TacticalCyan
                             )
                         }
+                        Spacer(Modifier.height(6.dp))
+                        val isAwayFav = match.awayTeam.id in favoriteTeamIds
+                        QuickTeamFavoritePill(
+                            isFavorite = isAwayFav,
+                            teamName = match.awayTeam.shortName,
+                            onClick = {
+                                onToggleFavoriteTeam(
+                                    LeagueTeamOption(
+                                        teamId = match.awayTeam.id,
+                                        name = match.awayTeam.name,
+                                        shortName = match.awayTeam.shortName,
+                                        logoUrl = match.awayTeam.logoUrl,
+                                        rank = match.awayStanding?.rank ?: 0,
+                                        leagueSlug = match.leagueSlug
+                                    )
+                                )
+                            },
+                            testTag = "quick_sheet_away_fav_btn"
+                        )
                     }
                 }
             }
@@ -803,8 +849,9 @@ fun MatchQuickPreviewBottomSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // Multi-Competition Recent Form Strip (V / E / D, Goals F/C, League Rivals)
-            if (isLoadingRecentForm || match.homeRecentForm != null || match.awayRecentForm != null) {
+            // Multi-Competition Recent Form Strip (5 Colored Circles V-E-D, Goals F/C, League Rivals)
+            val hasFallbackForm = match.homeTeam.form.isNotBlank() || match.awayTeam.form.isNotBlank()
+            if (isLoadingRecentForm || match.homeRecentForm != null || match.awayRecentForm != null || hasFallbackForm) {
                 QuickPreviewRecentFormCard(
                     match = match,
                     isLoading = isLoadingRecentForm
@@ -844,6 +891,47 @@ fun MatchQuickPreviewBottomSheet(
 }
 
 @Composable
+private fun QuickTeamFavoritePill(
+    isFavorite: Boolean,
+    teamName: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (isFavorite) AmberGold.copy(alpha = 0.18f) else CarbonSurface,
+        border = BorderStroke(
+            0.85.dp,
+            if (isFavorite) AmberGold.copy(alpha = 0.78f) else BorderSubtle
+        ),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                contentDescription = if (isFavorite) "Quitar $teamName de favoritos" else "Seguir a $teamName",
+                tint = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = if (isFavorite) "Favorito" else "Seguir",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = if (isFavorite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun QuickPreviewRecentFormCard(
     match: FootballMatch,
     isLoading: Boolean
@@ -865,13 +953,24 @@ private fun QuickPreviewRecentFormCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "RACHA RECIENTE (ÚLT. 5 • LIGA Y COPAS)",
+                    text = "RACHA LIGA DOMÉSTICA (ÚLT. 5)",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 0.5.sp
                     ),
-                    color = TacticalCyan
+                    color = TacticalCyan,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StreakColorLegendDot(color = TurfEmerald, letter = "V")
+                    StreakColorLegendDot(color = Color(0xFF82909F), letter = "E")
+                    StreakColorLegendDot(color = LiveCrimson, letter = "D")
+                }
             }
 
             if (isLoading && homeForm == null && awayForm == null) {
@@ -891,28 +990,89 @@ private fun QuickPreviewRecentFormCard(
                 )
             } else {
                 Spacer(Modifier.height(8.dp))
-                homeForm?.takeIf { it.matches.isNotEmpty() }?.let { hf ->
+                val hasHomeMatches = homeForm?.matches?.isNotEmpty() == true
+                val hasAwayMatches = awayForm?.matches?.isNotEmpty() == true
+                if (homeForm != null && hasHomeMatches) {
                     QuickTeamStreakBlock(
                         teamName = match.homeTeam.shortName,
-                        form = hf,
+                        form = homeForm,
                         accent = TurfEmerald
                     )
+                } else if (match.homeTeam.form.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = match.homeTeam.shortName,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = TurfEmerald,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        VedBadgesRow(matches = emptyList(), fallbackForm = match.homeTeam.form)
+                    }
                 }
-                if (homeForm?.matches?.isNotEmpty() == true && awayForm?.matches?.isNotEmpty() == true) {
+                if ((hasHomeMatches || match.homeTeam.form.isNotBlank()) &&
+                    (hasAwayMatches || match.awayTeam.form.isNotBlank())
+                ) {
                     HorizontalDivider(
                         color = BorderSubtle.copy(alpha = 0.7f),
                         modifier = Modifier.padding(vertical = 8.dp)
                     )
                 }
-                awayForm?.takeIf { it.matches.isNotEmpty() }?.let { af ->
+                if (awayForm != null && hasAwayMatches) {
                     QuickTeamStreakBlock(
                         teamName = match.awayTeam.shortName,
-                        form = af,
+                        form = awayForm,
                         accent = TacticalCyan
                     )
+                } else if (match.awayTeam.form.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = match.awayTeam.shortName,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = TacticalCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        VedBadgesRow(matches = emptyList(), fallbackForm = match.awayTeam.form)
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StreakColorLegendDot(
+    color: Color,
+    letter: String
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = letter,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

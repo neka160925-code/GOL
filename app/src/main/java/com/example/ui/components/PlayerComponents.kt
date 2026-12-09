@@ -49,10 +49,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -62,6 +66,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -70,7 +76,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.AiPlayerProjection
 import com.example.data.AmericanFootballPosGroup
 import com.example.data.FeaturedPlayerSummary
@@ -108,22 +115,38 @@ fun PlayerAvatar(
             .ifBlank { "J" }
 
     if (headshotUrl.isNotBlank()) {
-        SubcomposeAsyncImage(
-            model = headshotUrl,
-            contentDescription = "Foto de $name",
+        val context = LocalContext.current
+        val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(48) }
+        val request = remember(headshotUrl, sizePx) {
+            ImageRequest.Builder(context)
+                .data(headshotUrl)
+                .size(sizePx)
+                .memoryCacheKey("${headshotUrl}_$sizePx")
+                .diskCacheKey(headshotUrl)
+                .crossfade(100)
+                .build()
+        }
+        var showFallback by remember(headshotUrl) { mutableStateOf(true) }
+        Box(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
                 .background(CarbonHighlight)
                 .border(1.dp, accentColor.copy(alpha = 0.55f), CircleShape),
-            contentScale = ContentScale.Crop,
-            loading = {
-                PlayerMonogramFallback(fallbackText = fallbackText, size = size, accentColor = accentColor)
-            },
-            error = {
+            contentAlignment = Alignment.Center
+        ) {
+            if (showFallback) {
                 PlayerMonogramFallback(fallbackText = fallbackText, size = size, accentColor = accentColor)
             }
-        )
+            AsyncImage(
+                model = request,
+                contentDescription = "Foto de $name",
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+                onSuccess = { showFallback = false },
+                onError = { showFallback = true }
+            )
+        }
     } else {
         PlayerMonogramFallback(fallbackText = fallbackText, size = size, accentColor = accentColor)
     }
@@ -172,7 +195,8 @@ fun FeaturedPlayersCarousel(
     ) {
         itemsIndexed(
             items = safePlayers,
-            key = { idx, p -> "featured_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" }
+            key = { idx, p -> "featured_${p.teamId}_${p.id.ifBlank { p.name }}_$idx" },
+            contentType = { _, _ -> "featured_player" }
         ) { _, player ->
             val accent = accentProvider(player)
             val isSelected = player.id == selectedPlayerId
@@ -1943,89 +1967,82 @@ fun PlayerMiniHeatmapPitch(
                 )
             }
             Spacer(Modifier.height(5.dp))
+            val heatmapSpec = remember(player.position, player.jersey, player.name, player.seasonShots, player.seasonAssists, player.seasonSaves) {
+                val pos = player.position.uppercase()
+                val seedBias = ((player.jersey.toIntOrNull() ?: player.name.length) % 3 - 1) * 0.14f
+                val primaryX = when {
+                    pos in setOf("POR", "GK") -> 0.10f
+                    pos == "DEF" -> 0.30f
+                    pos == "MED" -> 0.56f
+                    pos == "DEL" -> 0.80f
+                    else -> 0.58f
+                }
+                val primaryY = (0.50f + seedBias).coerceIn(0.24f, 0.76f)
+                val secondaryX = when {
+                    pos in setOf("POR", "GK") -> 0.18f
+                    pos == "DEF" -> 0.44f
+                    pos == "MED" -> 0.72f
+                    pos == "DEL" -> 0.88f
+                    else -> 0.70f
+                }
+                val secondaryY = (0.50f - seedBias * 0.8f).coerceIn(0.22f, 0.78f)
+                val intensityBoost = ((player.seasonShots + player.seasonAssists * 2 + player.seasonSaves) / 25f)
+                    .coerceIn(0.15f, 0.45f)
+                floatArrayOf(primaryX, primaryY, secondaryX, secondaryY, intensityBoost)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color(0xFF0C2217))
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    val lineColor = Color(0xFF28583E)
-
-                    // Pitch outline & halfway & boxes (Left = Own Goal, Right = Rival Goal)
-                    drawRoundRect(
-                        color = lineColor,
-                        topLeft = Offset(2f, 2f),
-                        size = Size(w - 4f, h - 4f),
-                        cornerRadius = CornerRadius(6f, 6f),
-                        style = Stroke(width = 1.5f)
-                    )
-                    drawLine(lineColor, Offset(w * 0.5f, 2f), Offset(w * 0.5f, h - 2f), strokeWidth = 1.3f)
-                    drawCircle(lineColor, radius = h * 0.22f, center = Offset(w * 0.5f, h * 0.5f), style = Stroke(1.2f))
-                    drawRect(lineColor, Offset(2f, h * 0.22f), Size(w * 0.14f, h * 0.56f), style = Stroke(1.2f))
-                    drawRect(lineColor, Offset(w * 0.86f - 2f, h * 0.22f), Size(w * 0.14f, h * 0.56f), style = Stroke(1.2f))
-
-                    val pos = player.position.uppercase()
-                    val seedBias = ((player.jersey.toIntOrNull() ?: player.name.length) % 3 - 1) * 0.14f
-                    val primaryX = when {
-                        pos in setOf("POR", "GK") -> 0.10f
-                        pos == "DEF" -> 0.30f
-                        pos == "MED" -> 0.56f
-                        pos == "DEL" -> 0.80f
-                        else -> 0.58f
-                    }
-                    val primaryY = (0.50f + seedBias).coerceIn(0.24f, 0.76f)
-                    val secondaryX = when {
-                        pos in setOf("POR", "GK") -> 0.18f
-                        pos == "DEF" -> 0.44f
-                        pos == "MED" -> 0.72f
-                        pos == "DEL" -> 0.88f
-                        else -> 0.70f
-                    }
-                    val secondaryY = (0.50f - seedBias * 0.8f).coerceIn(0.22f, 0.78f)
-
-                    val intensityBoost = ((player.seasonShots + player.seasonAssists * 2 + player.seasonSaves) / 25f)
-                        .coerceIn(0.15f, 0.45f)
-
-                    // Outer Emerald/Cyan Heat Aura
-                    drawCircle(
-                        brush = Brush.radialGradient(
+                    .drawWithCache {
+                        val w = size.width
+                        val h = size.height
+                        val lineColor = Color(0xFF28583E)
+                        val lineStroke = Stroke(width = 1.2f)
+                        val outlineStroke = Stroke(width = 1.5f)
+                        val outlineSize = Size(w - 4f, h - 4f)
+                        val boxSize = Size(w * 0.14f, h * 0.56f)
+                        val pCenter = Offset(w * heatmapSpec[0], h * heatmapSpec[1])
+                        val sCenter = Offset(w * heatmapSpec[2], h * heatmapSpec[3])
+                        val primaryBrush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = 0.50f + intensityBoost * 0.4f),
+                                accentColor.copy(alpha = 0.50f + heatmapSpec[4] * 0.4f),
                                 accentColor.copy(alpha = 0.18f),
                                 Color.Transparent
                             ),
-                            center = Offset(w * primaryX, h * primaryY),
-                            radius = h * 0.54f
-                        ),
-                        radius = h * 0.54f,
-                        center = Offset(w * primaryX, h * primaryY)
-                    )
-                    // Secondary Attack/Support Heat Hotspot
-                    drawCircle(
-                        brush = Brush.radialGradient(
+                            center = pCenter,
+                            radius = (h * 0.54f).coerceAtLeast(1f)
+                        )
+                        val secondaryBrush = Brush.radialGradient(
                             colors = listOf(
                                 AmberGold.copy(alpha = 0.55f),
                                 accentColor.copy(alpha = 0.22f),
                                 Color.Transparent
                             ),
-                            center = Offset(w * secondaryX, h * secondaryY),
-                            radius = h * 0.38f
-                        ),
-                        radius = h * 0.38f,
-                        center = Offset(w * secondaryX, h * secondaryY)
-                    )
-                    // Hot core
-                    drawCircle(
-                        color = LiveCrimson.copy(alpha = 0.65f),
-                        radius = h * 0.10f,
-                        center = Offset(w * primaryX, h * primaryY)
-                    )
-                }
-            }
+                            center = sCenter,
+                            radius = (h * 0.38f).coerceAtLeast(1f)
+                        )
+                        onDrawBehind {
+                            drawRoundRect(
+                                color = lineColor,
+                                topLeft = Offset(2f, 2f),
+                                size = outlineSize,
+                                cornerRadius = CornerRadius(6f, 6f),
+                                style = outlineStroke
+                            )
+                            drawLine(lineColor, Offset(w * 0.5f, 2f), Offset(w * 0.5f, h - 2f), strokeWidth = 1.3f)
+                            drawCircle(lineColor, radius = h * 0.22f, center = Offset(w * 0.5f, h * 0.5f), style = lineStroke)
+                            drawRect(lineColor, Offset(2f, h * 0.22f), boxSize, style = lineStroke)
+                            drawRect(lineColor, Offset(w * 0.86f - 2f, h * 0.22f), boxSize, style = lineStroke)
+
+                            drawCircle(brush = primaryBrush, radius = h * 0.54f, center = pCenter)
+                            drawCircle(brush = secondaryBrush, radius = h * 0.38f, center = sCenter)
+                            drawCircle(color = LiveCrimson.copy(alpha = 0.65f), radius = h * 0.10f, center = pCenter)
+                        }
+                    }
+            )
             Spacer(Modifier.height(3.dp))
             Text(
                 text = player.heatmapZoneLabel.ifBlank { "Zona Táctica Activa" },
