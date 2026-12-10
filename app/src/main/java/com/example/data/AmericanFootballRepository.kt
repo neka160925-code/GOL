@@ -351,6 +351,11 @@ class AmericanFootballRepository {
                 dateDisplay = parsed.localDateDisplay,
                 matchScoreDisplay = scoreLabel
             )
+            val leaderPlayers = AmericanFootballParser.parseSummaryLeaders(
+                root = root,
+                homeTeam = parsed.homeTeam,
+                awayTeam = parsed.awayTeam
+            )
             val homeRosterFallbackDef = async(Dispatchers.IO) {
                 if (boxPlayers.first.size >= 8) emptyList()
                 else runCatching { fetchTeamRosterPlayers(effectiveSlug, parsed.homeTeam, isHome = true) }.getOrDefault(emptyList())
@@ -370,10 +375,38 @@ class AmericanFootballRepository {
             val homeWithRec = enrichTeamRecord(parsed.homeTeam, parsed.homeStanding)
             val awayWithRec = enrichTeamRecord(parsed.awayTeam, parsed.awayStanding)
 
-            val homeBasePlayers = (boxPlayers.first + homeRosterFallbackDef.await())
-                .distinctBy { it.id.ifBlank { it.name } }
-            val awayBasePlayers = (boxPlayers.second + awayRosterFallbackDef.await())
-                .distinctBy { it.id.ifBlank { it.name } }
+            fun mergeBasePlayers(
+                boxList: List<FeaturedPlayerSummary>,
+                leaderList: List<FeaturedPlayerSummary>,
+                rosterList: List<FeaturedPlayerSummary>
+            ): List<FeaturedPlayerSummary> {
+                val merged = linkedMapOf<String, FeaturedPlayerSummary>()
+                boxList.forEach { p -> merged[p.id.ifBlank { p.name }] = p }
+                leaderList.forEach { lp ->
+                    val key = lp.id.ifBlank { lp.name }
+                    val existing = merged[key]
+                    if (existing == null) {
+                        merged[key] = lp
+                    } else {
+                        merged[key] = existing.copy(
+                            seasonPassingYards = maxOf(existing.seasonPassingYards, lp.seasonPassingYards),
+                            seasonRushingYards = maxOf(existing.seasonRushingYards, lp.seasonRushingYards),
+                            seasonReceivingYards = maxOf(existing.seasonReceivingYards, lp.seasonReceivingYards),
+                            seasonTouchdowns = maxOf(existing.seasonTouchdowns, lp.seasonTouchdowns),
+                            impactRankScore = maxOf(existing.impactRankScore, lp.impactRankScore),
+                            headshotUrl = existing.headshotUrl.ifBlank { lp.headshotUrl }
+                        )
+                    }
+                }
+                rosterList.forEach { rp ->
+                    val key = rp.id.ifBlank { rp.name }
+                    merged.putIfAbsent(key, rp)
+                }
+                return merged.values.toList()
+            }
+
+            val homeBasePlayers = mergeBasePlayers(boxPlayers.first, leaderPlayers.first, homeRosterFallbackDef.await())
+            val awayBasePlayers = mergeBasePlayers(boxPlayers.second, leaderPlayers.second, awayRosterFallbackDef.await())
 
             val homeEnrichedDef = async(Dispatchers.IO) {
                 enrichPlayersWithRecentGames(

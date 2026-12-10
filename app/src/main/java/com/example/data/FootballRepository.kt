@@ -930,6 +930,10 @@ class FootballRepository {
             val awayForm = awayFormDef.await()
 
             val currentRostersArr = root.optJSONArray("rosters")
+            val summaryLeadersArr = root.optJSONArray("leaders")
+            val headerCompObj = root.optJSONObject("header")?.optJSONArray("competitions")?.optJSONObject(0)
+            val homeCompLeadersArr = extractCompetitorLeadersArray(headerCompObj, parsed.homeTeam.id)
+            val awayCompLeadersArr = extractCompetitorLeadersArray(headerCompObj, parsed.awayTeam.id)
             val homeInjKey = "${effectiveSlug}_${parsed.homeTeam.id}"
             val awayInjKey = "${effectiveSlug}_${parsed.awayTeam.id}"
             val refreshInjuriesFromNetwork = forceRefresh || parsed.status == MatchStatus.PRE
@@ -978,7 +982,9 @@ class FootballRepository {
                         } else "",
                         recentMatches = homeForm?.matches.orEmpty(),
                         injuries = homeInjDef.await(),
-                        matchEvents = parsed.events
+                        matchEvents = parsed.events,
+                        summaryLeaders = summaryLeadersArr,
+                        competitorLeaders = homeCompLeadersArr
                     )
                 }.getOrDefault(emptyList())
             }
@@ -997,7 +1003,9 @@ class FootballRepository {
                         } else "",
                         recentMatches = awayForm?.matches.orEmpty(),
                         injuries = awayInjDef.await(),
-                        matchEvents = parsed.events
+                        matchEvents = parsed.events,
+                        summaryLeaders = summaryLeadersArr,
+                        competitorLeaders = awayCompLeadersArr
                     )
                 }.getOrDefault(emptyList())
             }
@@ -1591,8 +1599,10 @@ class FootballRepository {
         val summaryOddsDetails = marketOdds?.spreadDetails.orEmpty()
         val summaryOverUnder = marketOdds?.overUnderLine?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()
 
-        val homeRow = standings.find { it.teamId == homeTeam.id || it.teamName.equals(homeTeam.name, true) }
-        val awayRow = standings.find { it.teamId == awayTeam.id || it.teamName.equals(awayTeam.name, true) }
+        val embeddedStandings = parseSummaryEmbeddedStandings(root)
+        val combinedStandings = if (embeddedStandings.isEmpty()) standings else (standings + embeddedStandings)
+        val homeRow = combinedStandings.find { it.teamId == homeTeam.id || it.teamName.equals(homeTeam.name, true) }
+        val awayRow = combinedStandings.find { it.teamId == awayTeam.id || it.teamName.equals(awayTeam.name, true) }
 
         val (stageLabel, isKnockoutStage) = extractKnockoutStage(ev = null, comp = comp, header = header)
 
@@ -2388,6 +2398,40 @@ class FootballRepository {
         return rows.sortedBy { it.rank }
     }
 
+    private fun parseSummaryEmbeddedStandings(root: JSONObject): List<StandingRow> {
+        val out = mutableListOf<StandingRow>()
+        val standingsObj = root.optJSONObject("standings") ?: return out
+        val groups = standingsObj.optJSONArray("groups")
+        if (groups != null && groups.length() > 0) {
+            for (gIdx in 0 until groups.length()) {
+                val grp = groups.optJSONObject(gIdx) ?: continue
+                val groupName = grp.optString("header").ifBlank { grp.optString("name") }
+                val entries = grp.optJSONObject("standings")?.optJSONArray("entries")
+                    ?: grp.optJSONArray("entries")
+                    ?: continue
+                parseStandingEntries(entries, groupName, out)
+            }
+        }
+        val directEntries = standingsObj.optJSONArray("entries")
+            ?: standingsObj.optJSONObject("standings")?.optJSONArray("entries")
+        if (directEntries != null) {
+            parseStandingEntries(directEntries, "", out)
+        }
+        return out
+    }
+
+    private fun extractCompetitorLeadersArray(compObj: JSONObject?, teamId: String): JSONArray? {
+        val competitors = compObj?.optJSONArray("competitors") ?: return null
+        for (i in 0 until competitors.length()) {
+            val c = competitors.optJSONObject(i) ?: continue
+            val cId = c.optString("id").ifBlank { c.optJSONObject("team")?.optString("id").orEmpty() }
+            if (cId == teamId) {
+                return c.optJSONArray("leaders")
+            }
+        }
+        return null
+    }
+
     private fun parseStandingEntries(
         entries: JSONArray,
         groupName: String,
@@ -2921,6 +2965,70 @@ class FootballRepository {
         val participated: Boolean
     )
 
+    private fun parseSummaryLeadersForTeam(
+        summaryLeaders: JSONArray?,
+        competitorLeaders: JSONArray?,
+        teamId: String
+    ): Map<String, RosterPlayerSeed> {
+        val leaderSeeds = linkedMapOf<String, RosterPlayerSeed>()
+
+        fun applyCategoryArray(categories: JSONArray?) {
+            if (categories == null) return
+            for (cIdx in 0 until categories.length()) {
+                val cat = categories.optJSONObject(cIdx) ?: continue
+                val catName = (cat.optString("name") + " " + cat.optString("displayName") + " " + cat.optString("abbreviation"))
+                    .lowercase(Locale.US)
+                val isGoals = "goal" in catName || "scoring" in catName || "gol" in catName
+                val isAssists = "assist" in catName || "asist" in catName
+                if (!isGoals && !isAssists) continue
+
+                val entries = cat.optJSONArray("leaders") ?: continue
+                for (lIdx in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(lIdx) ?: continue
+                    val ath = entry.optJSONObject("athlete") ?: continue
+                    val pId = ath.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = ath.optString("displayName").ifBlank { ath.optString("fullName") }
+                        .ifBlank { ath.optString("shortName") }
+                    if (name.isBlank()) continue
+                    val shortName = ath.optString("shortName").ifBlank { name }
+                    val jersey = ath.optString("jersey").ifBlank { entry.optString("jersey") }
+                    val pos = ath.optJSONObject("position")?.optString("abbreviation").orEmpty()
+                        .ifBlank { ath.optJSONObject("position")?.optString("displayName").orEmpty() }
+                    val headshot = ath.optJSONObject("headshot")?.optString("href").orEmpty()
+                    val numVal = entry.optDouble("value", Double.NaN).let { v ->
+                        if (!v.isNaN()) v.roundToInt()
+                        else Regex("\\d+").find(entry.optString("displayValue"))?.value?.toIntOrNull() ?: 0
+                    }.coerceAtLeast(0)
+
+                    val prev = leaderSeeds[pId]
+                    val nextGoals = if (isGoals) maxOf(prev?.seasonGoals ?: 0, numVal) else (prev?.seasonGoals ?: 0)
+                    val nextAssists = if (isAssists) maxOf(prev?.seasonAssists ?: 0, numVal) else (prev?.seasonAssists ?: 0)
+                    leaderSeeds[pId] = RosterPlayerSeed(
+                        id = pId,
+                        name = prev?.name?.ifBlank { name } ?: name,
+                        shortName = prev?.shortName?.ifBlank { shortName } ?: shortName,
+                        jersey = prev?.jersey?.ifBlank { jersey } ?: jersey,
+                        position = prev?.position?.ifBlank { pos } ?: pos,
+                        headshotUrl = prev?.headshotUrl?.ifBlank { headshot } ?: headshot,
+                        seasonGoals = nextGoals,
+                        seasonAssists = nextAssists
+                    )
+                }
+            }
+        }
+
+        if (summaryLeaders != null) {
+            for (i in 0 until summaryLeaders.length()) {
+                val block = summaryLeaders.optJSONObject(i) ?: continue
+                val blockTeamId = block.optJSONObject("team")?.optString("id").orEmpty()
+                if (blockTeamId.isNotBlank() && blockTeamId != teamId) continue
+                applyCategoryArray(block.optJSONArray("leaders"))
+            }
+        }
+        applyCategoryArray(competitorLeaders)
+        return leaderSeeds
+    }
+
     private suspend fun buildTeamPlayersForMatch(
         leagueSlug: String,
         team: TeamSummary,
@@ -2932,7 +3040,9 @@ class FootballRepository {
         matchScoreDisplay: String,
         recentMatches: List<RecentTeamMatch>,
         injuries: List<InjuredPlayerInfo> = emptyList(),
-        matchEvents: List<MatchEvent> = emptyList()
+        matchEvents: List<MatchEvent> = emptyList(),
+        summaryLeaders: JSONArray? = null,
+        competitorLeaders: JSONArray? = null
     ): List<FeaturedPlayerSummary> = coroutineScope {
         val rosterDef = async(Dispatchers.IO) {
             runCatching { fetchTeamSeasonRoster(leagueSlug, team.id) }.getOrDefault(emptyList())
@@ -2985,6 +3095,7 @@ class FootballRepository {
         }
 
         val seasonById = seasonRoster.associateBy { it.id }
+        val leaderById = parseSummaryLeadersForTeam(summaryLeaders, competitorLeaders, team.id)
         val currentById = currentEntries.associateBy { it.seed.id }
         val injuryById = injuries.associateBy { it.athleteId }
         val injuryByName = injuries.associateBy { it.playerName.trim().lowercase() }
@@ -2996,26 +3107,29 @@ class FootballRepository {
 
         val allIds = linkedSetOf<String>().apply {
             currentEntries.forEach { add(it.seed.id) }
+            leaderById.keys.forEach { add(it) }
             seasonRoster.forEach { add(it.id) }
             recentSeedsById.keys.forEach { add(it) }
         }
 
         val rawBuilt = allIds.mapNotNull { playerId ->
             val sSeed = seasonById[playerId]
+            val lSeed = leaderById[playerId]
             val cEntry = currentById[playerId]
             val rSeed = recentSeedsById[playerId]
-            val baseSeed = sSeed ?: cEntry?.seed ?: rSeed ?: return@mapNotNull null
+            val baseSeed = sSeed ?: lSeed ?: cEntry?.seed ?: rSeed ?: return@mapNotNull null
 
-            val name = baseSeed.name.ifBlank { cEntry?.seed?.name ?: rSeed?.name ?: "" }
+            val name = baseSeed.name.ifBlank { lSeed?.name ?: cEntry?.seed?.name ?: rSeed?.name ?: "" }
             if (name.isBlank()) return@mapNotNull null
 
-            val shortName = baseSeed.shortName.ifBlank { name }
-            val jersey = baseSeed.jersey.ifBlank { cEntry?.seed?.jersey ?: rSeed?.jersey ?: "" }
+            val shortName = baseSeed.shortName.ifBlank { lSeed?.shortName ?: name }
+            val jersey = baseSeed.jersey.ifBlank { cEntry?.seed?.jersey ?: lSeed?.jersey ?: rSeed?.jersey ?: "" }
             val position = translatePositionAbbr(
-                baseSeed.position.ifBlank { cEntry?.seed?.position ?: rSeed?.position ?: "" }
+                baseSeed.position.ifBlank { cEntry?.seed?.position ?: lSeed?.position ?: rSeed?.position ?: "" }
             )
             val headshotUrl = (cEntry?.seed?.headshotUrl?.takeIf { it.isNotBlank() }
                 ?: sSeed?.headshotUrl?.takeIf { it.isNotBlank() }
+                ?: lSeed?.headshotUrl?.takeIf { it.isNotBlank() }
                 ?: rSeed?.headshotUrl.orEmpty())
 
             val logs = playerLogsMap[playerId].orEmpty()
@@ -3027,8 +3141,8 @@ class FootballRepository {
             val recentSaves = logs.sumOf { it.saves }
             val recentImpact = logs.sumOf { it.impactScore }
 
-            val seasonGoals = sSeed?.seasonGoals ?: 0
-            val seasonAssists = sSeed?.seasonAssists ?: 0
+            val seasonGoals = maxOf(sSeed?.seasonGoals ?: 0, lSeed?.seasonGoals ?: 0)
+            val seasonAssists = maxOf(sSeed?.seasonAssists ?: 0, lSeed?.seasonAssists ?: 0)
             val seasonShots = sSeed?.seasonShots ?: 0
             val seasonShotsOnTarget = sSeed?.seasonShotsOnTarget ?: 0
             val seasonSaves = sSeed?.seasonSaves ?: 0

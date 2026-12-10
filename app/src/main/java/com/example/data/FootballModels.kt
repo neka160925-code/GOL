@@ -1050,7 +1050,8 @@ data class ConfirmedKeyStarter(
     val passingYards: Int,
     val rushingYards: Int,
     val receivingYards: Int,
-    val isAmericanFootball: Boolean
+    val isAmericanFootball: Boolean,
+    val isConfirmedStarter: Boolean = true
 ) {
     val statSummaryBadge: String
         get() = if (isAmericanFootball) {
@@ -1059,12 +1060,12 @@ data class ConfirmedKeyStarter(
                 if (passingYards > 0) add("$passingYards Yd Pas")
                 if (rushingYards > 0) add("$rushingYards Yd Terr")
                 if (receivingYards > 0) add("$receivingYards Yd Rec")
-            }.take(2).joinToString(" • ").ifBlank { "Titular" }
+            }.take(2).joinToString(" • ").ifBlank { if (isConfirmedStarter) "Titular" else "Líder" }
         } else {
             buildList {
                 if (seasonGoals > 0) add("⚽ $seasonGoals G")
                 if (seasonAssists > 0) add("🅰️ $seasonAssists A")
-            }.joinToString(" • ").ifBlank { "Titular" }
+            }.joinToString(" • ").ifBlank { if (isConfirmedStarter) "Titular" else "Líder" }
         }
 }
 
@@ -1086,44 +1087,97 @@ fun FootballMatch.confirmedKeyStartersToWatch(maxPerTeam: Int = 3): List<Confirm
         teamPlayers: List<FeaturedPlayerSummary>,
         teamShortName: String
     ): List<ConfirmedKeyStarter> {
-        if (!lineup.hasConfirmedStarters()) return emptyList()
-        val starters = lineup!!.players.filter { it.isStarter }
-        if (starters.isEmpty()) return emptyList()
-
         val pool = (teamPlayers + featuredPlayers.filter { it.isHome == isHomeSide })
             .distinctBy { it.id.ifBlank { normalizePersonName(it.name) } }
 
-        fun findMatchingPlayer(lp: LineupPlayer): FeaturedPlayerSummary? {
-            val lpNorm = normalizePersonName(lp.name)
-            val lpLast = lpNorm.split(" ").lastOrNull().orEmpty()
-            val lpJersey = lp.jersey.trim()
+        val hasOfficialStarters = lineup.hasConfirmedStarters()
+        if (hasOfficialStarters) {
+            val starters = lineup!!.players.filter { it.isStarter }
+            if (starters.isEmpty()) return emptyList()
 
-            return pool.firstOrNull { fp ->
-                normalizePersonName(fp.name) == lpNorm ||
-                    normalizePersonName(fp.shortName) == lpNorm
-            } ?: pool.firstOrNull { fp ->
-                lpJersey.isNotBlank() && fp.jersey.trim() == lpJersey &&
-                    lpLast.length >= 3 &&
-                    (lpLast in normalizePersonName(fp.name) || lpLast in normalizePersonName(fp.shortName))
-            } ?: pool.firstOrNull { fp ->
-                val fpNorm = normalizePersonName(fp.name)
-                lpLast.length >= 4 && lpNorm.length >= 4 &&
-                    (fpNorm.endsWith(" $lpLast") || lpNorm in fpNorm || fpNorm in lpNorm)
+            fun findMatchingPlayer(lp: LineupPlayer): FeaturedPlayerSummary? {
+                val lpNorm = normalizePersonName(lp.name)
+                val lpLast = lpNorm.split(" ").lastOrNull().orEmpty()
+                val lpJersey = lp.jersey.trim()
+
+                return pool.firstOrNull { fp ->
+                    normalizePersonName(fp.name) == lpNorm ||
+                        normalizePersonName(fp.shortName) == lpNorm
+                } ?: pool.firstOrNull { fp ->
+                    lpJersey.isNotBlank() && fp.jersey.trim() == lpJersey &&
+                        lpLast.length >= 3 &&
+                        (lpLast in normalizePersonName(fp.name) || lpLast in normalizePersonName(fp.shortName))
+                } ?: pool.firstOrNull { fp ->
+                    val fpNorm = normalizePersonName(fp.name)
+                    lpLast.length >= 4 && lpNorm.length >= 4 &&
+                        (fpNorm.endsWith(" $lpLast") || lpNorm in fpNorm || fpNorm in lpNorm)
+                }
             }
+
+            val enriched = starters.mapNotNull { lp ->
+                val fp = findMatchingPlayer(lp)
+                val recentGoals = fp?.recentMatches?.sumOf { it.goals } ?: 0
+                val recentAssists = fp?.recentMatches?.sumOf { it.assists } ?: 0
+                val recentTds = fp?.recentMatches?.sumOf { it.touchdowns } ?: 0
+
+                val goals = maxOf(fp?.seasonGoals ?: 0, recentGoals)
+                val assists = maxOf(fp?.seasonAssists ?: 0, recentAssists)
+                val tds = maxOf(fp?.seasonTouchdowns ?: 0, recentTds)
+                val passYds = fp?.seasonPassingYards ?: 0
+                val rushYds = fp?.seasonRushingYards ?: 0
+                val recYds = fp?.seasonReceivingYards ?: 0
+
+                val hasProduction = if (isAmerican) {
+                    tds > 0 || passYds > 0 || rushYds > 0 || recYds > 0
+                } else {
+                    goals > 0 || assists > 0
+                }
+                if (!hasProduction) return@mapNotNull null
+
+                val scoreWeight = if (isAmerican) {
+                    tds * 100.0 + passYds * 0.08 + rushYds * 0.14 + recYds * 0.14
+                } else {
+                    goals * 3.0 + assists * 2.0 + (fp?.seasonShotsOnTarget ?: 0) * 0.15
+                }
+
+                scoreWeight to ConfirmedKeyStarter(
+                    playerId = fp?.id?.takeIf { it.isNotBlank() } ?: "${teamShortName}_${lp.name}",
+                    playerName = fp?.shortName?.takeIf { it.isNotBlank() } ?: lp.name,
+                    teamShortName = teamShortName,
+                    isHome = isHomeSide,
+                    position = fp?.position?.takeIf { it.isNotBlank() } ?: lp.position,
+                    jersey = lp.jersey.ifBlank { fp?.jersey.orEmpty() },
+                    headshotUrl = fp?.headshotUrl.orEmpty(),
+                    seasonGoals = goals,
+                    seasonAssists = assists,
+                    seasonTouchdowns = tds,
+                    passingYards = passYds,
+                    rushingYards = rushYds,
+                    receivingYards = recYds,
+                    isAmericanFootball = isAmerican,
+                    isConfirmedStarter = true
+                )
+            }
+
+            return enriched
+                .sortedByDescending { it.first }
+                .distinctBy { normalizePersonName(it.second.playerName) }
+                .take(maxPerTeam)
+                .map { it.second }
         }
 
-        val enriched = starters.mapNotNull { lp ->
-            val fp = findMatchingPlayer(lp)
-            val recentGoals = fp?.recentMatches?.sumOf { it.goals } ?: 0
-            val recentAssists = fp?.recentMatches?.sumOf { it.assists } ?: 0
-            val recentTds = fp?.recentMatches?.sumOf { it.touchdowns } ?: 0
+        // Pre-partido antes de confirmarse el XI: mostrar líderes reales de goleo/asistencias/yardas de ESPN
+        val fallbackLeaders = pool.mapNotNull { fp ->
+            val recentGoals = fp.recentMatches.sumOf { it.goals }
+            val recentAssists = fp.recentMatches.sumOf { it.assists }
+            val recentTds = fp.recentMatches.sumOf { it.touchdowns }
 
-            val goals = maxOf(fp?.seasonGoals ?: 0, recentGoals)
-            val assists = maxOf(fp?.seasonAssists ?: 0, recentAssists)
-            val tds = maxOf(fp?.seasonTouchdowns ?: 0, recentTds)
-            val passYds = fp?.seasonPassingYards ?: 0
-            val rushYds = fp?.seasonRushingYards ?: 0
-            val recYds = fp?.seasonReceivingYards ?: 0
+            val goals = maxOf(fp.seasonGoals, recentGoals)
+            val assists = maxOf(fp.seasonAssists, recentAssists)
+            val tds = maxOf(fp.seasonTouchdowns, recentTds)
+            val passYds = fp.seasonPassingYards
+            val rushYds = fp.seasonRushingYards
+            val recYds = fp.seasonReceivingYards
 
             val hasProduction = if (isAmerican) {
                 tds > 0 || passYds > 0 || rushYds > 0 || recYds > 0
@@ -1135,28 +1189,29 @@ fun FootballMatch.confirmedKeyStartersToWatch(maxPerTeam: Int = 3): List<Confirm
             val scoreWeight = if (isAmerican) {
                 tds * 100.0 + passYds * 0.08 + rushYds * 0.14 + recYds * 0.14
             } else {
-                goals * 3.0 + assists * 2.0 + (fp?.seasonShotsOnTarget ?: 0) * 0.15
+                goals * 3.0 + assists * 2.0 + fp.seasonShotsOnTarget * 0.15
             }
 
             scoreWeight to ConfirmedKeyStarter(
-                playerId = fp?.id?.takeIf { it.isNotBlank() } ?: "${teamShortName}_${lp.name}",
-                playerName = fp?.shortName?.takeIf { it.isNotBlank() } ?: lp.name,
+                playerId = fp.id.ifBlank { "${teamShortName}_${fp.name}" },
+                playerName = fp.shortName.ifBlank { fp.name },
                 teamShortName = teamShortName,
                 isHome = isHomeSide,
-                position = fp?.position?.takeIf { it.isNotBlank() } ?: lp.position,
-                jersey = lp.jersey.ifBlank { fp?.jersey.orEmpty() },
-                headshotUrl = fp?.headshotUrl.orEmpty(),
+                position = fp.position,
+                jersey = fp.jersey,
+                headshotUrl = fp.headshotUrl,
                 seasonGoals = goals,
                 seasonAssists = assists,
                 seasonTouchdowns = tds,
                 passingYards = passYds,
                 rushingYards = rushYds,
                 receivingYards = recYds,
-                isAmericanFootball = isAmerican
+                isAmericanFootball = isAmerican,
+                isConfirmedStarter = false
             )
         }
 
-        return enriched
+        return fallbackLeaders
             .sortedByDescending { it.first }
             .distinctBy { normalizePersonName(it.second.playerName) }
             .take(maxPerTeam)
@@ -1189,9 +1244,15 @@ fun FootballMatch.confirmedKeyStartersToWatch(maxPerTeam: Int = 3): List<Confirm
 fun FootballMatch.formatKeyStartersForAi(): String {
     val starters = confirmedKeyStartersToWatch(maxPerTeam = 3)
     if (starters.isEmpty()) return ""
-    return "Jugadores clave titulares confirmados (líderes de goleo/asistencias): " +
+    val headerLabel = if (starters.any { it.isConfirmedStarter }) {
+        "Jugadores clave titulares confirmados (líderes de goleo/asistencias)"
+    } else {
+        "Líderes estadísticos de ESPN (XI titular aún por confirmar)"
+    }
+    return "$headerLabel: " +
         starters.joinToString("; ") { s ->
-            "${s.playerName} [${s.teamShortName} · ${s.position.ifBlank { "JUG" }}]: ${s.statSummaryBadge}"
+            val statusTag = if (s.isConfirmedStarter) "Titular" else "Líder"
+            "${s.playerName} [${s.teamShortName} · ${s.position.ifBlank { "JUG" }} · $statusTag]: ${s.statSummaryBadge}"
         }
 }
 
@@ -1201,6 +1262,220 @@ data class MatchCardKeyEvent(
     val isHome: Boolean,
     val minuteValue: Int
 )
+
+fun FootballMatch.latestLiveGoalHighlight(): String? {
+    if (sport == SportMode.AMERICAN_FOOTBALL || events.isEmpty()) return null
+    val goalKinds = setOf(
+        EventKind.GOAL,
+        EventKind.PENALTY_GOAL,
+        EventKind.OWN_GOAL
+    )
+    val latestGoal = events
+        .asSequence()
+        .filter { it.kind in goalKinds }
+        .sortedWith(
+            compareBy<MatchEvent>(
+                { it.minuteValue },
+                { it.id.substringAfter("det_").substringBefore("_").toIntOrNull() ?: Int.MAX_VALUE }
+            )
+        )
+        .lastOrNull()
+        ?: return null
+
+    val shortPlayer = formatCompactEventPlayerName(
+        rawName = latestGoal.playerName,
+        fallback = "Gol"
+    )
+    val minLabel = latestGoal.minuteDisplay.trim().let { rawMin ->
+        when {
+            rawMin.isNotBlank() && rawMin.contains("'") -> rawMin
+            rawMin.isNotBlank() && rawMin.all { it.isDigit() || it == '+' } -> "$rawMin'"
+            rawMin.isNotBlank() -> rawMin
+            latestGoal.minuteValue > 0 -> "${latestGoal.minuteValue}'"
+            else -> ""
+        }
+    }
+    val suffix = when (latestGoal.kind) {
+        EventKind.PENALTY_GOAL -> " (P)"
+        EventKind.OWN_GOAL -> " (AG)"
+        else -> ""
+    }
+    val isHomeSide = when {
+        latestGoal.teamId.isNotBlank() && homeTeam.id.isNotBlank() && latestGoal.teamId == homeTeam.id -> true
+        latestGoal.teamId.isNotBlank() && awayTeam.id.isNotBlank() && latestGoal.teamId == awayTeam.id -> false
+        else -> latestGoal.isHome
+    }
+    val sideTeam = if (isHomeSide) homeTeam else awayTeam
+    val teamAbbr = sideTeam.abbreviation
+        .trim()
+        .ifBlank {
+            sideTeam.shortName
+                .trim()
+                .replace(Regex("[^A-Za-z0-9]"), "")
+                .take(3)
+                .uppercase(Locale.US)
+        }
+        .ifBlank { if (isHomeSide) "LOC" else "VIS" }
+
+    return buildString {
+        append("⚡ Gol: ")
+        append(shortPlayer)
+        if (minLabel.isNotBlank()) {
+            append(" ")
+            append(minLabel)
+        }
+        append(suffix)
+        append(" (")
+        append(teamAbbr)
+        append(")")
+    }
+}
+
+data class TeamSeparatedCardHighlights(
+    val homeLineText: String = "",
+    val homeHasRedCard: Boolean = false,
+    val awayLineText: String = "",
+    val awayHasRedCard: Boolean = false
+) {
+    val hasAny: Boolean
+        get() = homeLineText.isNotBlank() || awayLineText.isNotBlank()
+}
+
+private data class RawCardEventItem(
+    val playerShort: String,
+    val minLabel: String,
+    val suffix: String,
+    val isRedCard: Boolean,
+    val isHomeSide: Boolean,
+    val minuteValue: Int
+)
+
+fun FootballMatch.separatedCardHighlights(): TeamSeparatedCardHighlights {
+    if (sport == SportMode.AMERICAN_FOOTBALL || events.isEmpty()) {
+        return TeamSeparatedCardHighlights()
+    }
+    val relevantKinds = setOf(
+        EventKind.GOAL,
+        EventKind.PENALTY_GOAL,
+        EventKind.OWN_GOAL,
+        EventKind.RED_CARD
+    )
+    val items = events
+        .asSequence()
+        .filter { it.kind in relevantKinds }
+        .sortedWith(compareBy<MatchEvent> { it.minuteValue }.thenBy { it.id })
+        .distinctBy { ev ->
+            Triple(
+                ev.kind == EventKind.RED_CARD,
+                ev.minuteValue,
+                (if (ev.teamId.isNotBlank()) ev.teamId else ev.isHome.toString()) to ev.playerName.trim().lowercase()
+            )
+        }
+        .map { ev ->
+            val shortPlayer = formatCompactEventPlayerName(
+                rawName = ev.playerName,
+                fallback = if (ev.kind == EventKind.RED_CARD) "Expulsión" else "Gol"
+            )
+            val minLabel = ev.minuteDisplay.trim().let { rawMin ->
+                when {
+                    rawMin.isNotBlank() && rawMin.contains("'") -> rawMin
+                    rawMin.isNotBlank() && rawMin.all { it.isDigit() || it == '+' } -> "$rawMin'"
+                    rawMin.isNotBlank() -> rawMin
+                    ev.minuteValue > 0 -> "${ev.minuteValue}'"
+                    else -> ""
+                }
+            }
+            val suffix = when (ev.kind) {
+                EventKind.PENALTY_GOAL -> " (P)"
+                EventKind.OWN_GOAL -> " (AG)"
+                else -> ""
+            }
+            val isHomeSide = when {
+                ev.teamId.isNotBlank() && homeTeam.id.isNotBlank() && ev.teamId == homeTeam.id -> true
+                ev.teamId.isNotBlank() && awayTeam.id.isNotBlank() && ev.teamId == awayTeam.id -> false
+                else -> ev.isHome
+            }
+            RawCardEventItem(
+                playerShort = shortPlayer,
+                minLabel = minLabel,
+                suffix = suffix,
+                isRedCard = ev.kind == EventKind.RED_CARD,
+                isHomeSide = isHomeSide,
+                minuteValue = ev.minuteValue
+            )
+        }
+        .toList()
+
+    fun formatTeamLine(teamLabel: String, teamItems: List<RawCardEventItem>): Pair<String, Boolean> {
+        if (teamItems.isEmpty()) return "" to false
+        val goalItems = teamItems.filter { !it.isRedCard }
+        val redItems = teamItems.filter { it.isRedCard }
+
+        // Agrupar goles del mismo jugador para ahorrar espacio sin cortar apellidos (ej. Mbappé 14', 68')
+        val groupedGoals = linkedMapOf<String, MutableList<String>>()
+        goalItems.forEach { g ->
+            val timePart = buildString {
+                if (g.minLabel.isNotBlank()) append(g.minLabel)
+                append(g.suffix)
+            }
+            groupedGoals.getOrPut(g.playerShort) { mutableListOf() }.apply {
+                if (timePart.isNotBlank()) add(timePart)
+            }
+        }
+        val goalEntries = groupedGoals.entries.map { (player, mins) ->
+            if (mins.isNotEmpty()) "$player ${mins.joinToString(", ")}" else player
+        }
+        val maxScorers = 3
+        val visibleGoals = goalEntries.take(maxScorers)
+        val extraGoalsCount = (goalEntries.size - maxScorers).coerceAtLeast(0)
+        val goalsText = buildString {
+            append(visibleGoals.joinToString(" · "))
+            if (extraGoalsCount > 0) append(" (+$extraGoalsCount)")
+        }
+
+        val redText = redItems.take(2).joinToString(" · ") { r ->
+            if (r.minLabel.isNotBlank()) "${r.playerShort} ${r.minLabel}" else r.playerShort
+        }
+
+        val line = buildString {
+            when {
+                goalsText.isNotBlank() && redText.isNotBlank() -> {
+                    append("⚽ ")
+                    append(teamLabel)
+                    append(": ")
+                    append(goalsText)
+                    append("  🟥 ")
+                    append(redText)
+                }
+                goalsText.isNotBlank() -> {
+                    append("⚽ ")
+                    append(teamLabel)
+                    append(": ")
+                    append(goalsText)
+                }
+                else -> {
+                    append("🟥 ")
+                    append(teamLabel)
+                    append(": ")
+                    append(redText)
+                }
+            }
+        }
+        return line to redItems.isNotEmpty()
+    }
+
+    val homeLabel = homeTeam.shortName.ifBlank { homeTeam.abbreviation.ifBlank { "Local" } }
+    val awayLabel = awayTeam.shortName.ifBlank { awayTeam.abbreviation.ifBlank { "Visita" } }
+    val (homeLine, homeHasRed) = formatTeamLine(homeLabel, items.filter { it.isHomeSide })
+    val (awayLine, awayHasRed) = formatTeamLine(awayLabel, items.filter { !it.isHomeSide })
+
+    return TeamSeparatedCardHighlights(
+        homeLineText = homeLine,
+        homeHasRedCard = homeHasRed,
+        awayLineText = awayLine,
+        awayHasRedCard = awayHasRed
+    )
+}
 
 fun FootballMatch.cardGoalAndRedCardHighlights(): List<MatchCardKeyEvent> {
     if (sport == SportMode.AMERICAN_FOOTBALL || events.isEmpty()) return emptyList()
@@ -1241,6 +1516,11 @@ fun FootballMatch.cardGoalAndRedCardHighlights(): List<MatchCardKeyEvent> {
                 else -> ""
             }
             val icon = if (ev.kind == EventKind.RED_CARD) "🟥" else "⚽"
+            val isHomeSide = when {
+                ev.teamId.isNotBlank() && homeTeam.id.isNotBlank() && ev.teamId == homeTeam.id -> true
+                ev.teamId.isNotBlank() && awayTeam.id.isNotBlank() && ev.teamId == awayTeam.id -> false
+                else -> ev.isHome
+            }
             val label = buildString {
                 append(icon)
                 append(" ")
@@ -1254,7 +1534,7 @@ fun FootballMatch.cardGoalAndRedCardHighlights(): List<MatchCardKeyEvent> {
             MatchCardKeyEvent(
                 displayText = label,
                 isRedCard = ev.kind == EventKind.RED_CARD,
-                isHome = ev.isHome,
+                isHome = isHomeSide,
                 minuteValue = ev.minuteValue
             )
         }
@@ -1265,14 +1545,28 @@ private fun formatCompactEventPlayerName(rawName: String, fallback: String): Str
     val clean = rawName.trim()
     if (clean.isBlank()) return fallback
     val parts = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
-    val compact = when {
-        parts.size <= 1 -> clean
-        parts.first().endsWith(".") || parts.first().length <= 2 -> parts.last()
-        parts.last().equals("Jr.", ignoreCase = true) || parts.last().equals("Jr", ignoreCase = true) ->
-            "${parts[parts.lastIndex - 1]} ${parts.last()}"
-        else -> parts.last()
+    if (parts.size <= 1) return clean
+
+    val last = parts.last()
+    val prev = parts[parts.lastIndex - 1]
+    val prevLower = prev.lowercase(Locale.US).trimEnd('.')
+    val surnameParticles = setOf(
+        "de", "del", "da", "do", "dos", "das", "di", "van", "von",
+        "la", "le", "el", "al", "ben", "mc", "mac", "st", "san"
+    )
+    return when {
+        parts.first().endsWith(".") || parts.first().length <= 2 -> {
+            if (parts.size >= 3 && prevLower in surnameParticles) "$prev $last" else last
+        }
+        last.equals("Jr.", ignoreCase = true) ||
+            last.equals("Jr", ignoreCase = true) ||
+            last.equals("Sr.", ignoreCase = true) ||
+            last.equals("Sr", ignoreCase = true) ||
+            last.equals("II", ignoreCase = true) ||
+            last.equals("III", ignoreCase = true) -> "$prev $last"
+        prevLower in surnameParticles -> "$prev $last"
+        else -> last
     }
-    return if (compact.length > 15) compact.take(14) + "…" else compact
 }
 
 data class AiMatchAnalysis(

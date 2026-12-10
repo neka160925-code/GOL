@@ -156,8 +156,10 @@ internal object AmericanFootballParser {
         val homeTeam = parseCompetitor(homeComp, status != MatchStatus.PRE)
         val awayTeam = parseCompetitor(awayComp, status != MatchStatus.PRE)
 
-        val homeStanding = standings.find { it.teamId == homeTeam.id || it.teamName.equals(homeTeam.name, true) }
-        val awayStanding = standings.find { it.teamId == awayTeam.id || it.teamName.equals(awayTeam.name, true) }
+        val embeddedStandings = parseStandings(root.toString())
+        val allStandings = if (embeddedStandings.isEmpty()) standings else (standings + embeddedStandings)
+        val homeStanding = allStandings.find { it.teamId == homeTeam.id || it.teamName.equals(homeTeam.name, true) }
+        val awayStanding = allStandings.find { it.teamId == awayTeam.id || it.teamName.equals(awayTeam.name, true) }
 
         val gameInfo = root.optJSONObject("gameInfo")
         val venue = gameInfo?.optJSONObject("venue")?.optString("fullName").orEmpty()
@@ -837,6 +839,118 @@ internal object AmericanFootballParser {
                         seasonSacks = updatedLine.sacks,
                         seasonInterceptions = updatedLine.interceptions
                     )
+                }
+            }
+        }
+
+        val all = map.values.toList()
+        return all.filter { it.isHome } to all.filter { !it.isHome }
+    }
+
+    fun parseSummaryLeaders(
+        root: JSONObject,
+        homeTeam: TeamSummary,
+        awayTeam: TeamSummary
+    ): Pair<List<FeaturedPlayerSummary>, List<FeaturedPlayerSummary>> {
+        val map = linkedMapOf<String, FeaturedPlayerSummary>()
+
+        fun processCategoryArray(
+            categories: JSONArray?,
+            isHome: Boolean,
+            team: TeamSummary
+        ) {
+            if (categories == null) return
+            for (cIdx in 0 until categories.length()) {
+                val cat = categories.optJSONObject(cIdx) ?: continue
+                val catName = (cat.optString("name") + " " + cat.optString("displayName") + " " + cat.optString("abbreviation"))
+                    .lowercase(Locale.US)
+                val isPass = "pass" in catName
+                val isRush = "rush" in catName
+                val isRec = "receiv" in catName
+                val isTd = "touchdown" in catName || "td" in catName
+                if (!isPass && !isRush && !isRec && !isTd) continue
+
+                val entries = cat.optJSONArray("leaders") ?: continue
+                for (lIdx in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(lIdx) ?: continue
+                    val ath = entry.optJSONObject("athlete") ?: continue
+                    val pId = ath.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = ath.optString("displayName").ifBlank { ath.optString("fullName") }
+                        .ifBlank { ath.optString("shortName") }
+                    if (name.isBlank()) continue
+                    val shortName = ath.optString("shortName").ifBlank { name }
+                    val jersey = ath.optString("jersey").ifBlank { entry.optString("jersey") }
+                    val pos = ath.optJSONObject("position")?.optString("abbreviation").orEmpty().ifBlank {
+                        when {
+                            isPass -> "QB"
+                            isRush -> "RB"
+                            isRec -> "WR"
+                            else -> "JUG"
+                        }
+                    }
+                    val headshot = ath.optJSONObject("headshot")?.optString("href").orEmpty()
+                    val disp = entry.optString("displayValue")
+                    val numVal = entry.optDouble("value", Double.NaN).let { v ->
+                        if (!v.isNaN()) v.roundToInt()
+                        else Regex("\\d+").find(disp.replace(",", ""))?.value?.toIntOrNull() ?: 0
+                    }.coerceAtLeast(0)
+                    val tdMatch = Regex("(\\d+)\\s*TD", RegexOption.IGNORE_CASE).find(disp)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+                    val key = "${team.id}_$pId"
+                    val prev = map[key]
+                    val nextPass = if (isPass) maxOf(prev?.seasonPassingYards ?: 0, numVal) else (prev?.seasonPassingYards ?: 0)
+                    val nextRush = if (isRush) maxOf(prev?.seasonRushingYards ?: 0, numVal) else (prev?.seasonRushingYards ?: 0)
+                    val nextRec = if (isRec) maxOf(prev?.seasonReceivingYards ?: 0, numVal) else (prev?.seasonReceivingYards ?: 0)
+                    val nextTd = maxOf(prev?.seasonTouchdowns ?: 0, if (isTd) numVal else 0, tdMatch)
+                    val score = nextTd * 100.0 + nextPass * 0.08 + nextRush * 0.14 + nextRec * 0.14
+
+                    map[key] = (prev ?: FeaturedPlayerSummary(
+                        id = pId,
+                        name = name,
+                        shortName = shortName,
+                        jersey = jersey,
+                        position = pos,
+                        headshotUrl = headshot,
+                        teamId = team.id,
+                        teamName = team.shortName,
+                        teamAbbr = team.abbreviation,
+                        isHome = isHome,
+                        sport = SportMode.AMERICAN_FOOTBALL
+                    )).copy(
+                        seasonPassingYards = nextPass,
+                        seasonRushingYards = nextRush,
+                        seasonReceivingYards = nextRec,
+                        seasonTouchdowns = nextTd,
+                        impactRankScore = maxOf(prev?.impactRankScore ?: 0.0, score),
+                        highlightTag = disp.ifBlank { prev?.highlightTag.orEmpty() }
+                    )
+                }
+            }
+        }
+
+        val rootLeaders = root.optJSONArray("leaders")
+        if (rootLeaders != null) {
+            for (i in 0 until rootLeaders.length()) {
+                val block = rootLeaders.optJSONObject(i) ?: continue
+                val tId = block.optJSONObject("team")?.optString("id").orEmpty()
+                when (tId) {
+                    homeTeam.id -> processCategoryArray(block.optJSONArray("leaders"), true, homeTeam)
+                    awayTeam.id -> processCategoryArray(block.optJSONArray("leaders"), false, awayTeam)
+                }
+            }
+        }
+
+        val competitors = root.optJSONObject("header")
+            ?.optJSONArray("competitions")
+            ?.optJSONObject(0)
+            ?.optJSONArray("competitors")
+        if (competitors != null) {
+            for (i in 0 until competitors.length()) {
+                val comp = competitors.optJSONObject(i) ?: continue
+                val cId = comp.optString("id").ifBlank { comp.optJSONObject("team")?.optString("id").orEmpty() }
+                when (cId) {
+                    homeTeam.id -> processCategoryArray(comp.optJSONArray("leaders"), true, homeTeam)
+                    awayTeam.id -> processCategoryArray(comp.optJSONArray("leaders"), false, awayTeam)
                 }
             }
         }

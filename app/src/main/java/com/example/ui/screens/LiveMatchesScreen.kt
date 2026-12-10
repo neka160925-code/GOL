@@ -56,8 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
-import com.example.data.cardGoalAndRedCardHighlights
 import com.example.data.formatVenueWithOwnership
+import com.example.data.latestLiveGoalHighlight
+import com.example.data.separatedCardHighlights
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
@@ -561,22 +562,58 @@ private fun LiveMatchCard(
                 )
             }
 
-            val cardHighlights = remember(match.events) { match.cardGoalAndRedCardHighlights() }
-            if (cardHighlights.isNotEmpty()) {
-                Spacer(Modifier.height(5.dp))
+            val latestLiveGoal = remember(match.events, match.homeTeam, match.awayTeam) {
+                match.latestLiveGoalHighlight()
+            }
+            val separatedHighlights = remember(match.events, match.homeTeam, match.awayTeam, latestLiveGoal) {
+                if (latestLiveGoal == null) match.separatedCardHighlights() else null
+            }
+            if (latestLiveGoal != null) {
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = cardHighlights.joinToString(" · ") { it.displayText },
+                    text = latestLiveGoal,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.SemiBold
                     ),
                     color = Color(0xFFD5F5E3),
-                    maxLines = 1,
+                    maxLines = 2,
+                    softWrap = true,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("live_highlights_${match.id}")
                 )
+            } else if (separatedHighlights != null && separatedHighlights.hasAny) {
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_highlights_${match.id}")
+                ) {
+                    if (separatedHighlights.homeLineText.isNotBlank()) {
+                        Text(
+                            text = separatedHighlights.homeLineText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = Color(0xFFFF8A80),
+                            maxLines = 2,
+                            softWrap = true,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    if (separatedHighlights.awayLineText.isNotBlank()) {
+                        Text(
+                            text = separatedHighlights.awayLineText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = Color(0xFFFF8A80),
+                            maxLines = 2,
+                            softWrap = true,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             }
 
             if (isAmerican) {

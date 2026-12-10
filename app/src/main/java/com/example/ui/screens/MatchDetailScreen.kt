@@ -3235,6 +3235,7 @@ private fun KeyStartersToWatchCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val hasConfirmed = starters.any { it.isConfirmedStarter }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3247,27 +3248,36 @@ private fun KeyStartersToWatchCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-                            "Líderes ofensivos confirmados como titulares en el emparrillado"
-                        } else {
-                            "Titulares confirmados con más goles y asistencias de ambos equipos"
+                        text = when {
+                            match.sport == SportMode.AMERICAN_FOOTBALL && hasConfirmed ->
+                                "Líderes ofensivos confirmados como titulares en el emparrillado"
+                            match.sport == SportMode.AMERICAN_FOOTBALL ->
+                                "Líderes ofensivos de ambos equipos según ESPN (alineación por confirmar)"
+                            hasConfirmed ->
+                                "Titulares confirmados con más goles y asistencias de ambos equipos"
+                            else ->
+                                "Líderes de goleo y asistencias de ESPN (XI titular por confirmar)"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = TurfEmeraldContainer,
-                    border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.45f))
+                    color = if (hasConfirmed) TurfEmeraldContainer else AmberGoldContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasConfirmed) TurfEmerald.copy(alpha = 0.45f) else AmberGold.copy(alpha = 0.45f)
+                    )
                 ) {
                     Text(
-                        text = "XI Confirmado",
+                        text = if (hasConfirmed) "XI Confirmado" else "Líderes ESPN",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp
                         ),
-                        color = TurfEmerald,
+                        color = if (hasConfirmed) TurfEmerald else AmberGold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }

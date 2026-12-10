@@ -121,7 +121,8 @@ import com.example.data.LiveMomentumCalculator
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.SupportedLeagues
-import com.example.data.cardGoalAndRedCardHighlights
+import com.example.data.latestLiveGoalHighlight
+import com.example.data.separatedCardHighlights
 import com.example.notifications.ReminderActionResult
 import com.example.ui.components.MatchQuickPreviewBottomSheet
 import com.example.ui.components.MatchesListShimmerSkeleton
@@ -817,9 +818,31 @@ private fun MatchesDayPageContent(
             )
     }
 
-    val groupedLeagues = remember(pageFilteredMatches, uiState.favoriteLeagueSlugs) {
+    val isTodayPriorityMode = pageDate == DateFilterOption.TODAY
+    val activeAndUpcomingMatches = remember(pageFilteredMatches, isTodayPriorityMode) {
+        if (isTodayPriorityMode) {
+            pageFilteredMatches.filter { it.status != MatchStatus.POST }
+        } else {
+            pageFilteredMatches
+        }
+    }
+    val finishedTodayMatches = remember(pageFilteredMatches, isTodayPriorityMode) {
+        if (isTodayPriorityMode) {
+            pageFilteredMatches.filter { it.status == MatchStatus.POST }
+        } else {
+            emptyList()
+        }
+    }
+
+    val groupedLeagues = remember(activeAndUpcomingMatches, uiState.favoriteLeagueSlugs) {
         buildLeagueGroups(
-            matches = pageFilteredMatches,
+            matches = activeAndUpcomingMatches,
+            favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
+        )
+    }
+    val finishedTodayGroups = remember(finishedTodayMatches, uiState.favoriteLeagueSlugs) {
+        buildLeagueGroups(
+            matches = finishedTodayMatches,
             favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
         )
     }
@@ -882,7 +905,7 @@ private fun MatchesDayPageContent(
                 }
             }
 
-            groupedLeagues.isEmpty() && !hasSearchExtras -> {
+            groupedLeagues.isEmpty() && finishedTodayGroups.isEmpty() && !hasSearchExtras -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -967,6 +990,28 @@ private fun MatchesDayPageContent(
                             onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
                             onMatchRowClick = onMatchRowClick
                         )
+                    }
+
+                    if (isTodayPriorityMode && finishedTodayGroups.isNotEmpty()) {
+                        item(
+                            key = "finished_matches_section_header_${pageDate.name}",
+                            contentType = "finished_matches_header"
+                        ) {
+                            FinishedMatchesSectionHeader(count = finishedTodayMatches.size)
+                        }
+                        items(
+                            items = finishedTodayGroups,
+                            key = { "league_group_finished_${pageDate.name}_${it.leagueSlug}" },
+                            contentType = { "league_group_card" }
+                        ) { group ->
+                            LeagueGroupCard(
+                                group = group,
+                                favoriteTeamIds = uiState.favoriteTeamIds,
+                                onToggleMatchFavorite = onToggleMatchFavorite,
+                                onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
+                                onMatchRowClick = onMatchRowClick
+                            )
+                        }
                     }
 
                     if (isSearchActive && uiState.extraSearchUpcomingMatches.isNotEmpty()) {
@@ -1216,6 +1261,7 @@ private fun buildLeagueGroups(
                     }
                 },
                 { it.dateEpochMs },
+                { it.dateIso },
                 { it.homeTeam.shortName }
             )
         )
@@ -1228,6 +1274,7 @@ private fun buildLeagueGroups(
     }.sortedWith(
         compareByDescending<LeagueMatchGroup> { it.isPinned }
             .thenByDescending { group -> group.matches.any { it.status == MatchStatus.LIVE } }
+            .thenByDescending { group -> group.matches.any { it.status == MatchStatus.PRE } }
             .thenBy { group ->
                 val idx = globalOrder.indexOf(group.leagueSlug)
                 if (idx >= 0) idx else Int.MAX_VALUE
@@ -1787,7 +1834,12 @@ private fun FavoriteTeamsTodayCard(
 
             HorizontalDivider(color = AmberGold.copy(alpha = 0.25f))
 
+            val hasActiveOrUpcomingFav = matches.any { it.status != MatchStatus.POST }
             matches.forEachIndexed { index, match ->
+                val prevMatch = matches.getOrNull(index - 1)
+                if (hasActiveOrUpcomingFav && match.status == MatchStatus.POST && (prevMatch == null || prevMatch.status != MatchStatus.POST)) {
+                    InlineFinishedSubheader(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
                 CompactSofascoreMatchRow(
                     match = match,
                     favoriteTeamIds = favoriteTeamIds,
@@ -1795,7 +1847,9 @@ private fun FavoriteTeamsTodayCard(
                     onToggleMatchFavorite = { onToggleMatchFavorite(match) },
                     onClick = { onMatchRowClick(match) }
                 )
-                if (index < matches.lastIndex) {
+                val nextMatch = matches.getOrNull(index + 1)
+                val nextStartsFinished = nextMatch?.status == MatchStatus.POST && match.status != MatchStatus.POST && hasActiveOrUpcomingFav
+                if (index < matches.lastIndex && !nextStartsFinished) {
                     HorizontalDivider(
                         color = BorderSubtle.copy(alpha = 0.45f),
                         modifier = Modifier.padding(horizontal = 14.dp)
@@ -1803,6 +1857,88 @@ private fun FavoriteTeamsTodayCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun FinishedMatchesSectionHeader(
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = CarbonSurface.copy(alpha = 0.78f),
+        border = BorderStroke(0.75.dp, BorderSubtle.copy(alpha = 0.75f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp)
+            .testTag("finished_matches_section_header")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FactCheck,
+                    contentDescription = null,
+                    tint = LoserSoftGray,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "Partidos Finalizados",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = NeutralTeamWhite.copy(alpha = 0.85f)
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = CarbonElevated,
+                border = BorderStroke(0.75.dp, BorderSubtle)
+            ) {
+                Text(
+                    text = "$count ${if (count == 1) "juego" else "juegos"}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = TabularNumFeature
+                    ),
+                    color = LoserSoftGray,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineFinishedSubheader(modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HorizontalDivider(
+            color = BorderSubtle.copy(alpha = 0.6f),
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "Partidos Finalizados",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.5.sp
+            ),
+            color = LoserSoftGray
+        )
+        HorizontalDivider(
+            color = BorderSubtle.copy(alpha = 0.6f),
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -1943,7 +2079,12 @@ private fun LeagueGroupCard(
             HorizontalDivider(color = BorderSubtle.copy(alpha = 0.65f))
 
             // Clean, noise-free Sofascore Pro Match Rows inside this League Card
+            val hasActiveOrUpcoming = group.matches.any { it.status != MatchStatus.POST }
             group.matches.forEachIndexed { index, match ->
+                val prevMatch = group.matches.getOrNull(index - 1)
+                if (hasActiveOrUpcoming && match.status == MatchStatus.POST && (prevMatch == null || prevMatch.status != MatchStatus.POST)) {
+                    InlineFinishedSubheader(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
                 CompactSofascoreMatchRow(
                     match = match,
                     favoriteTeamIds = favoriteTeamIds,
@@ -1951,7 +2092,9 @@ private fun LeagueGroupCard(
                     onToggleMatchFavorite = { onToggleMatchFavorite(match) },
                     onClick = { onMatchRowClick(match) }
                 )
-                if (index < group.matches.lastIndex) {
+                val nextMatch = group.matches.getOrNull(index + 1)
+                val nextStartsFinished = nextMatch?.status == MatchStatus.POST && match.status != MatchStatus.POST && hasActiveOrUpcoming
+                if (index < group.matches.lastIndex && !nextStartsFinished) {
                     HorizontalDivider(
                         color = BorderSubtle.copy(alpha = 0.42f),
                         modifier = Modifier.padding(horizontal = 14.dp)
@@ -2006,309 +2149,381 @@ private fun CompactSofascoreMatchRow(
         else -> FontWeight.Medium
     }
 
-    Row(
+    val liveDotAlpha = if (isLive) {
+        val pulseTransition = rememberInfiniteTransition(label = "row_live_pulse_${match.id}")
+        val animatedAlpha by pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 700),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "row_live_dot_alpha"
+        )
+        animatedAlpha
+    } else {
+        1f
+    }
+
+    val latestLiveGoal = remember(match.events, match.homeTeam, match.awayTeam, isLive) {
+        if (isLive) match.latestLiveGoalHighlight() else null
+    }
+    val separatedHighlights = remember(match.events, match.homeTeam, match.awayTeam, isLive, latestLiveGoal) {
+        if (!isLive || latestLiveGoal == null) match.separatedCardHighlights() else null
+    }
+    val rowVenueLabel = remember(match.venue, match.isNeutralSite, match.homeTeam.shortName) {
+        match.formatVenueWithOwnership()
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
-            .testTag("match_row_${match.id}"),
-        verticalAlignment = Alignment.CenterVertically
+            .testTag("match_row_${match.id}")
     ) {
-        // Left Column: Kickoff Time + Live Minute / Status (Tabular numerals)
-        Column(
-            modifier = Modifier.width(56.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isLive) {
-                val liveMin = match.clockDisplay.ifBlank {
-                    match.statusDetail.ifBlank { "Vivo" }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(LiveCrimson)
-                    )
+            // Left Column: Kickoff Time + Pulsing Live Minute / Status (Tabular numerals)
+            Column(
+                modifier = Modifier.width(56.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                if (isLive) {
+                    val liveMin = match.clockDisplay.ifBlank {
+                        match.statusDetail.ifBlank { "Vivo" }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .alpha(liveDotAlpha)
+                                .clip(CircleShape)
+                                .background(LiveCrimson)
+                        )
+                        Text(
+                            text = liveMin,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.5.sp,
+                                fontFeatureSettings = TabularNumFeature
+                            ),
+                            color = LiveCrimson,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
                     Text(
-                        text = liveMin,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.5.sp,
+                        text = match.localTimeDisplay.ifBlank { "--:--" },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
                             fontFeatureSettings = TabularNumFeature
                         ),
-                        color = LiveCrimson,
+                        color = LoserSoftGray,
+                        maxLines = 1
+                    )
+                } else {
+                    Text(
+                        text = match.localTimeDisplay.ifBlank { "--:--" },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isPre) FontWeight.Bold else FontWeight.Medium,
+                            fontSize = 12.sp,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = if (isPre) NeutralTeamWhite else LoserSoftGray,
+                        maxLines = 1
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (isPost) "Final" else "Prog.",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isPost) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = 10.5.sp
+                        ),
+                        color = if (isPost) LoserSoftGray else TacticalCyan.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            // Subtle Vertical Divider
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 8.dp)
+                    .width(1.dp)
+                    .height(38.dp)
+                    .background(
+                        if (isLive) LiveCrimson.copy(alpha = 0.65f) else BorderSubtle.copy(alpha = 0.7f)
+                    )
+            )
+
+            // Center Column: Clean Home & Away Team Rows + Live Pressure Pill
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (showLeagueBadge) {
+                    Text(
+                        text = SupportedLeagues.bySlug(match.leagueSlug).shortName,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = TacticalCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = match.localTimeDisplay.ifBlank { "--:--" },
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        fontFeatureSettings = TabularNumFeature
-                    ),
-                    color = LoserSoftGray,
-                    maxLines = 1
-                )
-            } else {
-                Text(
-                    text = match.localTimeDisplay.ifBlank { "--:--" },
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontWeight = if (isPre) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 12.sp,
-                        fontFeatureSettings = TabularNumFeature
-                    ),
-                    color = if (isPre) NeutralTeamWhite else LoserSoftGray,
-                    maxLines = 1
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = if (isPost) "Final" else "Prog.",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = if (isPost) FontWeight.SemiBold else FontWeight.Medium,
-                        fontSize = 10.5.sp
-                    ),
-                    color = if (isPost) LoserSoftGray else TacticalCyan.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-
-        // Subtle Vertical Divider
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 8.dp)
-                .width(1.dp)
-                .height(38.dp)
-                .background(
-                    if (isLive) LiveCrimson.copy(alpha = 0.65f) else BorderSubtle.copy(alpha = 0.7f)
-                )
-        )
-
-        // Center Column: Clean Home & Away Team Rows + Stadium Ownership Footer
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            if (showLeagueBadge) {
-                Text(
-                    text = SupportedLeagues.bySlug(match.leagueSlug).shortName,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
-                    ),
-                    color = TacticalCyan,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TeamCrest(
-                    logoUrl = match.homeTeam.logoUrl,
-                    abbreviation = match.homeTeam.abbreviation,
-                    size = 22.dp,
-                    accentColor = TurfEmerald
-                )
-                Text(
-                    text = match.homeTeam.shortName,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = homeNameWeight,
-                        fontSize = 14.5.sp
-                    ),
-                    color = homeNameColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TeamCrest(
-                    logoUrl = match.awayTeam.logoUrl,
-                    abbreviation = match.awayTeam.abbreviation,
-                    size = 22.dp,
-                    accentColor = TacticalCyan
-                )
-                Text(
-                    text = match.awayTeam.shortName,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = awayNameWeight,
-                        fontSize = 14.5.sp
-                    ),
-                    color = awayNameColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            val momentum = remember(match.stats, match.events, match.currentMinute, match.gridironSituation, isLive) {
-                if (isLive) LiveMomentumCalculator.calculate(match) else null
-            }
-            if (isLive && momentum?.hasHighPressure == true && momentum.dominantShortName.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = LiveCrimson.copy(alpha = 0.14f),
-                    border = BorderStroke(0.75.dp, LiveCrimson.copy(alpha = 0.55f)),
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .testTag("match_pressure_badge_${match.id}")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    TeamCrest(
+                        logoUrl = match.homeTeam.logoUrl,
+                        abbreviation = match.homeTeam.abbreviation,
+                        size = 22.dp,
+                        accentColor = TurfEmerald
+                    )
                     Text(
-                        text = "🔥 Presión: ${momentum.dominantShortName}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold
+                        text = match.homeTeam.shortName,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = homeNameWeight,
+                            fontSize = 14.5.sp
                         ),
-                        color = LiveCrimson,
+                        color = homeNameColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TeamCrest(
+                        logoUrl = match.awayTeam.logoUrl,
+                        abbreviation = match.awayTeam.abbreviation,
+                        size = 22.dp,
+                        accentColor = TacticalCyan
+                    )
+                    Text(
+                        text = match.awayTeam.shortName,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = awayNameWeight,
+                            fontSize = 14.5.sp
+                        ),
+                        color = awayNameColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                val momentum = remember(match.stats, match.events, match.currentMinute, match.gridironSituation, isLive) {
+                    if (isLive) LiveMomentumCalculator.calculate(match) else null
+                }
+                if (isLive && momentum?.hasHighPressure == true && momentum.dominantShortName.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = LiveCrimson.copy(alpha = 0.14f),
+                        border = BorderStroke(0.75.dp, LiveCrimson.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .testTag("match_pressure_badge_${match.id}")
+                    ) {
+                        Text(
+                            text = "🔥 Presión: ${momentum.dominantShortName}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            ),
+                            color = LiveCrimson,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            // Right Column: Aligned Tabular Scores + Single Discreet Favorite Button
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 28.dp)
+                        .padding(horizontal = 4.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val homeScoreText = if (isPre) "–" else hScore.toString()
+                    val awayScoreText = if (isPre) "–" else aScore.toString()
+
+                    Text(
+                        text = homeScoreText,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = when {
+                                isLive || homeWon -> FontWeight.ExtraBold
+                                awayWon -> FontWeight.Medium
+                                else -> FontWeight.SemiBold
+                            },
+                            fontSize = 15.5.sp,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = when {
+                            isLive -> LiveCrimson
+                            homeWon -> WinnerBrightWhite
+                            awayWon -> LoserSoftGray
+                            isPre -> LoserSoftGray.copy(alpha = 0.55f)
+                            else -> NeutralTeamWhite
+                        }
+                    )
+                    Text(
+                        text = awayScoreText,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = when {
+                                isLive || awayWon -> FontWeight.ExtraBold
+                                homeWon -> FontWeight.Medium
+                                else -> FontWeight.SemiBold
+                            },
+                            fontSize = 15.5.sp,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = when {
+                            isLive -> LiveCrimson
+                            awayWon -> WinnerBrightWhite
+                            homeWon -> LoserSoftGray
+                            isPre -> LoserSoftGray.copy(alpha = 0.55f)
+                            else -> NeutralTeamWhite
+                        }
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleMatchFavorite,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("match_fav_star_${match.id}")
+                ) {
+                    Icon(
+                        imageVector = if (isMatchFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (isMatchFav) {
+                            "Quitar partido de favoritos"
+                        } else {
+                            "Marcar partido como favorito"
+                        },
+                        tint = if (isMatchFav) AmberGold else LoserSoftGray.copy(alpha = 0.55f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
+        }
 
-            val cardHighlights = remember(match.events) { match.cardGoalAndRedCardHighlights() }
-            if (cardHighlights.isNotEmpty()) {
-                val highlightsText = remember(cardHighlights) {
-                    buildAnnotatedString {
-                        cardHighlights.forEachIndexed { idx, item ->
-                            if (idx > 0) {
-                                withStyle(SpanStyle(color = LoserSoftGray)) {
-                                    append(" · ")
-                                }
-                            }
-                            withStyle(
-                                SpanStyle(
-                                    color = if (item.isRedCard) Color(0xFFFF8A80) else Color(0xFFD5F5E3),
-                                    fontWeight = if (item.isRedCard) FontWeight.Bold else FontWeight.Medium
-                                )
-                            ) {
-                                append(item.displayText)
-                            }
+        // Full-Width Compact Footer: Latest Live Goal OR Team-Separated Scorers + Venue
+        val hasHighlights = latestLiveGoal != null || (separatedHighlights?.hasAny == true)
+        if (hasHighlights || rowVenueLabel.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 10.dp, top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (latestLiveGoal != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = TurfEmerald.copy(alpha = 0.12f),
+                        border = BorderStroke(0.75.dp, TurfEmerald.copy(alpha = 0.42f)),
+                        modifier = Modifier.testTag("match_live_goal_${match.id}")
+                    ) {
+                        Text(
+                            text = latestLiveGoal,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = TabularNumFeature
+                            ),
+                            color = Color(0xFFD5F5E3),
+                            maxLines = 2,
+                            softWrap = true,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (separatedHighlights != null && separatedHighlights.hasAny) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("match_highlights_${match.id}")
+                    ) {
+                        if (separatedHighlights.homeLineText.isNotBlank()) {
+                            val homeOnlyRed = separatedHighlights.homeHasRedCard &&
+                                !separatedHighlights.homeLineText.startsWith("⚽")
+                            Text(
+                                text = separatedHighlights.homeLineText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = if (homeOnlyRed) FontWeight.Bold else FontWeight.Medium,
+                                    fontFeatureSettings = TabularNumFeature
+                                ),
+                                color = if (homeOnlyRed) Color(0xFFFF8A80) else Color(0xFFD5F5E3),
+                                maxLines = 2,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("match_home_highlights_${match.id}")
+                            )
+                        }
+                        if (separatedHighlights.awayLineText.isNotBlank()) {
+                            val awayOnlyRed = separatedHighlights.awayHasRedCard &&
+                                !separatedHighlights.awayLineText.startsWith("⚽")
+                            Text(
+                                text = separatedHighlights.awayLineText,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    lineHeight = 14.sp,
+                                    fontWeight = if (awayOnlyRed) FontWeight.Bold else FontWeight.Medium,
+                                    fontFeatureSettings = TabularNumFeature
+                                ),
+                                color = if (awayOnlyRed) Color(0xFFFF8A80) else TacticalCyan.copy(alpha = 0.92f),
+                                maxLines = 2,
+                                softWrap = true,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("match_away_highlights_${match.id}")
+                            )
                         }
                     }
                 }
-                Text(
-                    text = highlightsText,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontFeatureSettings = TabularNumFeature
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .testTag("match_highlights_${match.id}")
-                )
-            }
 
-            val rowVenueLabel = match.formatVenueWithOwnership()
-            if (rowVenueLabel.isNotBlank()) {
-                Text(
-                    text = rowVenueLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.5.sp,
-                        fontWeight = if (match.isNeutralSite) FontWeight.SemiBold else FontWeight.Normal
-                    ),
-                    color = if (match.isNeutralSite) {
-                        AmberGold
-                    } else {
-                        LoserSoftGray.copy(alpha = 0.85f)
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .testTag("match_venue_${match.id}")
-                )
-            }
-        }
-
-        // Right Column: Aligned Tabular Scores + Single Discreet Favorite Button
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(min = 28.dp)
-                    .padding(horizontal = 4.dp),
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val homeScoreText = if (isPre) "–" else hScore.toString()
-                val awayScoreText = if (isPre) "–" else aScore.toString()
-
-                Text(
-                    text = homeScoreText,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = when {
-                            isLive || homeWon -> FontWeight.ExtraBold
-                            awayWon -> FontWeight.Medium
-                            else -> FontWeight.SemiBold
+                if (rowVenueLabel.isNotBlank()) {
+                    Text(
+                        text = rowVenueLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = if (match.isNeutralSite) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (match.isNeutralSite) {
+                            AmberGold
+                        } else {
+                            LoserSoftGray.copy(alpha = 0.85f)
                         },
-                        fontSize = 15.5.sp,
-                        fontFeatureSettings = TabularNumFeature
-                    ),
-                    color = when {
-                        isLive -> LiveCrimson
-                        homeWon -> WinnerBrightWhite
-                        awayWon -> LoserSoftGray
-                        isPre -> LoserSoftGray.copy(alpha = 0.55f)
-                        else -> NeutralTeamWhite
-                    }
-                )
-                Text(
-                    text = awayScoreText,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = when {
-                            isLive || awayWon -> FontWeight.ExtraBold
-                            homeWon -> FontWeight.Medium
-                            else -> FontWeight.SemiBold
-                        },
-                        fontSize = 15.5.sp,
-                        fontFeatureSettings = TabularNumFeature
-                    ),
-                    color = when {
-                        isLive -> LiveCrimson
-                        awayWon -> WinnerBrightWhite
-                        homeWon -> LoserSoftGray
-                        isPre -> LoserSoftGray.copy(alpha = 0.55f)
-                        else -> NeutralTeamWhite
-                    }
-                )
-            }
-
-            IconButton(
-                onClick = onToggleMatchFavorite,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("match_fav_star_${match.id}")
-            ) {
-                Icon(
-                    imageVector = if (isMatchFav) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                    contentDescription = if (isMatchFav) {
-                        "Quitar partido de favoritos"
-                    } else {
-                        "Marcar partido como favorito"
-                    },
-                    tint = if (isMatchFav) AmberGold else LoserSoftGray.copy(alpha = 0.55f),
-                    modifier = Modifier.size(18.dp)
-                )
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("match_venue_${match.id}")
+                    )
+                }
             }
         }
     }
