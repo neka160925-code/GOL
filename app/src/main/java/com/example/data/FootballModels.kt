@@ -1,5 +1,11 @@
 package com.example.data
 
+import java.text.Normalizer
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.roundToInt
+
 enum class MatchStatus {
     PRE,
     LIVE,
@@ -939,6 +945,254 @@ fun FootballMatch.isInPreMatchLineupWindow(nowMs: Long = System.currentTimeMilli
     if (status != MatchStatus.PRE || dateEpochMs <= 0L) return false
     val msUntilKickoff = dateEpochMs - nowMs
     return msUntilKickoff in (-45L * 60_000L)..(90L * 60_000L)
+}
+
+data class TeamRestInfo(
+    val daysSinceLastMatch: Int,
+    val isShortRest: Boolean,
+    val lastMatchDateDisplay: String,
+    val lastOpponentName: String,
+    val lastCompetitionName: String
+) {
+    val badgeLabel: String
+        get() = if (isShortRest) {
+            "⚠️ Descanso corto (< 4 días)"
+        } else {
+            "Descanso: $daysSinceLastMatch días"
+        }
+
+    val detailLabel: String
+        get() {
+            val vsPart = if (lastOpponentName.isNotBlank()) " vs $lastOpponentName" else ""
+            val datePart = if (lastMatchDateDisplay.isNotBlank()) " ($lastMatchDateDisplay)" else ""
+            return if (isShortRest) {
+                "$daysSinceLastMatch días desde último partido$vsPart$datePart · ⚠️ Descanso corto (< 4 días)"
+            } else {
+                "$daysSinceLastMatch días desde último partido$vsPart$datePart"
+            }
+        }
+}
+
+private fun localMidnightMillis(epochMs: Long): Long {
+    val cal = Calendar.getInstance(TimeZone.getDefault()).apply {
+        timeInMillis = epochMs
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    return cal.timeInMillis
+}
+
+fun FootballMatch.computeRestInfo(isHome: Boolean): TeamRestInfo? {
+    val form = if (isHome) homeRecentForm else awayRecentForm
+    if (form == null) return null
+
+    val targetEpochMs = dateEpochMs.takeIf { it > 0L }
+        ?: LocalDateWindowHelper.parseUtcIsoToEpochMillis(dateIso)
+        ?: return null
+
+    val candidates = (form.matches + form.recentHomeMatches + form.recentAwayMatches)
+        .distinctBy { it.eventId.ifBlank { "${it.dateIso}_${it.opponentName}" } }
+        .mapNotNull { rm ->
+            val epoch = LocalDateWindowHelper.parseUtcIsoToEpochMillis(rm.dateIso)
+                ?: return@mapNotNull null
+            if (epoch <= 0L || rm.eventId == id) return@mapNotNull null
+            // Excluir el mismo encuentro u otros con menos de 6 horas de diferencia
+            if (epoch >= targetEpochMs - 6L * 60L * 60L * 1000L) return@mapNotNull null
+            epoch to rm
+        }
+        .sortedByDescending { it.first }
+
+    val (lastEpochMs, lastMatch) = candidates.firstOrNull() ?: return null
+    val targetMidnight = localMidnightMillis(targetEpochMs)
+    val lastMidnight = localMidnightMillis(lastEpochMs)
+    val diffDays = ((targetMidnight - lastMidnight).toDouble() / 86_400_000.0).roundToInt().coerceAtLeast(0)
+
+    return TeamRestInfo(
+        daysSinceLastMatch = diffDays,
+        isShortRest = diffDays < 4,
+        lastMatchDateDisplay = lastMatch.dateDisplay,
+        lastOpponentName = lastMatch.opponentName,
+        lastCompetitionName = lastMatch.competitionName
+    )
+}
+
+fun FootballMatch.formatRestContextForAi(): String {
+    val hName = homeTeam.shortName.ifBlank { homeTeam.name }
+    val aName = awayTeam.shortName.ifBlank { awayTeam.name }
+    val hRest = computeRestInfo(isHome = true)
+    val aRest = computeRestInfo(isHome = false)
+    if (hRest == null && aRest == null) return ""
+
+    fun describe(name: String, info: TeamRestInfo?): String {
+        if (info == null) return "$name: días de descanso previos no disponibles en el calendario reciente"
+        val alert = if (info.isShortRest) {
+            " ⚠️ DESCANSO CORTO (< 4 días: posible desgaste físico o rotación por doble jornada)"
+        } else ""
+        return "$name: ${info.daysSinceLastMatch} días de descanso (último juego vs ${info.lastOpponentName} el ${info.lastMatchDateDisplay.ifBlank { "N/D" }})$alert"
+    }
+
+    return "Días de descanso desde su último partido oficial -> ${describe(hName, hRest)} | ${describe(aName, aRest)}"
+}
+
+data class ConfirmedKeyStarter(
+    val playerId: String,
+    val playerName: String,
+    val teamShortName: String,
+    val isHome: Boolean,
+    val position: String,
+    val jersey: String,
+    val headshotUrl: String,
+    val seasonGoals: Int,
+    val seasonAssists: Int,
+    val seasonTouchdowns: Int,
+    val passingYards: Int,
+    val rushingYards: Int,
+    val receivingYards: Int,
+    val isAmericanFootball: Boolean
+) {
+    val statSummaryBadge: String
+        get() = if (isAmericanFootball) {
+            buildList {
+                if (seasonTouchdowns > 0) add("$seasonTouchdowns TD")
+                if (passingYards > 0) add("$passingYards Yd Pas")
+                if (rushingYards > 0) add("$rushingYards Yd Terr")
+                if (receivingYards > 0) add("$receivingYards Yd Rec")
+            }.take(2).joinToString(" • ").ifBlank { "Titular" }
+        } else {
+            buildList {
+                if (seasonGoals > 0) add("⚽ $seasonGoals G")
+                if (seasonAssists > 0) add("🅰️ $seasonAssists A")
+            }.joinToString(" • ").ifBlank { "Titular" }
+        }
+}
+
+private fun normalizePersonName(raw: String): String {
+    val decomposed = Normalizer.normalize(raw.trim().lowercase(Locale.US), Normalizer.Form.NFD)
+    return decomposed
+        .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+        .replace(Regex("[^a-z0-9 ]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+}
+
+fun FootballMatch.confirmedKeyStartersToWatch(maxPerTeam: Int = 3): List<ConfirmedKeyStarter> {
+    val isAmerican = sport == SportMode.AMERICAN_FOOTBALL
+
+    fun extractForSide(
+        isHomeSide: Boolean,
+        lineup: TeamLineup?,
+        teamPlayers: List<FeaturedPlayerSummary>,
+        teamShortName: String
+    ): List<ConfirmedKeyStarter> {
+        if (!lineup.hasConfirmedStarters()) return emptyList()
+        val starters = lineup!!.players.filter { it.isStarter }
+        if (starters.isEmpty()) return emptyList()
+
+        val pool = (teamPlayers + featuredPlayers.filter { it.isHome == isHomeSide })
+            .distinctBy { it.id.ifBlank { normalizePersonName(it.name) } }
+
+        fun findMatchingPlayer(lp: LineupPlayer): FeaturedPlayerSummary? {
+            val lpNorm = normalizePersonName(lp.name)
+            val lpLast = lpNorm.split(" ").lastOrNull().orEmpty()
+            val lpJersey = lp.jersey.trim()
+
+            return pool.firstOrNull { fp ->
+                normalizePersonName(fp.name) == lpNorm ||
+                    normalizePersonName(fp.shortName) == lpNorm
+            } ?: pool.firstOrNull { fp ->
+                lpJersey.isNotBlank() && fp.jersey.trim() == lpJersey &&
+                    lpLast.length >= 3 &&
+                    (lpLast in normalizePersonName(fp.name) || lpLast in normalizePersonName(fp.shortName))
+            } ?: pool.firstOrNull { fp ->
+                val fpNorm = normalizePersonName(fp.name)
+                lpLast.length >= 4 && lpNorm.length >= 4 &&
+                    (fpNorm.endsWith(" $lpLast") || lpNorm in fpNorm || fpNorm in lpNorm)
+            }
+        }
+
+        val enriched = starters.mapNotNull { lp ->
+            val fp = findMatchingPlayer(lp)
+            val recentGoals = fp?.recentMatches?.sumOf { it.goals } ?: 0
+            val recentAssists = fp?.recentMatches?.sumOf { it.assists } ?: 0
+            val recentTds = fp?.recentMatches?.sumOf { it.touchdowns } ?: 0
+
+            val goals = maxOf(fp?.seasonGoals ?: 0, recentGoals)
+            val assists = maxOf(fp?.seasonAssists ?: 0, recentAssists)
+            val tds = maxOf(fp?.seasonTouchdowns ?: 0, recentTds)
+            val passYds = fp?.seasonPassingYards ?: 0
+            val rushYds = fp?.seasonRushingYards ?: 0
+            val recYds = fp?.seasonReceivingYards ?: 0
+
+            val hasProduction = if (isAmerican) {
+                tds > 0 || passYds > 0 || rushYds > 0 || recYds > 0
+            } else {
+                goals > 0 || assists > 0
+            }
+            if (!hasProduction) return@mapNotNull null
+
+            val scoreWeight = if (isAmerican) {
+                tds * 100.0 + passYds * 0.08 + rushYds * 0.14 + recYds * 0.14
+            } else {
+                goals * 3.0 + assists * 2.0 + (fp?.seasonShotsOnTarget ?: 0) * 0.15
+            }
+
+            scoreWeight to ConfirmedKeyStarter(
+                playerId = fp?.id?.takeIf { it.isNotBlank() } ?: "${teamShortName}_${lp.name}",
+                playerName = fp?.shortName?.takeIf { it.isNotBlank() } ?: lp.name,
+                teamShortName = teamShortName,
+                isHome = isHomeSide,
+                position = fp?.position?.takeIf { it.isNotBlank() } ?: lp.position,
+                jersey = lp.jersey.ifBlank { fp?.jersey.orEmpty() },
+                headshotUrl = fp?.headshotUrl.orEmpty(),
+                seasonGoals = goals,
+                seasonAssists = assists,
+                seasonTouchdowns = tds,
+                passingYards = passYds,
+                rushingYards = rushYds,
+                receivingYards = recYds,
+                isAmericanFootball = isAmerican
+            )
+        }
+
+        return enriched
+            .sortedByDescending { it.first }
+            .distinctBy { normalizePersonName(it.second.playerName) }
+            .take(maxPerTeam)
+            .map { it.second }
+    }
+
+    val homeKey = extractForSide(
+        isHomeSide = true,
+        lineup = homeLineup,
+        teamPlayers = homePlayers,
+        teamShortName = homeTeam.shortName.ifBlank { homeTeam.name }
+    )
+    val awayKey = extractForSide(
+        isHomeSide = false,
+        lineup = awayLineup,
+        teamPlayers = awayPlayers,
+        teamShortName = awayTeam.shortName.ifBlank { awayTeam.name }
+    )
+
+    // Intercalar local y visita para mostrar figuras de ambos equipos en la fila horizontal
+    val merged = mutableListOf<ConfirmedKeyStarter>()
+    val maxLen = maxOf(homeKey.size, awayKey.size)
+    for (i in 0 until maxLen) {
+        homeKey.getOrNull(i)?.let { merged.add(it) }
+        awayKey.getOrNull(i)?.let { merged.add(it) }
+    }
+    return merged
+}
+
+fun FootballMatch.formatKeyStartersForAi(): String {
+    val starters = confirmedKeyStartersToWatch(maxPerTeam = 3)
+    if (starters.isEmpty()) return ""
+    return "Jugadores clave titulares confirmados (líderes de goleo/asistencias): " +
+        starters.joinToString("; ") { s ->
+            "${s.playerName} [${s.teamShortName} · ${s.position.ifBlank { "JUG" }}]: ${s.statSummaryBadge}"
+        }
 }
 
 data class MatchCardKeyEvent(

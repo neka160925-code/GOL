@@ -16,6 +16,8 @@ import com.example.data.Top3ComparisonAiResult
 import com.example.data.Top3PlayerPair
 import com.example.data.WhatIfSimulationResult
 import com.example.data.americanPosGroup
+import com.example.data.computeRestInfo
+import com.example.data.confirmedKeyStartersToWatch
 import com.example.data.formatVenueWithOwnership
 import com.example.data.hasConfirmedLineups
 import com.example.data.hasConfirmedStarters
@@ -116,13 +118,28 @@ object LocalStatisticalFallbackEngine {
             "Mercado de goles: mayor sustento en $lean$goalsDetail."
         }
 
+        val hRest = match.computeRestInfo(isHome = true)
+        val aRest = match.computeRestInfo(isHome = false)
+        val restAlertNote = buildString {
+            if (hRest?.isShortRest == true) {
+                append(" ⚠️ $home con descanso corto (${hRest.daysSinceLastMatch}d < 4d).")
+            }
+            if (aRest?.isShortRest == true) {
+                append(" ⚠️ $away con descanso corto (${aRest.daysSinceLastMatch}d < 4d).")
+            }
+        }
+        val keyStarterNote = match.confirmedKeyStartersToWatch(maxPerTeam = 1)
+            .take(2)
+            .joinToString(" · ") { "${it.playerName} (${it.teamShortName}: ${it.statSummaryBadge})" }
+            .let { if (it.isNotBlank()) " Figuras titulares: $it." else "" }
+
         // 3) Escenario BTTS / Hándicap + factor bajas y tabla
         val scenario3 = if (isAmerican) {
             val spreadText = odds?.spreadDetails?.takeIf { it.isNotBlank() }
                 ?: match.spreadLine.takeIf { it.isNotBlank() }
                 ?: "Spread Local -3.5 (${pred.expandedMarkets.nflSpreadHomeMinus35Prob}%)"
             val injNote = buildInjuriesShortSummary(match)
-            "Hándicap y contexto: referencia en $spreadText. $injNote"
+            "Hándicap y contexto: referencia en $spreadText.$restAlertNote$keyStarterNote $injNote"
         } else {
             val combinedBtts = when {
                 hf != null && af != null -> ((hf.bttsRatePct + af.bttsRatePct) / 2.0).roundToInt()
@@ -138,8 +155,9 @@ object LocalStatisticalFallbackEngine {
             }
             val extraContext = buildString {
                 if (match.homeStanding != null && match.awayStanding != null) {
-                    append(" Tabla: $home #${match.homeStanding.rank} vs $away #${match.awayStanding.rank}.")
+                    append(" Tabla: $home #${match.homeStanding.rank} (${match.homeStanding.points} pts) vs $away #${match.awayStanding.rank} (${match.awayStanding.points} pts).")
                 }
+                if (restAlertNote.isNotBlank()) append(restAlertNote)
                 val splitTxt = buildString {
                     hf?.homeSplit?.let { hs ->
                         append(" $home en casa: ${hs.wins}G-${hs.draws}E-${hs.losses}P (${fmt2(hs.avgGoalsFor)} GF/p).")
@@ -151,6 +169,7 @@ object LocalStatisticalFallbackEngine {
                 if (splitTxt.isNotBlank()) append(splitTxt)
                 val xiNote = buildConfirmedLineupsShortNote(match)
                 if (xiNote.isNotBlank()) append(" $xiNote")
+                if (keyStarterNote.isNotBlank()) append(keyStarterNote)
                 val injSummary = buildInjuriesShortSummary(match)
                 if (injSummary.isNotBlank()) append(" $injSummary")
             }
@@ -239,6 +258,9 @@ object LocalStatisticalFallbackEngine {
             if (match.isNeutralSite) "Sede Neutral" else "Casa de $home"
         }
 
+        val hRest = match.computeRestInfo(isHome = true)
+        val aRest = match.computeRestInfo(isHome = false)
+
         val offensiveDefensiveDiff = buildString {
             append("Escenario en $venueText. ")
             if (match.homeStanding != null && match.awayStanding != null) {
@@ -246,9 +268,19 @@ object LocalStatisticalFallbackEngine {
                 val asd = match.awayStanding
                 val unit = if (isAmerican) "pts/p" else "goles/p"
                 append(
-                    "$home marcha #${hs.rank} (${fmt2(hs.goalsForPerGame)} a favor / ${fmt2(hs.goalsAgainstPerGame)} en contra $unit) " +
-                        "frente a $away en el #${asd.rank} (${fmt2(asd.goalsForPerGame)} a favor / ${fmt2(asd.goalsAgainstPerGame)} en contra $unit). "
+                    "$home marcha #${hs.rank} (${hs.points} pts, ${fmt2(hs.goalsForPerGame)} a favor / ${fmt2(hs.goalsAgainstPerGame)} en contra $unit) " +
+                        "frente a $away en el #${asd.rank} (${asd.points} pts, ${fmt2(asd.goalsForPerGame)} a favor / ${fmt2(asd.goalsAgainstPerGame)} en contra $unit). "
                 )
+            }
+            if (hRest != null || aRest != null) {
+                val hPart = hRest?.let {
+                    "$home con ${it.daysSinceLastMatch} días de descanso" + if (it.isShortRest) " (⚠️ descanso corto)" else ""
+                }
+                val aPart = aRest?.let {
+                    "$away con ${it.daysSinceLastMatch} días de descanso" + if (it.isShortRest) " (⚠️ descanso corto)" else ""
+                }
+                val restJoined = listOfNotNull(hPart, aPart).joinToString(" vs ")
+                if (restJoined.isNotBlank()) append("$restJoined. ")
             }
             if (hf != null && af != null) {
                 val hSplit = hf.homeSplit?.let { "en casa ${it.wins}G-${it.draws}E-${it.losses}P (${fmt2(it.avgGoalsFor)} GF/p)" }
@@ -369,7 +401,13 @@ object LocalStatisticalFallbackEngine {
             append(". Marcador proyectado ${pred.topScoreline} y pick principal: $recommendedPick.")
         }
 
+        val shortRestTeams = buildList {
+            if (hRest?.isShortRest == true) add("$home (${hRest.daysSinceLastMatch} días)")
+            if (aRest?.isShortRest == true) add("$away (${aRest.daysSinceLastMatch} días)")
+        }
         val riskWarning = when {
+            shortRestTeams.isNotEmpty() ->
+                "⚠️ Descanso corto (< 4 días) detectado en ${shortRestTeams.joinToString(" y ")}: posible desgaste físico o rotación por doble jornada."
             match.homeInjuries.size + match.awayInjuries.size >= 4 ->
                 "Múltiples bajas reportadas (${match.homeInjuries.size} en $home, ${match.awayInjuries.size} en $away) pueden alterar el once inicial y el ritmo."
             spreadGap <= 10 ->

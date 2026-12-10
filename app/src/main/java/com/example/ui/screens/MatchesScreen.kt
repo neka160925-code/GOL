@@ -39,7 +39,11 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -541,44 +545,107 @@ fun MatchesScreen(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
 
-            // Optional expandable search input (keeps top bar ultra-clean by default)
+            // Global Instant SearchBar (filters Ayer, Hoy y Mañana across all competitions)
+            val focusManager = LocalFocusManager.current
             AnimatedVisibility(visible = isSearchExpanded || uiState.searchQuery.isNotEmpty()) {
-                OutlinedTextField(
-                    value = uiState.searchQuery,
-                    onValueChange = onSearchChange,
-                    placeholder = {
-                        Text(
-                            text = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
-                                "Buscar equipo NFL o NCAA..."
-                            } else {
-                                "Buscar equipo o competición..."
-                            },
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(Icons.Default.Search, contentDescription = null)
-                    },
-                    trailingIcon = {
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchChange("") }) {
-                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = CarbonSurface,
-                        unfocusedContainerColor = CarbonSurface,
-                        focusedBorderColor = TurfEmerald,
-                        unfocusedBorderColor = TacticalCyan.copy(alpha = 0.42f)
-                    ),
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .testTag("matches_search_input")
-                )
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OutlinedTextField(
+                        value = uiState.searchQuery,
+                        onValueChange = onSearchChange,
+                        placeholder = {
+                            Text(
+                                text = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
+                                    "Buscar equipo NFL/NCAA o conferencia (Ayer, Hoy, Mañana)..."
+                                } else {
+                                    "Buscar equipo o competencia en Ayer, Hoy y Mañana..."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Buscar",
+                                tint = TurfEmerald
+                            )
+                        },
+                        trailingIcon = {
+                            if (uiState.searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onSearchChange("") },
+                                    modifier = Modifier.testTag("matches_clear_search_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Limpiar búsqueda",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = {
+                                        isSearchExpanded = false
+                                        focusManager.clearFocus()
+                                    },
+                                    modifier = Modifier.testTag("matches_collapse_search_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Cerrar buscador",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = CarbonSurface,
+                            unfocusedContainerColor = CarbonSurface,
+                            focusedBorderColor = TurfEmerald,
+                            unfocusedBorderColor = TacticalCyan.copy(alpha = 0.48f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("matches_search_input")
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "🔍 Búsqueda global instantánea · Ayer, Hoy y Mañana (todas las ligas)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TacticalCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (uiState.isLoadingGlobalSearchDays) {
+                            Spacer(Modifier.width(8.dp))
+                            ShimmerBlock(
+                                modifier = Modifier
+                                    .width(44.dp)
+                                    .height(10.dp),
+                                shape = RoundedCornerShape(999.dp),
+                                accentColor = TurfEmerald
+                            )
+                        }
+                    }
+                }
             }
 
             if (uiState.isShowingCachedData) {
@@ -591,7 +658,26 @@ fun MatchesScreen(
 
             val isUsingQuickDayPager = uiState.selectedDateOption in PAGER_QUICK_DAYS
 
-            if (isUsingQuickDayPager) {
+            if (uiState.isGlobalSearchActive) {
+                GlobalSearchResultsContent(
+                    uiState = uiState,
+                    onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
+                    onToggleMatchFavorite = ::toggleMatchFavoriteDiscreet,
+                    onTogglePinLeague = ::togglePinLeagueWithFeedback,
+                    onMatchRowClick = { match ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        quickPreviewMatchId = match.id
+                        onOpenQuickPreview(match)
+                    },
+                    onClearSearch = {
+                        onSearchChange("")
+                        isSearchExpanded = false
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            } else if (isUsingQuickDayPager) {
                 HorizontalPager(
                     state = pagerState,
                     beyondViewportPageCount = 1,
@@ -904,6 +990,205 @@ private fun MatchesDayPageContent(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalSearchResultsContent(
+    uiState: MatchesUiState,
+    onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
+    onToggleMatchFavorite: (FootballMatch) -> Unit,
+    onTogglePinLeague: (String) -> Unit,
+    onMatchRowClick: (FootballMatch) -> Unit,
+    onClearSearch: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val query = uiState.searchQuery.trim()
+    val daySections = remember(
+        query,
+        uiState.globalSearchMatchesByDate,
+        uiState.matchesByDate,
+        uiState.matches,
+        uiState.upcomingSearchMatches,
+        uiState.favoriteTeamIds,
+        uiState.favoriteLeagueSlugs
+    ) {
+        uiState.globalSearchSections()
+    }
+    val totalMatchesCount = remember(daySections) {
+        daySections.sumOf { it.second.size }
+    }
+
+    if (daySections.isEmpty() && !uiState.isLoadingGlobalSearchDays && !uiState.isSearchingMatchesAndTeams && uiState.searchMatchedTeams.isEmpty()) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(24.dp)
+                .testTag("global_search_empty"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = TacticalCyan.copy(alpha = 0.7f),
+                    modifier = Modifier.size(44.dp)
+                )
+                Text(
+                    text = "Sin coincidencias para \"$query\"",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Se buscó en Ayer, Hoy y Mañana en todas las competencias disponibles.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                OutlinedButton(
+                    onClick = onClearSearch,
+                    border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.6f))
+                ) {
+                    Text("Limpiar búsqueda", color = TurfEmerald)
+                }
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("global_search_results_list"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "global_search_summary_banner", contentType = "global_search_summary") {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = CarbonElevated.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (uiState.isLoadingGlobalSearchDays) {
+                            "Buscando \"$query\" en Ayer, Hoy y Mañana..."
+                        } else {
+                            "$totalMatchesCount ${if (totalMatchesCount == 1) "partido" else "partidos"} en Ayer, Hoy y Mañana"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = TurfEmerald,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = CarbonSurface,
+                        border = BorderStroke(0.75.dp, BorderSubtle),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onClearSearch)
+                    ) {
+                        Text(
+                            text = "Cerrar",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (query.length >= 2 && (uiState.isSearchingMatchesAndTeams || uiState.searchMatchedTeams.isNotEmpty())) {
+            item(key = "global_search_clubs_strip", contentType = "search_clubs_strip") {
+                SearchClubsFavoriteStrip(
+                    query = query,
+                    clubs = uiState.searchMatchedTeams,
+                    favoriteTeamIds = uiState.favoriteTeamIds,
+                    isSearching = uiState.isSearchingMatchesAndTeams,
+                    onToggleFavoriteTeam = onToggleFavoriteTeam
+                )
+            }
+        }
+
+        daySections.forEach { (dayOption, dayMatches) ->
+            val dayHeaderTitle = when (dayOption) {
+                DateFilterOption.TODAY -> "🔴 Hoy"
+                DateFilterOption.TOMORROW -> "📅 Mañana"
+                DateFilterOption.YESTERDAY -> "⏮️ Ayer"
+                DateFilterOption.NEXT_DAYS -> "📆 Próximos días"
+                DateFilterOption.PAST_WEEK -> "Últimos 7 días"
+            }
+            val dayAccent = when (dayOption) {
+                DateFilterOption.TODAY -> TurfEmerald
+                DateFilterOption.TOMORROW -> TacticalCyan
+                else -> AmberGold
+            }
+
+            item(key = "global_day_header_${dayOption.name}", contentType = "global_day_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = dayHeaderTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = dayAccent
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = dayAccent.copy(alpha = 0.14f),
+                        border = BorderStroke(0.75.dp, dayAccent.copy(alpha = 0.45f))
+                    ) {
+                        Text(
+                            text = "${dayMatches.size} ${if (dayMatches.size == 1) "juego" else "juegos"}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = TabularNumFeature
+                            ),
+                            color = dayAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            val leagueGroups = buildLeagueGroups(
+                matches = dayMatches,
+                favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
+            )
+            items(
+                items = leagueGroups,
+                key = { "global_${dayOption.name}_${it.leagueSlug}" },
+                contentType = { "league_group_card" }
+            ) { group ->
+                LeagueGroupCard(
+                    group = group,
+                    favoriteTeamIds = uiState.favoriteTeamIds,
+                    onToggleMatchFavorite = onToggleMatchFavorite,
+                    onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
+                    onMatchRowClick = onMatchRowClick,
+                    subtitleOverride = if (dayOption == DateFilterOption.NEXT_DAYS) "Próximo encuentro" else null
+                )
             }
         }
     }

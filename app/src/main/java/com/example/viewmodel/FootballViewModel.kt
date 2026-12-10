@@ -179,11 +179,13 @@ data class MatchesUiState(
     val searchQuery: String = "",
     val matches: List<FootballMatch> = emptyList(),
     val matchesByDate: Map<DateFilterOption, List<FootballMatch>> = emptyMap(),
+    val globalSearchMatchesByDate: Map<DateFilterOption, List<FootballMatch>> = emptyMap(),
     val loadingDates: Set<DateFilterOption> = emptySet(),
     val errorByDate: Map<DateFilterOption, String> = emptyMap(),
     val upcomingSearchMatches: List<FootballMatch> = emptyList(),
     val searchMatchedTeams: List<LeagueTeamOption> = emptyList(),
     val isSearchingMatchesAndTeams: Boolean = false,
+    val isLoadingGlobalSearchDays: Boolean = false,
     val favoriteTeamIds: Set<String> = emptySet(),
     val favoriteLeagueSlugs: Set<String> = emptySet(),
     val scheduledAlertMatchIds: Set<String> = emptySet(),
@@ -200,6 +202,9 @@ data class MatchesUiState(
             match.awayTeam.id in favoriteTeamIds ||
             match.leagueSlug in favoriteLeagueSlugs
 
+    val isGlobalSearchActive: Boolean
+        get() = searchQuery.trim().isNotEmpty()
+
     fun rawMatchesFor(dateOption: DateFilterOption): List<FootballMatch> =
         matchesByDate[dateOption] ?: if (dateOption == selectedDateOption) matches else emptyList()
 
@@ -209,35 +214,25 @@ data class MatchesUiState(
     fun errorFor(dateOption: DateFilterOption): String? =
         errorByDate[dateOption] ?: if (dateOption == selectedDateOption) errorMessage else null
 
-    fun filteredMatchesFor(dateOption: DateFilterOption): List<FootballMatch> {
-        val source = rawMatchesFor(dateOption)
-        return source.filter { match ->
-            val isAllSlug = selectedLeagueSlug == "all" || selectedLeagueSlug == "all_american"
-            val matchesCategory = if (
-                selectedSport == SportMode.SOCCER &&
-                isAllSlug &&
-                selectedLeagueCategory != LeagueCategory.ALL
-            ) {
-                SupportedLeagues.categoryOf(match.leagueSlug) == selectedLeagueCategory
-            } else {
-                true
-            }
-            val matchesStatus = when (selectedStatusFilter) {
-                MatchStatusFilter.ALL -> true
-                MatchStatusFilter.FAVORITES -> isFavoriteMatch(match)
-                MatchStatusFilter.LIVE -> match.status == MatchStatus.LIVE
-                MatchStatusFilter.KNOCKOUT -> match.isKnockoutStage
-                MatchStatusFilter.UPCOMING -> match.status == MatchStatus.PRE
-                MatchStatusFilter.FINISHED -> match.status == MatchStatus.POST
-            }
-            val q = searchQuery.trim()
-            val matchesQuery = q.isEmpty() ||
-                match.homeTeam.name.contains(q, ignoreCase = true) ||
-                match.awayTeam.name.contains(q, ignoreCase = true) ||
-                match.leagueName.contains(q, ignoreCase = true) ||
-                match.stageLabel.contains(q, ignoreCase = true)
-            matchesCategory && matchesStatus && matchesQuery
-        }.sortedWith { a, b ->
+    private fun matchesGlobalQuery(match: FootballMatch, q: String): Boolean {
+        val leagueInfo = SupportedLeagues.bySlug(match.leagueSlug)
+        return match.homeTeam.name.contains(q, ignoreCase = true) ||
+            match.homeTeam.shortName.contains(q, ignoreCase = true) ||
+            match.homeTeam.abbreviation.contains(q, ignoreCase = true) ||
+            match.awayTeam.name.contains(q, ignoreCase = true) ||
+            match.awayTeam.shortName.contains(q, ignoreCase = true) ||
+            match.awayTeam.abbreviation.contains(q, ignoreCase = true) ||
+            match.leagueName.contains(q, ignoreCase = true) ||
+            leagueInfo.name.contains(q, ignoreCase = true) ||
+            leagueInfo.shortName.contains(q, ignoreCase = true) ||
+            match.stageLabel.contains(q, ignoreCase = true)
+    }
+
+    private fun sortMatchesForDay(
+        list: List<FootballMatch>,
+        dateOption: DateFilterOption
+    ): List<FootballMatch> {
+        return list.sortedWith { a, b ->
             val timeA = a.dateEpochMs
             val timeB = b.dateEpochMs
             val favCmp = isFavoriteMatch(b).compareTo(isFavoriteMatch(a))
@@ -279,6 +274,69 @@ data class MatchesUiState(
         }
     }
 
+    fun filteredMatchesFor(dateOption: DateFilterOption): List<FootballMatch> {
+        val source = rawMatchesFor(dateOption)
+        val filtered = source.filter { match ->
+            val isAllSlug = selectedLeagueSlug == "all" || selectedLeagueSlug == "all_american"
+            val matchesCategory = if (
+                selectedSport == SportMode.SOCCER &&
+                isAllSlug &&
+                selectedLeagueCategory != LeagueCategory.ALL
+            ) {
+                SupportedLeagues.categoryOf(match.leagueSlug) == selectedLeagueCategory
+            } else {
+                true
+            }
+            val matchesStatus = when (selectedStatusFilter) {
+                MatchStatusFilter.ALL -> true
+                MatchStatusFilter.FAVORITES -> isFavoriteMatch(match)
+                MatchStatusFilter.LIVE -> match.status == MatchStatus.LIVE
+                MatchStatusFilter.KNOCKOUT -> match.isKnockoutStage
+                MatchStatusFilter.UPCOMING -> match.status == MatchStatus.PRE
+                MatchStatusFilter.FINISHED -> match.status == MatchStatus.POST
+            }
+            val q = searchQuery.trim()
+            val matchesQuery = q.isEmpty() || matchesGlobalQuery(match, q)
+            matchesCategory && matchesStatus && matchesQuery
+        }
+        return sortMatchesForDay(filtered, dateOption)
+    }
+
+    fun globalSearchSections(): List<Pair<DateFilterOption, List<FootballMatch>>> {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) return emptyList()
+        val quickDaysOrder = listOf(
+            DateFilterOption.TODAY,
+            DateFilterOption.TOMORROW,
+            DateFilterOption.YESTERDAY
+        )
+        val sections = mutableListOf<Pair<DateFilterOption, List<FootballMatch>>>()
+        val seenIds = mutableSetOf<String>()
+
+        quickDaysOrder.forEach { dayOpt ->
+            val pool = (globalSearchMatchesByDate[dayOpt].orEmpty() + rawMatchesFor(dayOpt))
+                .distinctBy { it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" } }
+            val matched = sortMatchesForDay(
+                pool.filter { matchesGlobalQuery(it, q) },
+                dayOpt
+            )
+            if (matched.isNotEmpty()) {
+                matched.forEach { if (it.id.isNotBlank()) seenIds.add(it.id) }
+                sections.add(dayOpt to matched)
+            }
+        }
+
+        if (q.length >= 2) {
+            val extra = upcomingSearchMatches
+                .filter { it.id !in seenIds && matchesGlobalQuery(it, q) }
+                .distinctBy { it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" } }
+            if (extra.isNotEmpty()) {
+                sections.add(DateFilterOption.NEXT_DAYS to sortMatchesForDay(extra, DateFilterOption.NEXT_DAYS))
+            }
+        }
+        return sections
+    }
+
     val filteredMatches: List<FootballMatch>
         get() = filteredMatchesFor(selectedDateOption)
 
@@ -288,14 +346,7 @@ data class MatchesUiState(
             if (q.length < 2) return emptyList()
             val shownIds = filteredMatches.map { it.id }.toSet()
             return upcomingSearchMatches.filter { match ->
-                match.id !in shownIds && (
-                    match.homeTeam.name.contains(q, ignoreCase = true) ||
-                        match.homeTeam.shortName.contains(q, ignoreCase = true) ||
-                        match.awayTeam.name.contains(q, ignoreCase = true) ||
-                        match.awayTeam.shortName.contains(q, ignoreCase = true) ||
-                        match.leagueName.contains(q, ignoreCase = true) ||
-                        match.stageLabel.contains(q, ignoreCase = true)
-                    )
+                match.id !in shownIds && matchesGlobalQuery(match, q)
             }
         }
 
@@ -516,6 +567,7 @@ class FootballViewModel(
     private var liveLoadJob: Job? = null
     private var detailLoadJob: Job? = null
     private var matchesSearchJob: Job? = null
+    private var globalSearchDaysJob: Job? = null
     private var favoritesSearchJob: Job? = null
     private val favoriteCalendarJobs = mutableMapOf<String, Job>()
     private val favoriteAiJobs = mutableMapOf<String, Job>()
@@ -566,6 +618,25 @@ class FootballViewModel(
         return result
     }
 
+    private fun snapshotGlobalSearchQuickDays(sport: SportMode): Map<DateFilterOption, List<FootballMatch>> {
+        val allSlug = SupportedLeagues.allChipFor(sport).slug
+        val quickDays = listOf(DateFilterOption.YESTERDAY, DateFilterOption.TODAY, DateFilterOption.TOMORROW)
+        val result = mutableMapOf<DateFilterOption, List<FootballMatch>>()
+        val currentState = _matchesState.value
+        quickDays.forEach { opt ->
+            val fromAllCache = inMemoryDayCache[dayCacheKey(sport, allSlug, opt)]?.matches.orEmpty()
+            val fromCurrentScope = if (currentState.selectedSport == sport) {
+                currentState.matchesByDate[opt].orEmpty()
+            } else emptyList()
+            val merged = (fromAllCache + fromCurrentScope)
+                .distinctBy { it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" } }
+            if (merged.isNotEmpty()) {
+                result[opt] = merged
+            }
+        }
+        return result
+    }
+
     private fun storeDayInMemory(
         sport: SportMode,
         leagueSlug: String,
@@ -578,14 +649,26 @@ class FootballViewModel(
             fetchedAtMs = System.currentTimeMillis(),
             updatedText = updatedText
         )
-        if (_selectedSport.value == sport && _matchesState.value.selectedLeagueSlug == leagueSlug) {
+        if (_selectedSport.value == sport) {
             _matchesState.update { state ->
+                val isSameLeague = state.selectedLeagueSlug == leagueSlug
                 val isCurrentDate = state.selectedDateOption == dateOption
+                val updatedGlobal = if (state.isGlobalSearchActive && dateOption in setOf(
+                        DateFilterOption.YESTERDAY,
+                        DateFilterOption.TODAY,
+                        DateFilterOption.TOMORROW
+                    )
+                ) {
+                    snapshotGlobalSearchQuickDays(sport)
+                } else {
+                    state.globalSearchMatchesByDate
+                }
                 state.copy(
-                    matches = if (isCurrentDate) matches else state.matches,
-                    matchesByDate = state.matchesByDate + (dateOption to matches),
-                    loadingDates = state.loadingDates - dateOption,
-                    errorByDate = state.errorByDate - dateOption
+                    matches = if (isSameLeague && isCurrentDate) matches else state.matches,
+                    matchesByDate = if (isSameLeague) state.matchesByDate + (dateOption to matches) else state.matchesByDate,
+                    globalSearchMatchesByDate = updatedGlobal,
+                    loadingDates = if (isSameLeague) state.loadingDates - dateOption else state.loadingDates,
+                    errorByDate = if (isSameLeague) state.errorByDate - dateOption else state.errorByDate
                 )
             }
         }
@@ -1003,6 +1086,7 @@ class FootballViewModel(
         liveCenterPollingJob?.cancel()
         instantAlertsJob?.cancel()
         matchesSearchJob?.cancel()
+        globalSearchDaysJob?.cancel()
 
         _selectedSport.value = sport
         hasLoadedLiveForCurrentSport = false
@@ -1021,6 +1105,10 @@ class FootballViewModel(
                 selectedLeagueSlug = defaultAllSlug,
                 selectedStatusFilter = MatchStatusFilter.ALL,
                 searchQuery = "",
+                globalSearchMatchesByDate = emptyMap(),
+                searchMatchedTeams = emptyList(),
+                isSearchingMatchesAndTeams = false,
+                isLoadingGlobalSearchDays = false,
                 matches = cachedForActiveDate.orEmpty(),
                 matchesByDate = cachedScopeMap,
                 loadingDates = if (currentRoute == ROUTE_MATCHES && cachedForActiveDate == null) setOf(activeDateOpt) else emptySet(),
@@ -1293,9 +1381,98 @@ class FootballViewModel(
     }
 
     fun updateSearchQuery(query: String) {
-        _matchesState.update { it.copy(searchQuery = query) }
-        matchesSearchJob?.cancel()
+        val activeSport = _selectedSport.value
+        val allSlug = SupportedLeagues.allChipFor(activeSport).slug
         val trimmed = query.trim()
+
+        _matchesState.update {
+            it.copy(
+                searchQuery = query,
+                globalSearchMatchesByDate = if (trimmed.isNotEmpty()) {
+                    snapshotGlobalSearchQuickDays(activeSport)
+                } else {
+                    emptyMap()
+                }
+            )
+        }
+
+        matchesSearchJob?.cancel()
+        if (trimmed.isEmpty()) {
+            globalSearchDaysJob?.cancel()
+            _matchesState.update {
+                it.copy(
+                    searchMatchedTeams = emptyList(),
+                    isSearchingMatchesAndTeams = false,
+                    isLoadingGlobalSearchDays = false
+                )
+            }
+            return
+        }
+
+        // Asegurar que Ayer, Hoy y Mañana de TODAS las ligas estén disponibles para filtrar en tiempo real
+        val quickDays = listOf(DateFilterOption.YESTERDAY, DateFilterOption.TODAY, DateFilterOption.TOMORROW)
+        val missingAllDays = quickDays.filter { opt ->
+            inMemoryDayCache[dayCacheKey(activeSport, allSlug, opt)] == null
+        }
+        if (missingAllDays.isNotEmpty() && globalSearchDaysJob?.isActive != true) {
+            globalSearchDaysJob = viewModelScope.launch(Dispatchers.IO + safeCoroutineHandler) {
+                _matchesState.update { it.copy(isLoadingGlobalSearchDays = true) }
+                try {
+                    coroutineScope {
+                        missingAllDays.map { opt ->
+                            async {
+                                if (!isActive || _selectedSport.value != activeSport) return@async
+                                val key = dayCacheKey(activeSport, allSlug, opt)
+                                if (inMemoryDayCache[key] != null) return@async
+
+                                val local = if (opt != DateFilterOption.TODAY) {
+                                    runCatching {
+                                        matchesCacheRepository.loadFreshScheduleCache(activeSport, allSlug, opt)
+                                    }.getOrNull()
+                                } else null
+
+                                if (local != null && local.matches.isNotEmpty()) {
+                                    storeDayInMemory(activeSport, allSlug, opt, local.matches, local.savedAtDisplay)
+                                    return@async
+                                }
+
+                                val fetched = runCatching {
+                                    if (activeSport == SportMode.AMERICAN_FOOTBALL) {
+                                        americanRepository.fetchMatches(allSlug, opt)
+                                    } else {
+                                        repository.fetchMatches(allSlug, opt)
+                                    }
+                                }.getOrNull() ?: return@async
+
+                                if (!isActive || _selectedSport.value != activeSport) return@async
+                                if (fetched.isNotEmpty()) {
+                                    runCatching {
+                                        matchesCacheRepository.saveMatches(activeSport, allSlug, opt, fetched)
+                                    }
+                                }
+                                storeDayInMemory(activeSport, allSlug, opt, fetched, nowTimeString())
+                            }
+                        }.forEach { it.await() }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Global search multi-day fetch skipped: ${e.message}")
+                } finally {
+                    if (_selectedSport.value == activeSport) {
+                        _matchesState.update {
+                            it.copy(
+                                globalSearchMatchesByDate = if (it.isGlobalSearchActive) {
+                                    snapshotGlobalSearchQuickDays(activeSport)
+                                } else it.globalSearchMatchesByDate,
+                                isLoadingGlobalSearchDays = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (trimmed.length < 2) {
             _matchesState.update {
                 it.copy(
@@ -1305,20 +1482,37 @@ class FootballViewModel(
             }
             return
         }
-        if (_selectedSport.value != SportMode.SOCCER) return
+
         matchesSearchJob = launchSafe {
             _matchesState.update { it.copy(isSearchingMatchesAndTeams = true) }
-            delay(280)
+            delay(250)
             try {
-                val loadedPool = (_matchesState.value.matches + _liveMatchesState.value.matches).distinctBy { it.id }
-                val teams = repository.searchTeamsWorldwide(trimmed, loadedPool)
-                val upcomingPool = repository.fetchUpcomingPool14Days()
-                _matchesState.update {
-                    it.copy(
-                        searchMatchedTeams = teams,
-                        upcomingSearchMatches = upcomingPool,
-                        isSearchingMatchesAndTeams = false
-                    )
+                if (activeSport == SportMode.AMERICAN_FOOTBALL) {
+                    val nfl = runCatching { americanRepository.fetchLeagueTeams("nfl") }.getOrDefault(emptyList())
+                    val ncaa = runCatching { americanRepository.fetchLeagueTeams("college-football") }.getOrDefault(emptyList())
+                    val teams = (nfl + ncaa).filter {
+                        it.name.contains(trimmed, ignoreCase = true) ||
+                            it.shortName.contains(trimmed, ignoreCase = true)
+                    }.distinctBy { it.teamId }.take(15)
+                    _matchesState.update {
+                        it.copy(
+                            searchMatchedTeams = teams,
+                            isSearchingMatchesAndTeams = false
+                        )
+                    }
+                } else {
+                    val currentGlobalPool = _matchesState.value.globalSearchMatchesByDate.values.flatten()
+                    val loadedPool = (_matchesState.value.matches + _liveMatchesState.value.matches + currentGlobalPool)
+                        .distinctBy { it.id }
+                    val teams = repository.searchTeamsWorldwide(trimmed, loadedPool)
+                    val upcomingPool = repository.fetchUpcomingPool14Days()
+                    _matchesState.update {
+                        it.copy(
+                            searchMatchedTeams = teams,
+                            upcomingSearchMatches = upcomingPool,
+                            isSearchingMatchesAndTeams = false
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2494,7 +2688,8 @@ class FootballViewModel(
             val inMain = state.matches.any { it.id == updated.id }
             val inSearch = state.upcomingSearchMatches.any { it.id == updated.id }
             val inAnyDay = state.matchesByDate.values.any { list -> list.any { it.id == updated.id } }
-            if (!inMain && !inSearch && !inAnyDay) state
+            val inGlobalDay = state.globalSearchMatchesByDate.values.any { list -> list.any { it.id == updated.id } }
+            if (!inMain && !inSearch && !inAnyDay && !inGlobalDay) state
             else state.copy(
                 matches = if (inMain) state.matches.map { if (it.id == updated.id) updated else it } else state.matches,
                 matchesByDate = if (inAnyDay) {
@@ -2503,6 +2698,13 @@ class FootballViewModel(
                     }
                 } else {
                     state.matchesByDate
+                },
+                globalSearchMatchesByDate = if (inGlobalDay) {
+                    state.globalSearchMatchesByDate.mapValues { (_, list) ->
+                        if (list.any { it.id == updated.id }) list.map { if (it.id == updated.id) updated else it } else list
+                    }
+                } else {
+                    state.globalSearchMatchesByDate
                 },
                 upcomingSearchMatches = if (inSearch) state.upcomingSearchMatches.map { if (it.id == updated.id) updated else it } else state.upcomingSearchMatches,
                 lastUpdatedText = nowTimeString()

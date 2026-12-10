@@ -97,9 +97,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.BettingMarketOption
+import com.example.data.ConfirmedKeyStarter
 import com.example.data.EventKind
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
+import com.example.data.TeamRestInfo
+import com.example.data.computeRestInfo
+import com.example.data.confirmedKeyStartersToWatch
 import com.example.data.formatVenueWithOwnership
 import com.example.data.hasConfirmedLineups
 import com.example.data.hasConfirmedStarters
@@ -129,6 +133,7 @@ import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.MatchAiQuickAssistantCard
 import com.example.ui.components.MatchDetailShimmerSkeleton
 import com.example.ui.components.MetricPill
+import com.example.ui.components.PlayerAvatar
 import com.example.ui.components.PlayerComparisonModalSheet
 import com.example.ui.components.PlayerDetailStatCard
 import com.example.ui.components.ProbabilityTriBar
@@ -143,11 +148,13 @@ import com.example.ui.components.resolveAmericanRecordText
 import com.example.ui.components.PreMatchStatisticalCenterCard
 import com.example.ui.share.ForecastShareCardRenderer
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.AmberGoldContainer
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.PitchObsidian
+import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TurfEmerald
@@ -387,6 +394,17 @@ fun MatchDetailScreen(
             return@Column
         }
 
+        val confirmedKeyStarters = remember(
+            match.id,
+            match.homeLineup,
+            match.awayLineup,
+            match.homePlayers,
+            match.awayPlayers,
+            match.featuredPlayers
+        ) {
+            match.confirmedKeyStartersToWatch(maxPerTeam = 3)
+        }
+
         // Scrollable detail body
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -534,6 +552,24 @@ fun MatchDetailScreen(
                             )
                         }
                     }
+                    if (confirmedKeyStarters.isNotEmpty()) {
+                        item(key = "detail_tab0_key_starters", contentType = "key_starters_to_watch") {
+                            KeyStartersToWatchCard(
+                                match = match,
+                                starters = confirmedKeyStarters,
+                                onSelectStarter = { starter ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val hasProfile = (match.homePlayers + match.awayPlayers + match.featuredPlayers)
+                                        .any { it.id == starter.playerId }
+                                    if (hasProfile) {
+                                        playerTeamFilter = 0
+                                        expandedPlayerId = starter.playerId
+                                        selectedTab = 2
+                                    }
+                                }
+                            )
+                        }
+                    }
                     item(key = "detail_tab0_prematch_center", contentType = "prematch_statistical_center") {
                         PreMatchStatisticalCenterCard(
                             match = match,
@@ -571,8 +607,25 @@ fun MatchDetailScreen(
                 }
 
                 2 -> {
-                    // Bajas y Lesionados + Jugadores Destacados + Estadísticas + Partidos Anteriores
+                    // Bajas y Lesionados + Jugadores Clave Titulares + Comparativa Top 3 + Destacados
                     val showCurrentMatch = match.status != MatchStatus.PRE
+                    if (confirmedKeyStarters.isNotEmpty()) {
+                        item(key = "detail_tab2_key_starters", contentType = "key_starters_to_watch") {
+                            KeyStartersToWatchCard(
+                                match = match,
+                                starters = confirmedKeyStarters,
+                                onSelectStarter = { starter ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val hasProfile = (match.homePlayers + match.awayPlayers + match.featuredPlayers)
+                                        .any { it.id == starter.playerId }
+                                    if (hasProfile) {
+                                        playerTeamFilter = 0
+                                        expandedPlayerId = if (expandedPlayerId == starter.playerId) null else starter.playerId
+                                    }
+                                }
+                            )
+                        }
+                    }
                     item(key = "detail_tab2_injuries", contentType = "injuries_section") {
                         InjuriesAndSuspensionsSection(match = match)
                     }
@@ -1006,24 +1059,15 @@ private fun MatchScoreboardHeader(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-                        val rec = resolveAmericanRecordText(match.homeTeam, match.homeStanding)
-                        if (rec.isNotBlank()) {
-                            Text(
-                                text = "Récord $rec",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = TurfEmerald
-                            )
-                        }
-                    } else {
-                        match.homeStanding?.let {
-                            Text(
-                                text = "Pos #${it.rank} (${it.points} pts)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    val homeRest = remember(match.id, match.homeRecentForm, match.dateEpochMs) {
+                        match.computeRestInfo(isHome = true)
                     }
+                    TeamStandingAndRestBlock(
+                        match = match,
+                        isHome = true,
+                        restInfo = homeRest,
+                        accent = TurfEmerald
+                    )
                     Spacer(Modifier.height(6.dp))
                     FavoriteTeamPill(
                         isFavorite = homeIsFav,
@@ -1085,24 +1129,15 @@ private fun MatchScoreboardHeader(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-                        val rec = resolveAmericanRecordText(match.awayTeam, match.awayStanding)
-                        if (rec.isNotBlank()) {
-                            Text(
-                                text = "Récord $rec",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = TacticalCyan
-                            )
-                        }
-                    } else {
-                        match.awayStanding?.let {
-                            Text(
-                                text = "Pos #${it.rank} (${it.points} pts)",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    val awayRest = remember(match.id, match.awayRecentForm, match.dateEpochMs) {
+                        match.computeRestInfo(isHome = false)
                     }
+                    TeamStandingAndRestBlock(
+                        match = match,
+                        isHome = false,
+                        restInfo = awayRest,
+                        accent = TacticalCyan
+                    )
                     Spacer(Modifier.height(6.dp))
                     FavoriteTeamPill(
                         isFavorite = awayIsFav,
@@ -3083,6 +3118,269 @@ private fun ConfirmedTeamStartersCompactBlock(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeamStandingAndRestBlock(
+    match: FootballMatch,
+    isHome: Boolean,
+    restInfo: TeamRestInfo?,
+    accent: Color
+) {
+    val standing = if (isHome) match.homeStanding else match.awayStanding
+    val team = if (isHome) match.homeTeam else match.awayTeam
+    val standingTag = if (isHome) "home_standing_label" else "away_standing_label"
+    val restTag = if (isHome) "home_rest_badge" else "away_rest_badge"
+
+    val standingText = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+        val rec = resolveAmericanRecordText(team, standing)
+        when {
+            standing != null && standing.rank > 0 && rec.isNotBlank() -> "#${standing.rank} · $rec"
+            rec.isNotBlank() -> "Récord $rec"
+            standing != null && standing.rank > 0 -> "#${standing.rank}"
+            else -> ""
+        }
+    } else {
+        standing?.let { "#${it.rank} · ${it.points} pts" }
+            ?: team.recordSummary.takeIf { it.isNotBlank() }.orEmpty()
+    }
+
+    if (standingText.isNotBlank()) {
+        Spacer(Modifier.height(4.dp))
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = accent.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+            modifier = Modifier.testTag(standingTag)
+        ) {
+            Text(
+                text = standingText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = TabularNumFeature
+                ),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            )
+        }
+    }
+
+    if (restInfo != null) {
+        Spacer(Modifier.height(4.dp))
+        val badgeBg = if (restInfo.isShortRest) AmberGoldContainer else CarbonElevated
+        val badgeBorder = if (restInfo.isShortRest) AmberGold.copy(alpha = 0.65f) else BorderSubtle
+        val badgeTextColor = if (restInfo.isShortRest) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = badgeBg,
+            border = BorderStroke(1.dp, badgeBorder),
+            modifier = Modifier.testTag(restTag)
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = restInfo.badgeLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = if (restInfo.isShortRest) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontFeatureSettings = TabularNumFeature
+                    ),
+                    color = badgeTextColor,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (restInfo.isShortRest) {
+                    Text(
+                        text = "${restInfo.daysSinceLastMatch}d desde último juego",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = AmberGold.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyStartersToWatchCard(
+    match: FootballMatch,
+    starters: List<ConfirmedKeyStarter>,
+    onSelectStarter: (ConfirmedKeyStarter) -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("key_starters_to_watch_card"),
+        shape = MaterialTheme.shapes.large,
+        color = CarbonSurface,
+        border = BorderStroke(1.dp, cyberPitchBorderBrush(0.55f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "⭐ Jugadores Clave a Seguir",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                            "Líderes ofensivos confirmados como titulares en el emparrillado"
+                        } else {
+                            "Titulares confirmados con más goles y asistencias de ambos equipos"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = TurfEmeraldContainer,
+                    border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.45f))
+                ) {
+                    Text(
+                        text = "XI Confirmado",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        ),
+                        color = TurfEmerald,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(end = 4.dp),
+                modifier = Modifier.testTag("key_starters_lazy_row")
+            ) {
+                items(
+                    items = starters,
+                    key = { "${it.isHome}_${it.playerId}" },
+                    contentType = { "key_starter_item" }
+                ) { starter ->
+                    val accent = if (starter.isHome) TurfEmerald else TacticalCyan
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CarbonElevated,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .width(178.dp)
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectStarter(starter) }
+                            .testTag("key_starter_card_${starter.playerId}")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PlayerAvatar(
+                                    headshotUrl = starter.headshotUrl,
+                                    name = starter.playerName,
+                                    jersey = starter.jersey,
+                                    accentColor = accent,
+                                    size = 38.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = accent.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = starter.teamShortName,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            ),
+                                            color = accent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = starter.playerName,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val metaLine = buildString {
+                                        if (starter.jersey.isNotBlank()) append("#${starter.jersey}")
+                                        if (starter.position.isNotBlank()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(starter.position)
+                                        }
+                                    }
+                                    if (metaLine.isNotBlank()) {
+                                        Text(
+                                            text = metaLine,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontFeatureSettings = TabularNumFeature
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = PitchObsidian.copy(alpha = 0.72f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.25f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = starter.statSummaryBadge,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFeatureSettings = TabularNumFeature
+                                    ),
+                                    color = accent,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }

@@ -55,17 +55,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
+import com.example.data.computeRestInfo
 import com.example.data.formatVenueWithOwnership
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.TeamRecentFormSummary
 import com.example.ui.theme.AmberGold
+import com.example.ui.theme.AmberGoldContainer
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.PitchObsidian
+import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
@@ -517,14 +520,46 @@ fun MatchQuickPreviewBottomSheet(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val homeRank = match.homeStanding?.let { "#${it.rank}" }
-                                ?: match.homeTeam.recordSummary.takeIf { it.isNotBlank() }
+                            val homeRank = match.homeStanding?.let { st ->
+                                if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                                    "#${st.rank}"
+                                } else {
+                                    "#${st.rank} · ${st.points} pts"
+                                }
+                            } ?: match.homeTeam.recordSummary.takeIf { it.isNotBlank() }
                             if (!homeRank.isNullOrBlank()) {
                                 Text(
                                     text = homeRank,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = TabularNumFeature
+                                    ),
                                     color = TurfEmerald
                                 )
+                            }
+                            val homeRest = remember(match.id, match.homeRecentForm, match.dateEpochMs) {
+                                match.computeRestInfo(isHome = true)
+                            }
+                            if (homeRest != null && homeRest.isShortRest) {
+                                Spacer(Modifier.height(3.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = AmberGoldContainer,
+                                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
+                                    modifier = Modifier.testTag("quick_sheet_home_short_rest")
+                                ) {
+                                    Text(
+                                        text = homeRest.badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = AmberGold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             val isHomeFav = match.homeTeam.id in favoriteTeamIds
@@ -604,14 +639,46 @@ fun MatchQuickPreviewBottomSheet(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val awayRank = match.awayStanding?.let { "#${it.rank}" }
-                                ?: match.awayTeam.recordSummary.takeIf { it.isNotBlank() }
+                            val awayRank = match.awayStanding?.let { st ->
+                                if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                                    "#${st.rank}"
+                                } else {
+                                    "#${st.rank} · ${st.points} pts"
+                                }
+                            } ?: match.awayTeam.recordSummary.takeIf { it.isNotBlank() }
                             if (!awayRank.isNullOrBlank()) {
                                 Text(
                                     text = awayRank,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = TabularNumFeature
+                                    ),
                                     color = TacticalCyan
                                 )
+                            }
+                            val awayRest = remember(match.id, match.awayRecentForm, match.dateEpochMs) {
+                                match.computeRestInfo(isHome = false)
+                            }
+                            if (awayRest != null && awayRest.isShortRest) {
+                                Spacer(Modifier.height(3.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = AmberGoldContainer,
+                                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
+                                    modifier = Modifier.testTag("quick_sheet_away_short_rest")
+                                ) {
+                                    Text(
+                                        text = awayRest.badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = AmberGold,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(6.dp))
                             val isAwayFav = match.awayTeam.id in favoriteTeamIds

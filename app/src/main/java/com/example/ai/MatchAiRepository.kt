@@ -22,6 +22,8 @@ import com.example.data.Top3MatchupBuilder
 import com.example.data.Top3PlayerPair
 import com.example.data.WhatIfSimulationResult
 import com.example.data.americanPosGroup
+import com.example.data.formatKeyStartersForAi
+import com.example.data.formatRestContextForAi
 import com.example.data.formatVenueContextForAi
 import com.example.data.hasConfirmedStarters
 import com.example.data.resolveAmericanPosGroup
@@ -66,7 +68,7 @@ class MatchAiRepository(
         private const val PRE_MATCH_SCENARIOS_SYSTEM_TEXT =
             "Eres el analista estadístico objetivo de TactiQ AI. Responde SIEMPRE en español, en texto plano sin JSON ni llaves ni asteriscos Markdown. " +
                 "Redacta exactamente 3 viñetas (empezando con '• ') que resuman los 3 escenarios con mayor sustento estadístico del partido, en tono estrictamente informativo, claro y objetivo. " +
-                "REGLA ESTRICTA DE DATOS VERIFICADOS: fundamenta únicamente con los momios, probabilidades implícitas, rendimiento separado Local en casa vs Visitante fuera, racha V-E-D, bajas confirmadas, titulares confirmados y localía real provistos en el prompt; nunca inventes jugadores ni resultados previos."
+                "REGLA ESTRICTA DE DATOS VERIFICADOS: fundamenta únicamente con los momios, probabilidades implícitas, tabla, días de descanso, rendimiento separado Local en casa vs Visitante fuera, racha V-E-D, bajas confirmadas, titulares clave confirmados y localía real provistos en el prompt; nunca inventes jugadores ni resultados previos."
 
         private const val CHAT_SYSTEM_TEXT =
             "Eres el asistente táctico y cuantitativo en tiempo real de TactiQ AI. " +
@@ -125,13 +127,13 @@ class MatchAiRepository(
     private val soccerAnalysisSystemText =
         "Eres un analista cuantitativo y táctico de fútbol profesional. " +
             "Respondes siempre en español claro, preciso y objetivo. " +
-            "REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu análisis EXCLUSIVAMENTE en las métricas reales de ESPN provistas en el prompt (tabla, rendimiento separado Local en casa vs. Visitante fuera, racha V-E-D, momios, alineaciones titulares confirmadas, bajas oficiales, H2H y titulares RSS). " +
+            "REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu análisis EXCLUSIVAMENTE en las métricas reales de ESPN provistas en el prompt (tabla, días de descanso, rendimiento separado Local en casa vs. Visitante fuera, racha V-E-D, momios, alineaciones titulares confirmadas, jugadores clave titulares, bajas oficiales, H2H y titulares RSS). " +
             "PROHIBIDO inventar jugadores, alineaciones, lesiones o resultados previos; si las alineaciones titulares aún no han sido confirmadas por ESPN, indícalo explícitamente.\n" +
             "Ejecuta siempre esta metodología sistemática de 4 pasos:\n" +
-            "(a) Diferencial ofensivo/defensivo Local en casa vs. Visitante fuera: contrasta posición en la tabla, localía real del estadio, historial separado del Local en su estadio frente al Visitante fuera (W-D-L, GF/p, GC/p) y tiros al arco.\n" +
-            "(b) Peso táctico de alineaciones titulares confirmadas, bajas oficiales y noticias recientes: evalúa el impacto real del XI titular confirmado (si ya fue publicado) y de los jugadores lesionados/suspendidos reportados.\n" +
+            "(a) Diferencial ofensivo/defensivo Local en casa vs. Visitante fuera y carga física: contrasta posición en la tabla, días de descanso (detectando desgaste por descanso corto < 4 días), localía real del estadio, historial separado del Local en su estadio frente al Visitante fuera (W-D-L, GF/p, GC/p) y tiros al arco.\n" +
+            "(b) Peso táctico de alineaciones titulares confirmadas, jugadores clave, bajas oficiales y noticias recientes: evalúa el impacto real del XI titular confirmado (si ya fue publicado), los líderes de goleo/asistencias titulares y los jugadores lesionados/suspendidos reportados.\n" +
             "(c) Tendencia estadística de goles y córners: analiza los últimos 5 enfrentamientos directos (H2H), tasas de +2.5 goles, Ambos Marcan y promedio reciente de tiros de esquina para estimar 'expectedCorners' y 'expectedFouls'.\n" +
-            "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega porcentajes calibrados (calibratedHomeWinProb + calibratedDrawProb + calibratedAwayWinProb = 100, calibratedOver25Prob para +2.5 goles donde Menos 2.5 = 100 - calibratedOver25Prob, y calibratedBttsProb para Ambos Marcan), lista en 'detectedNewsFactors' 2 a 3 factores reales verificados (bajas, titulares o noticias) más influyentes y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
+            "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega porcentajes calibrados (calibratedHomeWinProb + calibratedDrawProb + calibratedAwayWinProb = 100, calibratedOver25Prob para +2.5 goles donde Menos 2.5 = 100 - calibratedOver25Prob, y calibratedBttsProb para Ambos Marcan), lista en 'detectedNewsFactors' 2 a 3 factores reales verificados (bajas, titulares, descanso corto o noticias) más influyentes y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
 
     private val systemPrompt = content {
         text(soccerAnalysisSystemText)
@@ -140,13 +142,13 @@ class MatchAiRepository(
     private val americanAnalysisSystemText =
         "Eres un analista cuantitativo y coordinador táctico de fútbol americano profesional (NFL y NCAA Football). " +
             "Respondes siempre en español claro, preciso y objetivo. " +
-            "REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu análisis EXCLUSIVAMENTE en los datos reales de ESPN provistos en el prompt (reportes médicos, rendimiento separado Local en casa vs. Visitante fuera, líneas de mercado Spread/O-U, titulares confirmados si existen y titulares RSS). " +
+            "REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu análisis EXCLUSIVAMENTE en los datos reales de ESPN provistos en el prompt (reportes médicos, días de descanso/semana corta, rendimiento separado Local en casa vs. Visitante fuera, líneas de mercado Spread/O-U, titulares confirmados si existen y titulares RSS). " +
             "PROHIBIDO inventar jugadores, lesiones o marcadores previos.\n" +
             "Ejecuta siempre esta metodología táctica de 4 pasos:\n" +
-            "(a) Eficiencia aérea vs. terrestre y diferencial Local en casa vs. Visitante fuera ('offensiveDefensiveDiff'): contrasta yardas por pase e intento aéreo frente a yardas terrestres por acarreo, récord W-L, puntos a favor/en contra del Local en su estadio vs. Visitante fuera y desequilibrio ofensivo-defensivo.\n" +
-            "(b) Reporte de jugadores lesionados, bajas oficiales y noticias recientes ('injuriesImpactNote'): evalúa por unidad y posición a todos los jugadores Fuera (Out), Dudosos (Doubtful) o Cuestionables (Questionable), su peso productivo y las noticias RSS de últimas 48h.\n" +
+            "(a) Eficiencia aérea vs. terrestre, días de descanso y diferencial Local en casa vs. Visitante fuera ('offensiveDefensiveDiff'): contrasta yardas por pase e intento aéreo frente a yardas terrestres por acarreo, récord W-L, descanso desde último partido, puntos a favor/en contra del Local en su estadio vs. Visitante fuera y desequilibrio ofensivo-defensivo.\n" +
+            "(b) Reporte de jugadores lesionados, bajas oficiales y noticias recientes ('injuriesImpactNote'): evalúa por unidad y posición a todos los jugadores Fuera (Out), Dudosos (Doubtful) o Cuestionables (Questionable), titulares ofensivos clave y las noticias RSS de últimas 48h.\n" +
             "(c) Efectividad en 3ra oportunidad, Zona Roja y Diferencial de Turnovers ('goalsCornersTrendNote'): analiza el % de conversión en 3er down, eficiencia de touchdowns en Zona Roja, diferencial de entregas de balón (turnovers / intercepciones / fumbles), tendencia Over/Under y H2H; usa 'expectedCorners' para Castigos y Yardas proyectadas y 'expectedFouls' para Turnovers estimados.\n" +
-            "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega calibratedHomeWinProb + calibratedAwayWinProb = 100 (calibratedDrawProb = 0), calibratedOver25Prob para Altas de Puntos (+44.5 / línea O/U), calibratedBttsProb para Spread Local -3.5, lista en 'detectedNewsFactors' 2 a 3 bajas médicas o noticias reales influyentes y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
+            "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega calibratedHomeWinProb + calibratedAwayWinProb = 100 (calibratedDrawProb = 0), calibratedOver25Prob para Altas de Puntos (+44.5 / línea O/U), calibratedBttsProb para Spread Local -3.5, lista en 'detectedNewsFactors' 2 a 3 bajas médicas, descanso corto o noticias reales influyentes y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
 
     private val americanSystemPrompt = content {
         text(americanAnalysisSystemText)
@@ -715,6 +717,10 @@ class MatchAiRepository(
         match.awayStanding?.let { a ->
             sb.appendLine("Tabla Visitante (${match.awayTeam.shortName}): Pos #${a.rank}, ${a.wins}G-${a.draws}E-${a.losses}P, GF ${String.format(Locale.US, "%.2f", a.goalsForPerGame)}/p, GC ${String.format(Locale.US, "%.2f", a.goalsAgainstPerGame)}/p, ${a.points} pts")
         }
+        val scenariosRestContext = match.formatRestContextForAi()
+        if (scenariosRestContext.isNotBlank()) {
+            sb.appendLine(scenariosRestContext)
+        }
 
         match.homeRecentForm?.let { hf ->
             val splitNote = hf.homeSplit?.let {
@@ -740,8 +746,12 @@ class MatchAiRepository(
         sb.appendLine("Bajas oficiales ${match.homeTeam.shortName}: $homeInj")
         sb.appendLine("Bajas oficiales ${match.awayTeam.shortName}: $awayInj")
         sb.appendLine(formatConfirmedLineupsForAi(match))
+        val scenariosKeyStarters = match.formatKeyStartersForAi()
+        if (scenariosKeyStarters.isNotBlank()) {
+            sb.appendLine(scenariosKeyStarters)
+        }
         sb.appendLine("Modelo Poisson base: 1X2 ${match.prediction.homeWinProb}%/${match.prediction.drawProb}%/${match.prediction.awayWinProb}%, Over 2.5 ${match.prediction.over25Prob}%, BTTS ${match.prediction.bttsProb}%.")
-        sb.appendLine("REGLA ESTRICTA DE DATOS VERIFICADOS: basa las 3 viñetas ÚNICAMENTE en los momios, métricas reales, splits Local/Visita, bajas oficiales y titulares provistos arriba; NO inventes jugadores, bajas ni resultados previos. Entrega exactamente 3 viñetas claras en español (cada una iniciando con '• '): 1) Escenario principal de resultado (1X2 o doble oportunidad), 2) Escenario en línea de goles (Altas/Bajas), 3) Escenario de Ambos Anotan (BTTS) o hándicap/factor cancha.")
+        sb.appendLine("REGLA ESTRICTA DE DATOS VERIFICADOS: basa las 3 viñetas ÚNICAMENTE en los momios, métricas reales, tabla, días de descanso, splits Local/Visita, bajas oficiales y titulares provistos arriba; NO inventes jugadores, bajas ni resultados previos. Entrega exactamente 3 viñetas claras en español (cada una iniciando con '• '): 1) Escenario principal de resultado (1X2 o doble oportunidad), 2) Escenario en línea de goles (Altas/Bajas), 3) Escenario de Ambos Anotan (BTTS) o hándicap/factor cancha y desgaste.")
         return sb.toString()
     }
 
@@ -754,8 +764,16 @@ class MatchAiRepository(
         sb.appendLine(match.formatVenueContextForAi())
         sb.appendLine("Marcador actual: ${match.homeTeam.shortName} ${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0} ${match.awayTeam.shortName}")
         sb.appendLine("Estado / Minuto / Reloj: ${match.statusDetail} ($clock)")
+        val liveRestContext = match.formatRestContextForAi()
+        if (liveRestContext.isNotBlank()) {
+            sb.appendLine(liveRestContext)
+        }
         if (match.homeLineup.hasConfirmedStarters() || match.awayLineup.hasConfirmedStarters()) {
             sb.appendLine(formatConfirmedLineupsForAi(match))
+        }
+        val liveKeyStarters = match.formatKeyStartersForAi()
+        if (liveKeyStarters.isNotBlank()) {
+            sb.appendLine(liveKeyStarters)
         }
         if (match.homeInjuries.isNotEmpty() || match.awayInjuries.isNotEmpty()) {
             val hInj = match.homeInjuries.take(4).joinToString(", ") { "${it.playerName} (${it.status.label})" }.ifBlank { "Ninguna" }
@@ -1436,6 +1454,10 @@ class MatchAiRepository(
         } ?: if (match.awayTeam.recordSummary.isNotBlank()) {
             sb.appendLine("Récord Visitante: ${match.awayTeam.recordSummary}, Forma: ${match.awayTeam.form}")
         } else Unit
+        val soccerRestContext = match.formatRestContextForAi()
+        if (soccerRestContext.isNotBlank()) {
+            sb.appendLine(soccerRestContext)
+        }
 
         // 2. Rendimiento reciente multicompetición (últimos 5 partidos en liga doméstica y copas + splits Local/Visita)
         match.homeRecentForm?.let { hf ->
@@ -1517,6 +1539,10 @@ class MatchAiRepository(
         sb.appendLine("Bajas/Lesionados/Suspendidos ${match.homeTeam.shortName}: ${formatInjuries(match.homeInjuries, match.homePlayers)}")
         sb.appendLine("Bajas/Lesionados/Suspendidos ${match.awayTeam.shortName}: ${formatInjuries(match.awayInjuries, match.awayPlayers)}")
         sb.appendLine(formatConfirmedLineupsForAi(match))
+        val soccerKeyStarters = match.formatKeyStartersForAi()
+        if (soccerKeyStarters.isNotBlank()) {
+            sb.appendLine(soccerKeyStarters)
+        }
 
         if (recentNews.isNotEmpty()) {
             sb.appendLine("Noticias RSS recientes de ESPN (últimas 48 horas sobre los equipos):")
@@ -1589,6 +1615,10 @@ class MatchAiRepository(
         match.awayStanding?.let { a ->
             sb.appendLine("Tabla Visitante (${match.awayTeam.shortName}): Pos #${a.rank}, ${a.wins}G-${a.losses}P-${a.draws}E, PF ${a.goalsFor} (${String.format(Locale.US, "%.1f", a.goalsForPerGame)} pts/p), PC ${a.goalsAgainst} (${String.format(Locale.US, "%.1f", a.goalsAgainstPerGame)} pts/p)")
         }
+        val nflRestContext = match.formatRestContextForAi()
+        if (nflRestContext.isNotBlank()) {
+            sb.appendLine(nflRestContext)
+        }
 
         match.homeRecentForm?.let { hf ->
             val scores = hf.matches.joinToString(", ") { "${it.teamGoals}-${it.opponentGoals} vs ${it.opponentName}" }
@@ -1630,6 +1660,10 @@ class MatchAiRepository(
         sb.appendLine("Reporte Médico / Lesionados ${match.homeTeam.shortName}: ${formatNflInjuries(match.homeInjuries, match.homePlayers)}")
         sb.appendLine("Reporte Médico / Lesionados ${match.awayTeam.shortName}: ${formatNflInjuries(match.awayInjuries, match.awayPlayers)}")
         sb.appendLine(formatConfirmedLineupsForAi(match))
+        val nflKeyStarters = match.formatKeyStartersForAi()
+        if (nflKeyStarters.isNotBlank()) {
+            sb.appendLine(nflKeyStarters)
+        }
 
         val p = match.prediction
         val em = p.expandedMarkets

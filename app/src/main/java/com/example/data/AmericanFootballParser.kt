@@ -1066,7 +1066,8 @@ internal object AmericanFootballParser {
             if (ourScore < 0 || oppScore < 0) continue
 
             val dateIso = ev.optString("date")
-            val (_, dateDisplay) = formatLocal(dateIso, 0L)
+            val epochMs = LocalDateWindowHelper.parseUtcIsoToEpochMillis(dateIso) ?: 0L
+            val (_, dateDisplay) = formatLocal(dateIso, epochMs)
             val oppTeam = oppComp.optJSONObject("team")
             val oppName = oppTeam?.optString("shortDisplayName").orEmpty().ifBlank { oppTeam?.optString("displayName").orEmpty() }
             val oppLogo = oppTeam?.optJSONArray("logos")?.optJSONObject(0)?.optString("href").orEmpty()
@@ -1085,12 +1086,15 @@ internal object AmericanFootballParser {
                     teamGoals = ourScore,
                     opponentGoals = oppScore,
                     resultLetter = letter,
-                    competitionName = root.optJSONObject("team")?.optString("standingSummary").orEmpty()
+                    competitionName = root.optJSONObject("team")?.optString("standingSummary").orEmpty(),
+                    dateIso = dateIso
                 )
             )
         }
 
-        val last5 = recent.takeLast(5).reversed()
+        val last5 = recent
+            .sortedByDescending { LocalDateWindowHelper.parseUtcIsoToEpochMillis(it.dateIso) ?: 0L }
+            .take(5)
         if (last5.isEmpty()) return null
         val totalF = last5.sumOf { it.teamGoals }
         val totalA = last5.sumOf { it.opponentGoals }
