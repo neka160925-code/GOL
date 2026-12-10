@@ -59,6 +59,7 @@ import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
+import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
@@ -692,7 +693,7 @@ fun HomeAwayMarketTrendsSection(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Tendencias Local vs. Visitante",
+                        text = "Forma Separada: Local en Casa vs. Visita Fuera",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -701,7 +702,7 @@ fun HomeAwayMarketTrendsSection(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = if (!showOppositeVenue) {
-                    "${match.homeTeam.shortName} jugando EN CASA vs. ${match.awayTeam.shortName} jugando FUERA"
+                    "${match.homeTeam.shortName} jugando EN SU ESTADIO vs. ${match.awayTeam.shortName} jugando FUERA DE CASA"
                 } else {
                     "Condición inversa: ${match.homeTeam.shortName} de visita vs. ${match.awayTeam.shortName} en casa"
                 },
@@ -815,9 +816,12 @@ private fun VenueSplitCard(
                 )
             } else {
                 Text(
-                    text = "${split.matchCount} PJ • ${split.wins}G-${split.draws}E-${split.losses}P",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "${split.matchCount} PJ • ${split.wins}V - ${split.draws}E - ${split.losses}D",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = TabularNumFeature
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = if (isAmericanFootball) {
@@ -825,8 +829,11 @@ private fun VenueSplitCard(
                     } else {
                         "Prom. GF ${split.avgGoalsFor} | GC ${split.avgGoalsAgainst}"
                     },
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = TabularNumFeature
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(8.dp))
                 if (isAmericanFootball) {

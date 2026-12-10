@@ -896,7 +896,11 @@ class FootballRepository {
         )
     }
 
-    suspend fun fetchMatchDetail(leagueSlug: String, eventId: String): FootballMatch? = withContext(Dispatchers.IO) {
+    suspend fun fetchMatchDetail(
+        leagueSlug: String,
+        eventId: String,
+        forceRefresh: Boolean = false
+    ): FootballMatch? = withContext(Dispatchers.IO) {
         val standings = runCatching { fetchStandings(leagueSlug) }.getOrDefault(emptyList())
         val url = "$BASE_SITE_URL/$leagueSlug/summary?event=$eventId"
         val body = executeGet(url, forceNetwork = true)
@@ -928,28 +932,35 @@ class FootballRepository {
             val currentRostersArr = root.optJSONArray("rosters")
             val homeInjKey = "${effectiveSlug}_${parsed.homeTeam.id}"
             val awayInjKey = "${effectiveSlug}_${parsed.awayTeam.id}"
+            val refreshInjuriesFromNetwork = forceRefresh || parsed.status == MatchStatus.PRE
             val homeInjDef = async(Dispatchers.IO) {
-                val extraJson = teamInjuriesCache[homeInjKey] ?: runCatching {
-                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.homeTeam.id}?enable=injuries")
+                val extraJson = if (!refreshInjuriesFromNetwork) {
+                    teamInjuriesCache[homeInjKey]
+                } else null
+                val resolvedExtra = extraJson ?: runCatching {
+                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.homeTeam.id}?enable=injuries", forceNetwork = refreshInjuriesFromNetwork)
                 }.getOrNull()?.also { teamInjuriesCache[homeInjKey] = it }
                 parseTeamInjuries(
                     root = root,
                     teamId = parsed.homeTeam.id,
                     teamName = parsed.homeTeam.shortName,
                     isHome = true,
-                    teamExtraJson = extraJson
+                    teamExtraJson = resolvedExtra
                 )
             }
             val awayInjDef = async(Dispatchers.IO) {
-                val extraJson = teamInjuriesCache[awayInjKey] ?: runCatching {
-                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}?enable=injuries")
+                val extraJson = if (!refreshInjuriesFromNetwork) {
+                    teamInjuriesCache[awayInjKey]
+                } else null
+                val resolvedExtra = extraJson ?: runCatching {
+                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}?enable=injuries", forceNetwork = refreshInjuriesFromNetwork)
                 }.getOrNull()?.also { teamInjuriesCache[awayInjKey] = it }
                 parseTeamInjuries(
                     root = root,
                     teamId = parsed.awayTeam.id,
                     teamName = parsed.awayTeam.shortName,
                     isHome = false,
-                    teamExtraJson = extraJson
+                    teamExtraJson = resolvedExtra
                 )
             }
             val homePlayersDef = async(Dispatchers.IO) {
@@ -1412,6 +1423,7 @@ class FootballRepository {
         val statusDetail = translateStatusDetail(status, rawDetail, clockDisplay, localTime)
 
         val venue = comp.optJSONObject("venue")?.optString("fullName").orEmpty()
+        val isNeutralSite = comp.optBoolean("neutralSite", false)
         val competitors = comp.optJSONArray("competitors") ?: return null
         if (competitors.length() < 2) return null
 
@@ -1432,7 +1444,10 @@ class FootballRepository {
 
         val stats = parseCompetitorStats(homeComp, awayComp)
         val events = parseCompetitionDetails(comp.optJSONArray("details"), homeTeam.id)
-        val oddsDetails = comp.optJSONArray("odds")?.optJSONObject(0)?.optString("details").orEmpty()
+        val oddsArray = comp.optJSONArray("odds")
+        val oddsDetails = oddsArray?.optJSONObject(0)?.optString("details").orEmpty()
+        val marketOdds = EspnMarketOddsParser.parse(odds = oddsArray, isAmericanFootball = false)
+        val overUnderLine = marketOdds?.overUnderLine?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()
 
         val (stageLabel, isKnockoutStage) = extractKnockoutStage(ev = ev, comp = comp, header = null)
         val (resolvedLeagueSlug, resolvedLeagueName) = resolveEventLeague(
@@ -1465,12 +1480,15 @@ class FootballRepository {
             clockDisplay = if (clockDisplay.isNotBlank()) clockDisplay else "${currentMinute}'",
             currentMinute = currentMinute,
             venue = venue,
+            isNeutralSite = isNeutralSite,
             homeTeam = homeTeam,
             awayTeam = awayTeam,
             stats = stats,
             events = events,
             prediction = pred,
             oddsDetails = oddsDetails,
+            overUnderLine = overUnderLine,
+            marketOdds = marketOdds,
             stageLabel = stageLabel,
             isKnockoutStage = isKnockoutStage
         )
@@ -1555,13 +1573,23 @@ class FootballRepository {
         // Game info
         val gameInfo = root.optJSONObject("gameInfo")
         val venue = gameInfo?.optJSONObject("venue")?.optString("fullName").orEmpty()
+            .ifBlank { comp.optJSONObject("venue")?.optString("fullName").orEmpty() }
+        val isNeutralSite = comp.optBoolean("neutralSite", false) ||
+            (gameInfo?.optBoolean("neutralSite", false) == true)
         val attendance = gameInfo?.optInt("attendance", 0) ?: 0
         val referee = gameInfo?.optJSONArray("officials")?.optJSONObject(0)?.optString("displayName").orEmpty()
 
-        // ESPN Predictor if present
+        // ESPN Predictor & Market Odds (pickcenter / odds)
         val predictor = root.optJSONObject("predictor")
         val espnHome = predictor?.optJSONObject("homeTeam")?.optDouble("gameProjection")?.takeIf { !it.isNaN() }
         val espnAway = predictor?.optJSONObject("awayTeam")?.optDouble("gameProjection")?.takeIf { !it.isNaN() }
+        val marketOdds = EspnMarketOddsParser.parse(
+            pickcenter = root.optJSONArray("pickcenter"),
+            odds = root.optJSONArray("odds") ?: comp.optJSONArray("odds"),
+            isAmericanFootball = false
+        )
+        val summaryOddsDetails = marketOdds?.spreadDetails.orEmpty()
+        val summaryOverUnder = marketOdds?.overUnderLine?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()
 
         val homeRow = standings.find { it.teamId == homeTeam.id || it.teamName.equals(homeTeam.name, true) }
         val awayRow = standings.find { it.teamId == awayTeam.id || it.teamName.equals(awayTeam.name, true) }
@@ -1591,6 +1619,7 @@ class FootballRepository {
             clockDisplay = if (clockDisplay.isNotBlank()) clockDisplay else "${currentMinute}'",
             currentMinute = currentMinute,
             venue = venue,
+            isNeutralSite = isNeutralSite,
             homeTeam = homeTeam,
             awayTeam = awayTeam,
             stats = stats,
@@ -1604,6 +1633,9 @@ class FootballRepository {
             attendance = attendance,
             espnHomeProjection = espnHome,
             espnAwayProjection = espnAway,
+            oddsDetails = summaryOddsDetails,
+            overUnderLine = summaryOverUnder,
+            marketOdds = marketOdds,
             stageLabel = stageLabel,
             isKnockoutStage = isKnockoutStage
         )
@@ -1988,17 +2020,28 @@ class FootballRepository {
         for (i in 0 until details.length()) {
             val d = details.optJSONObject(i) ?: continue
             val clock = d.optJSONObject("clock")
-            val minDisp = clock?.optString("displayValue").orEmpty().ifBlank { "0'" }
-            val minVal = extractMinute(minDisp, clock?.optDouble("value", 0.0) ?: 0.0)
+            val rawMinDisp = clock?.optString("displayValue").orEmpty().trim()
+            val minVal = extractMinute(rawMinDisp, clock?.optDouble("value", 0.0) ?: 0.0)
+            val minDisp = when {
+                rawMinDisp.contains("'") -> rawMinDisp
+                rawMinDisp.isNotBlank() && rawMinDisp.all { it.isDigit() || it == '+' } -> "$rawMinDisp'"
+                rawMinDisp.isNotBlank() -> rawMinDisp
+                minVal > 0 -> "${minVal}'"
+                else -> "0'"
+            }
             val teamId = d.optJSONObject("team")?.optString("id").orEmpty()
+                .ifBlank { d.optString("teamId") }
             val isHome = teamId == homeId
 
             val typeText = d.optJSONObject("type")?.optString("text").orEmpty()
-            val isGoal = d.optBoolean("scoringPlay", false)
-            val isYellow = d.optBoolean("yellowCard", false)
-            val isRed = d.optBoolean("redCard", false)
-            val isPenalty = d.optBoolean("penaltyKick", false)
-            val isOwnGoal = d.optBoolean("ownGoal", false)
+            val typeLower = typeText.lowercase(Locale.US)
+            val isOwnGoal = d.optBoolean("ownGoal", false) || "own goal" in typeLower
+            val isPenalty = d.optBoolean("penaltyKick", false) || "penalty" in typeLower
+            val isGoal = d.optBoolean("scoringPlay", false) && "missed" !in typeLower && "saved" !in typeLower
+            val isRed = d.optBoolean("redCard", false) ||
+                "red card" in typeLower ||
+                "second yellow" in typeLower
+            val isYellow = d.optBoolean("yellowCard", false) && !isRed
 
             val kind = when {
                 isOwnGoal -> EventKind.OWN_GOAL
@@ -2009,10 +2052,10 @@ class FootballRepository {
                 else -> classifyEventText(typeText)
             }
 
-            val player = d.optJSONArray("athletesInvolved")
-                ?.optJSONObject(0)
-                ?.optString("displayName")
-                .orEmpty()
+            val athlete = d.optJSONArray("athletesInvolved")?.optJSONObject(0)
+            val player = athlete?.optString("displayName").orEmpty()
+                .ifBlank { athlete?.optString("shortName").orEmpty() }
+                .ifBlank { athlete?.optString("fullName").orEmpty() }
 
             val detail = translateEventType(kind, typeText)
             list.add(
@@ -2024,7 +2067,13 @@ class FootballRepository {
                     teamId = teamId,
                     isHome = isHome,
                     playerName = player,
-                    detailText = detail
+                    detailText = detail,
+                    isKeyEvent = kind in setOf(
+                        EventKind.GOAL,
+                        EventKind.PENALTY_GOAL,
+                        EventKind.OWN_GOAL,
+                        EventKind.RED_CARD
+                    )
                 )
             )
         }
@@ -2281,27 +2330,39 @@ class FootballRepository {
             val teamObj = r.optJSONObject("team")
             val tId = teamObj?.optString("id").orEmpty()
             val tName = teamObj?.optString("shortDisplayName").orEmpty().ifBlank { teamObj?.optString("displayName").orEmpty() }
-            val formation = r.optString("formation")
+            val formation = r.optString("formation").trim()
             val rosterArr = r.optJSONArray("roster") ?: continue
 
             val players = mutableListOf<LineupPlayer>()
             for (j in 0 until rosterArr.length()) {
                 val p = rosterArr.optJSONObject(j) ?: continue
                 val athlete = p.optJSONObject("athlete") ?: continue
-                val pName = athlete.optString("displayName").ifBlank { athlete.optString("shortName") }
+                val pName = athlete.optString("displayName")
+                    .ifBlank { athlete.optString("shortName") }
+                    .ifBlank { athlete.optString("fullName") }
                 val jersey = p.optString("jersey")
                 val pos = p.optJSONObject("position")?.optString("abbreviation").orEmpty()
+                    .ifBlank { athlete.optJSONObject("position")?.optString("abbreviation").orEmpty() }
                 val starter = p.optBoolean("starter", false)
                 if (pName.isNotBlank()) {
                     players.add(LineupPlayer(pName, jersey, pos, starter))
                 }
             }
 
-            val lineup = TeamLineup(tId, tName, formation, players)
-            if (tId == homeId || (r.optString("homeAway") == "home")) {
-                homeLineup = lineup
-            } else {
-                awayLineup = lineup
+            if (players.isNotEmpty() || formation.isNotBlank()) {
+                val hasOfficialStarters = players.any { it.isStarter }
+                val lineup = TeamLineup(
+                    teamId = tId,
+                    teamName = tName,
+                    formation = formation,
+                    players = players,
+                    isConfirmedOfficial = hasOfficialStarters
+                )
+                if (tId == homeId || (r.optString("homeAway") == "home")) {
+                    homeLineup = lineup
+                } else {
+                    awayLineup = lineup
+                }
             }
         }
         return homeLineup to awayLineup
@@ -2664,9 +2725,9 @@ class FootballRepository {
         val n = matches.size.toDouble()
         val gf = matches.sumOf { it.teamGoals }
         val gc = matches.sumOf { it.opponentGoals }
-        val wins = matches.count { it.resultLetter == "G" }
-        val draws = matches.count { it.resultLetter == "E" }
-        val losses = matches.count { it.resultLetter == "P" }
+        val wins = matches.count { it.teamGoals > it.opponentGoals }
+        val draws = matches.count { it.teamGoals == it.opponentGoals }
+        val losses = matches.count { it.teamGoals < it.opponentGoals }
         val over15 = matches.count { it.teamGoals + it.opponentGoals >= 2 }
         val over25 = matches.count { it.teamGoals + it.opponentGoals >= 3 }
         val btts = matches.count { it.teamGoals > 0 && it.opponentGoals > 0 }

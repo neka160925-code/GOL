@@ -37,6 +37,7 @@ internal object AmericanFootballParser {
         val statusDetail = translateNflStatus(status, period, rawDetail, clockDisplay, localTime)
 
         val venue = comp.optJSONObject("venue")?.optString("fullName").orEmpty()
+        val isNeutralSite = comp.optBoolean("neutralSite", false)
         val competitors = comp.optJSONArray("competitors") ?: return null
         if (competitors.length() < 2) return null
 
@@ -62,11 +63,13 @@ internal object AmericanFootballParser {
             homeAbbr = homeTeam.abbreviation,
             awayAbbr = awayTeam.abbreviation
         )
+        val oddsArr = comp.optJSONArray("odds")
         val (oddsDetails, spreadLine, overUnderLine) = extractOddsLines(
-            oddsArr = comp.optJSONArray("odds"),
+            oddsArr = oddsArr,
             homeAbbr = homeTeam.abbreviation,
             awayAbbr = awayTeam.abbreviation
         )
+        val marketOdds = EspnMarketOddsParser.parse(odds = oddsArr, isAmericanFootball = true)
         val (stageLabel, isKnockout) = extractPlayoffStage(ev, comp, null)
 
         val pred = AmericanFootballPredictionEngine.calculatePrediction(
@@ -93,12 +96,14 @@ internal object AmericanFootballParser {
             clockDisplay = if (clockDisplay.isNotBlank()) "Q$period $clockDisplay" else "${elapsedMinutes}'",
             currentMinute = elapsedMinutes,
             venue = venue,
+            isNeutralSite = isNeutralSite,
             homeTeam = homeTeam,
             awayTeam = awayTeam,
             prediction = pred,
             oddsDetails = oddsDetails,
             spreadLine = spreadLine,
             overUnderLine = overUnderLine,
+            marketOdds = marketOdds,
             stageLabel = stageLabel,
             isKnockoutStage = isKnockout,
             sport = SportMode.AMERICAN_FOOTBALL,
@@ -156,6 +161,9 @@ internal object AmericanFootballParser {
 
         val gameInfo = root.optJSONObject("gameInfo")
         val venue = gameInfo?.optJSONObject("venue")?.optString("fullName").orEmpty()
+            .ifBlank { comp.optJSONObject("venue")?.optString("fullName").orEmpty() }
+        val isNeutralSite = comp.optBoolean("neutralSite", false) ||
+            (gameInfo?.optBoolean("neutralSite", false) == true)
         val attendance = gameInfo?.optInt("attendance", 0) ?: 0
         val referee = gameInfo?.optJSONArray("officials")?.optJSONObject(0)?.optString("displayName").orEmpty()
         val oddsSource = root.optJSONArray("pickcenter")
@@ -165,6 +173,11 @@ internal object AmericanFootballParser {
             oddsArr = oddsSource,
             homeAbbr = homeTeam.abbreviation,
             awayAbbr = awayTeam.abbreviation
+        )
+        val marketOdds = EspnMarketOddsParser.parse(
+            pickcenter = root.optJSONArray("pickcenter"),
+            odds = root.optJSONArray("odds") ?: comp.optJSONArray("odds"),
+            isAmericanFootball = true
         )
 
         val stats = parseBoxscoreTeamStats(root.optJSONObject("boxscore"), homeTeam.id, awayTeam.id)
@@ -196,6 +209,7 @@ internal object AmericanFootballParser {
             clockDisplay = if (clockDisplay.isNotBlank()) "Q$period $clockDisplay" else "${elapsedMinutes}'",
             currentMinute = elapsedMinutes,
             venue = venue,
+            isNeutralSite = isNeutralSite,
             homeTeam = homeTeam,
             awayTeam = awayTeam,
             stats = stats,
@@ -208,6 +222,7 @@ internal object AmericanFootballParser {
             oddsDetails = oddsDetails,
             spreadLine = spreadLine,
             overUnderLine = overUnderLine,
+            marketOdds = marketOdds,
             stageLabel = stageLabel,
             isKnockoutStage = isKnockout,
             sport = SportMode.AMERICAN_FOOTBALL,

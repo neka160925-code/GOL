@@ -96,9 +96,10 @@ class MatchAlertNotifier(context: Context) {
 
         for (match in matches) {
             val isBellWatched = match.id in prefs.scheduledAlertMatchIds || match.id in watchedMetaIds
+            val isFavoriteTeamMatch = match.homeTeam.id in prefs.favoriteTeamIds ||
+                match.awayTeam.id in prefs.favoriteTeamIds
             val isWatched = isBellWatched ||
-                match.homeTeam.id in prefs.favoriteTeamIds ||
-                match.awayTeam.id in prefs.favoriteTeamIds ||
+                isFavoriteTeamMatch ||
                 match.leagueSlug in prefs.favoriteLeagueSlugs
 
             val homeScore = match.homeTeam.score ?: 0
@@ -116,43 +117,48 @@ class MatchAlertNotifier(context: Context) {
             )
             snapshots[match.id] = current
 
-            if (prefs.notificationsEnabled && hasNotificationPermission()) {
+            val canNotify = hasNotificationPermission() && (prefs.notificationsEnabled || isFavoriteTeamMatch)
+            if (canNotify) {
                 if (prev != null && isWatched) {
                     // 1. Inicio del partido
                     if (prefs.notifyKickoff && prev.status == MatchStatus.PRE && match.status == MatchStatus.LIVE) {
+                        val favPrefix = if (isFavoriteTeamMatch) "⭐ " else ""
                         postAlert(
                             notificationId = (match.id.hashCode() * 31) + 1,
-                            title = "⏱️ ¡Inició el partido! • ${match.leagueName}",
+                            title = "${favPrefix}⏱️ ¡Inició el partido! • ${match.leagueName}",
                             body = "${match.homeTeam.shortName} vs ${match.awayTeam.shortName} ya está en juego."
                         )
                     }
 
-                    // 2. Gol, Touchdown o cambio de marcador
+                    // 2. Gol, Touchdown o cambio de marcador (prioridad inmediata en equipos favoritos ⭐)
                     val isActiveOrJustEnded = match.status == MatchStatus.LIVE ||
                         (prev.status == MatchStatus.LIVE && match.status == MatchStatus.POST)
                     if (prefs.notifyGoals && isActiveOrJustEnded && (homeScore != prev.homeScore || awayScore != prev.awayScore)) {
                         val scoreIncreased = homeScore > prev.homeScore || awayScore > prev.awayScore
+                        val favPrefix = if (isFavoriteTeamMatch) "⭐ " else ""
+                        val clockTag = match.clockDisplay.ifBlank { match.statusDetail }
                         val title = if (scoreIncreased) {
                             val isHomeScoring = homeScore > prev.homeScore
                             val scorerSide = if (isHomeScoring) match.homeTeam.shortName else match.awayTeam.shortName
                             if (match.sport == SportMode.AMERICAN_FOOTBALL) {
                                 val delta = if (isHomeScoring) homeScore - prev.homeScore else awayScore - prev.awayScore
                                 when {
-                                    delta >= 6 -> "🏈 ¡TOUCHDOWN de $scorerSide! (${match.statusDetail})"
-                                    delta == 3 -> "🏈 ¡Gol de Campo de $scorerSide! (${match.statusDetail})"
-                                    delta == 2 -> "🏈 ¡Puntos de $scorerSide! (${match.statusDetail})"
-                                    else -> "🏈 ¡Anotación de $scorerSide! (${match.statusDetail})"
+                                    delta >= 6 -> "${favPrefix}🏈 ¡TOUCHDOWN de $scorerSide! ($clockTag)"
+                                    delta == 3 -> "${favPrefix}🏈 ¡Gol de Campo de $scorerSide! ($clockTag)"
+                                    delta == 2 -> "${favPrefix}🏈 ¡Puntos de $scorerSide! ($clockTag)"
+                                    else -> "${favPrefix}🏈 ¡Anotación de $scorerSide! ($clockTag)"
                                 }
                             } else {
-                                "⚽ ¡GOL de $scorerSide! (${match.statusDetail})"
+                                "${favPrefix}⚽ ¡GOL de $scorerSide! ($clockTag)"
                             }
                         } else {
-                            "🔄 Cambio de marcador • ${match.statusDetail}"
+                            "${favPrefix}🔄 Cambio de marcador • $clockTag"
                         }
+                        val scoreAlertId = (match.id.hashCode() * 31) + 20 + (homeScore * 7) + awayScore
                         postAlert(
-                            notificationId = (match.id.hashCode() * 31) + 2,
+                            notificationId = scoreAlertId,
                             title = title,
-                            body = "${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName} (${match.leagueName})"
+                            body = "${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName} · ${match.leagueName}"
                         )
                     }
 

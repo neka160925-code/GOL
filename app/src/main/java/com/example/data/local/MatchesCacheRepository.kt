@@ -7,11 +7,14 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.DateFilterOption
+import com.example.data.EventKind
 import com.example.data.ExpandedMarkets
 import com.example.data.FootballMatch
 import com.example.data.GridironSituation
 import com.example.data.LocalDateWindowHelper
+import com.example.data.MatchEvent
 import com.example.data.MatchPrediction
+import com.example.data.MatchStatItem
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.StandingRow
@@ -235,6 +238,7 @@ class MatchesCacheRepository(private val context: Context) {
         put("clockDisplay", m.clockDisplay)
         put("currentMinute", m.currentMinute)
         put("venue", m.venue)
+        put("isNeutralSite", m.isNeutralSite)
         put("oddsDetails", m.oddsDetails)
         put("spreadLine", m.spreadLine)
         put("overUnderLine", m.overUnderLine)
@@ -260,6 +264,59 @@ class MatchesCacheRepository(private val context: Context) {
                     put("isRedZone", sit.isRedZone)
                     put("lastPlayText", sit.lastPlayText)
                     put("yardLineDisplay", sit.yardLineDisplay)
+                }
+            )
+        }
+        val cachedEvents = m.events
+            .filter {
+                it.kind in setOf(
+                    EventKind.GOAL,
+                    EventKind.PENALTY_GOAL,
+                    EventKind.OWN_GOAL,
+                    EventKind.RED_CARD,
+                    EventKind.SHOT,
+                    EventKind.CORNER
+                )
+            }
+            .take(24)
+        if (cachedEvents.isNotEmpty()) {
+            put(
+                "events",
+                JSONArray().apply {
+                    cachedEvents.forEach { ev ->
+                        put(
+                            JSONObject().apply {
+                                put("id", ev.id)
+                                put("minuteDisplay", ev.minuteDisplay)
+                                put("minuteValue", ev.minuteValue)
+                                put("kind", ev.kind.name)
+                                put("teamId", ev.teamId)
+                                put("isHome", ev.isHome)
+                                put("playerName", ev.playerName)
+                                put("detailText", ev.detailText)
+                                put("isKeyEvent", ev.isKeyEvent)
+                            }
+                        )
+                    }
+                }
+            )
+        }
+        if (m.stats.isNotEmpty()) {
+            put(
+                "stats",
+                JSONArray().apply {
+                    m.stats.take(10).forEach { st ->
+                        put(
+                            JSONObject().apply {
+                                put("key", st.key)
+                                put("label", st.label)
+                                put("homeDisplay", st.homeDisplay)
+                                put("awayDisplay", st.awayDisplay)
+                                put("homeValue", st.homeValue.toDouble())
+                                put("awayValue", st.awayValue.toDouble())
+                            }
+                        )
+                    }
                 }
             )
         }
@@ -290,6 +347,42 @@ class MatchesCacheRepository(private val context: Context) {
             )
         }
 
+        val eventsArr = obj.optJSONArray("events")
+        val cachedEvents = if (eventsArr != null) {
+            (0 until eventsArr.length()).mapNotNull { idx ->
+                val eObj = eventsArr.optJSONObject(idx) ?: return@mapNotNull null
+                val kind = runCatching { EventKind.valueOf(eObj.optString("kind")) }
+                    .getOrNull() ?: return@mapNotNull null
+                MatchEvent(
+                    id = eObj.optString("id", "ev_$idx"),
+                    minuteDisplay = eObj.optString("minuteDisplay"),
+                    minuteValue = eObj.optInt("minuteValue", 0),
+                    kind = kind,
+                    teamId = eObj.optString("teamId"),
+                    isHome = eObj.optBoolean("isHome", true),
+                    playerName = eObj.optString("playerName"),
+                    detailText = eObj.optString("detailText"),
+                    isKeyEvent = eObj.optBoolean("isKeyEvent", false)
+                )
+            }
+        } else emptyList()
+
+        val statsArr = obj.optJSONArray("stats")
+        val cachedStats = if (statsArr != null) {
+            (0 until statsArr.length()).mapNotNull { idx ->
+                val sObj = statsArr.optJSONObject(idx) ?: return@mapNotNull null
+                val key = sObj.optString("key").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                MatchStatItem(
+                    key = key,
+                    label = sObj.optString("label", key),
+                    homeDisplay = sObj.optString("homeDisplay"),
+                    awayDisplay = sObj.optString("awayDisplay"),
+                    homeValue = sObj.optDouble("homeValue", 0.0).toFloat(),
+                    awayValue = sObj.optDouble("awayValue", 0.0).toFloat()
+                )
+            }
+        } else emptyList()
+
         return FootballMatch(
             id = id,
             leagueSlug = obj.optString("leagueSlug", "all"),
@@ -303,8 +396,11 @@ class MatchesCacheRepository(private val context: Context) {
             clockDisplay = obj.optString("clockDisplay"),
             currentMinute = obj.optInt("currentMinute", 0),
             venue = obj.optString("venue"),
+            isNeutralSite = obj.optBoolean("isNeutralSite", false),
             homeTeam = decodeTeam(homeObj),
             awayTeam = decodeTeam(awayObj),
+            stats = cachedStats,
+            events = cachedEvents,
             prediction = decodePrediction(obj.optJSONObject("prediction")),
             homeStanding = obj.optJSONObject("homeStanding")?.let(::decodeStanding),
             awayStanding = obj.optJSONObject("awayStanding")?.let(::decodeStanding),

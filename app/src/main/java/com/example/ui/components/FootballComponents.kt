@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -62,9 +63,13 @@ import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonHighlight
 import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.GlassLuminousEdge
+import com.example.ui.theme.GlassSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.LiveCrimsonContainer
+import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
+import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.ui.theme.cyberPitchBorderBrush
@@ -164,6 +169,15 @@ fun TeamCrest(
     size: Dp = 36.dp,
     accentColor: Color = TurfEmerald
 ) {
+    val haloBrush = remember(accentColor) {
+        Brush.radialGradient(
+            colors = listOf(
+                accentColor.copy(alpha = 0.28f),
+                accentColor.copy(alpha = 0.08f),
+                Color.Transparent
+            )
+        )
+    }
     if (logoUrl.isNotBlank()) {
         val context = LocalContext.current
         val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
@@ -181,7 +195,9 @@ fun TeamCrest(
             modifier = Modifier
                 .size(size)
                 .clip(CircleShape)
-                .background(CarbonHighlight.copy(alpha = 0.55f)),
+                .background(haloBrush)
+                .background(GlassSurface.copy(alpha = 0.72f))
+                .border(0.85.dp, accentColor.copy(alpha = 0.34f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (showFallback) {
@@ -196,7 +212,7 @@ fun TeamCrest(
                 contentDescription = "Escudo de $abbreviation",
                 modifier = Modifier
                     .matchParentSize()
-                    .padding(3.dp),
+                    .padding((size * 0.11f).coerceIn(2.dp, 5.dp)),
                 contentScale = ContentScale.Fit,
                 onSuccess = { showFallback = false },
                 onError = { showFallback = true }
@@ -262,7 +278,10 @@ fun LivePulseBadge(label: String = "EN VIVO") {
             Spacer(Modifier.width(5.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFeatureSettings = TabularNumFeature
+                ),
                 color = LiveCrimson
             )
         }
@@ -349,14 +368,16 @@ fun ProbabilityTriBar(
 
 @Composable
 fun StatComparisonRow(stat: MatchStatItem) {
-    val total = (stat.homeValue + stat.awayValue).coerceAtLeast(0.001f)
-    val homeFrac = if (stat.homeValue + stat.awayValue == 0f) 0.5f else (stat.homeValue / total).coerceIn(0f, 1f)
-    val awayFrac = 1f - homeFrac
+    val maxVal = maxOf(stat.homeValue, stat.awayValue, 0.001f)
+    val homeBarFrac = if (stat.homeValue <= 0f) 0f else (stat.homeValue / maxVal).coerceIn(0.06f, 1f)
+    val awayBarFrac = if (stat.awayValue <= 0f) 0f else (stat.awayValue / maxVal).coerceIn(0.06f, 1f)
+    val homeLeads = stat.homeValue > stat.awayValue
+    val awayLeads = stat.awayValue > stat.homeValue
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp)
+            .padding(vertical = 7.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -365,44 +386,99 @@ fun StatComparisonRow(stat: MatchStatItem) {
         ) {
             Text(
                 text = stat.homeDisplay,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = if (stat.homeValue >= stat.awayValue) TurfEmerald else MaterialTheme.colorScheme.onSurface
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = if (homeLeads) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    fontFeatureSettings = TabularNumFeature
+                ),
+                color = if (homeLeads) TurfEmerald else MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = stat.label,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 8.dp)
             )
             Text(
                 text = stat.awayDisplay,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = if (stat.awayValue > stat.homeValue) TacticalCyan else MaterialTheme.colorScheme.onSurface
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = if (awayLeads) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    fontFeatureSettings = TabularNumFeature
+                ),
+                color = if (awayLeads) TacticalCyan else MaterialTheme.colorScheme.onSurface
             )
         }
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(6.dp))
+        // Symmetrical dual bars growing outward from center
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(CarbonElevated),
+                .height(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
+            // Home bar: grows from center toward the LEFT
             Box(
                 modifier = Modifier
-                    .weight(homeFrac.coerceAtLeast(0.03f))
+                    .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp))
-                    .background(TurfEmerald.copy(alpha = if (stat.homeValue >= stat.awayValue) 1f else 0.45f))
-            )
+                    .clip(RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp, topEnd = 2.dp, bottomEnd = 2.dp))
+                    .background(PitchObsidian.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                if (homeBarFrac > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(homeBarFrac)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp, topEnd = 2.dp, bottomEnd = 2.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        TurfEmerald.copy(alpha = if (homeLeads) 1f else 0.55f),
+                                        TurfEmerald.copy(alpha = if (homeLeads) 0.72f else 0.32f)
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
+
+            // Center luminous anchor tick
             Box(
                 modifier = Modifier
-                    .weight(awayFrac.coerceAtLeast(0.03f))
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(topEnd = 999.dp, bottomEnd = 999.dp))
-                    .background(TacticalCyan.copy(alpha = if (stat.awayValue >= stat.homeValue) 1f else 0.45f))
+                    .width(2.dp)
+                    .height(9.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(GlassLuminousEdge)
             )
+
+            // Away bar: grows from center toward the RIGHT
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 999.dp, bottomEnd = 999.dp))
+                    .background(PitchObsidian.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (awayBarFrac > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(awayBarFrac)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 999.dp, bottomEnd = 999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        TacticalCyan.copy(alpha = if (awayLeads) 0.72f else 0.32f),
+                                        TacticalCyan.copy(alpha = if (awayLeads) 1f else 0.55f)
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
         }
     }
 }

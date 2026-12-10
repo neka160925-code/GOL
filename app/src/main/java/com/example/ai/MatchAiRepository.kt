@@ -15,38 +15,34 @@ import com.example.data.MatchChatMessage
 import com.example.data.MatchStatus
 import com.example.data.RssNewsHeadline
 import com.example.data.SportMode
+import com.example.data.TeamLineup
 import com.example.data.Top3ComparisonAiResult
 import com.example.data.Top3DuelAiInsight
 import com.example.data.Top3MatchupBuilder
 import com.example.data.Top3PlayerPair
 import com.example.data.WhatIfSimulationResult
 import com.example.data.americanPosGroup
+import com.example.data.formatVenueContextForAi
+import com.example.data.hasConfirmedStarters
 import com.example.data.resolveAmericanPosGroup
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
-import java.util.concurrent.TimeUnit
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 
 class MatchAiRepository(
@@ -55,9 +51,8 @@ class MatchAiRepository(
 
     companion object {
         private const val TAG = "MatchAiRepository"
-        private const val PRIMARY_MODEL_NAME = "gemini-3-flash-preview"
-        private const val FALLBACK_MODEL_NAME = "gemini-2.5-flash"
-        private const val TIER_TIMEOUT_MS = 22_000L
+        private const val MODEL_NAME = "gemini-3.5-flash-lite"
+        private const val AI_TIMEOUT_MS = 28_000L
 
         private const val LIVE_TACTICAL_SYSTEM_TEXT =
             "Eres el analista táctico en tiempo real de TactiQ AI para Fútbol Soccer y Fútbol Americano (NFL/NCAA). " +
@@ -66,20 +61,19 @@ class MatchAiRepository(
                 "• Ritmo y dominio real según posesión, tiros al arco, córners o yardas/1st downs/momentum.\n" +
                 "• Tendencia táctica inmediata y eventos clave recientes (quién presiona o amenaza el área / zona roja).\n" +
                 "• Qué esperar en los minutos restantes o cierre del encuentro según el marcador y el minuto/reloj.\n" +
-                "Usa exclusivamente los datos reales del partido provistos en el prompt."
+                "REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu lectura ÚNICAMENTE en las métricas, alineaciones, bajas y eventos reales de ESPN provistos en el prompt; prohibido inventar jugadores, lesiones o cifras."
+
+        private const val PRE_MATCH_SCENARIOS_SYSTEM_TEXT =
+            "Eres el analista estadístico objetivo de TactiQ AI. Responde SIEMPRE en español, en texto plano sin JSON ni llaves ni asteriscos Markdown. " +
+                "Redacta exactamente 3 viñetas (empezando con '• ') que resuman los 3 escenarios con mayor sustento estadístico del partido, en tono estrictamente informativo, claro y objetivo. " +
+                "REGLA ESTRICTA DE DATOS VERIFICADOS: fundamenta únicamente con los momios, probabilidades implícitas, rendimiento separado Local en casa vs Visitante fuera, racha V-E-D, bajas confirmadas, titulares confirmados y localía real provistos en el prompt; nunca inventes jugadores ni resultados previos."
 
         private const val CHAT_SYSTEM_TEXT =
             "Eres el asistente táctico y cuantitativo en tiempo real de TactiQ AI. " +
                 "Respondes siempre en español claro, directo, en texto plano (sin JSON) y concreto (máximo 3 a 4 oraciones o viñetas cortas, salvo que pidan más detalle). " +
-                "Responde únicamente sobre el partido en contexto usando las estadísticas reales, tabla, jugadores clave, alineaciones, bajas, H2H y probabilidades base provistas. " +
-                "Si el usuario pregunta por un dato que no figura en el contexto, indícalo con honestidad sin inventar cifras."
+                "REGLA ESTRICTA DE DATOS VERIFICADOS: responde únicamente sobre el partido en contexto usando las estadísticas reales, tabla, jugadores clave, alineaciones confirmadas, bajas oficiales, rendimiento Local/Visita, H2H y probabilidades base provistas. " +
+                "Si el usuario pregunta por un dato o alineación que aún no figura confirmada en el contexto, indícalo con honestidad sin inventar jugadores ni cifras."
     }
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(24, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .build()
 
     private val analysisSchema = Schema.obj(
         properties = mapOf(
@@ -130,12 +124,14 @@ class MatchAiRepository(
 
     private val soccerAnalysisSystemText =
         "Eres un analista cuantitativo y táctico de fútbol profesional. " +
-            "Respondes siempre en español claro, preciso y objetivo, usando los datos estadísticos reales, bajas confirmadas, titulares RSS de últimas 48h provistos en el prompt y búsqueda en vivo si está disponible (nunca inventes cifras ni noticias falsas). " +
+            "Respondes siempre en español claro, preciso y objetivo. " +
+            "REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu análisis EXCLUSIVAMENTE en las métricas reales de ESPN provistas en el prompt (tabla, rendimiento separado Local en casa vs. Visitante fuera, racha V-E-D, momios, alineaciones titulares confirmadas, bajas oficiales, H2H y titulares RSS). " +
+            "PROHIBIDO inventar jugadores, alineaciones, lesiones o resultados previos; si las alineaciones titulares aún no han sido confirmadas por ESPN, indícalo explícitamente.\n" +
             "Ejecuta siempre esta metodología sistemática de 4 pasos:\n" +
-            "(a) Diferencial ofensivo/defensivo Local vs. Visita: contrasta posición en la tabla, goles anotados/recibidos y tiros al arco del Local jugando en casa frente al Visitante jugando fuera.\n" +
-            "(b) Peso táctico de las bajas confirmadas y noticias de última hora: evalúa el impacto real de los jugadores lesionados/suspendidos reportados y de las noticias recientes (últimas 48h) en el resultado.\n" +
+            "(a) Diferencial ofensivo/defensivo Local en casa vs. Visitante fuera: contrasta posición en la tabla, localía real del estadio, historial separado del Local en su estadio frente al Visitante fuera (W-D-L, GF/p, GC/p) y tiros al arco.\n" +
+            "(b) Peso táctico de alineaciones titulares confirmadas, bajas oficiales y noticias recientes: evalúa el impacto real del XI titular confirmado (si ya fue publicado) y de los jugadores lesionados/suspendidos reportados.\n" +
             "(c) Tendencia estadística de goles y córners: analiza los últimos 5 enfrentamientos directos (H2H), tasas de +2.5 goles, Ambos Marcan y promedio reciente de tiros de esquina para estimar 'expectedCorners' y 'expectedFouls'.\n" +
-            "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega porcentajes calibrados (calibratedHomeWinProb + calibratedDrawProb + calibratedAwayWinProb = 100, calibratedOver25Prob para +2.5 goles donde Menos 2.5 = 100 - calibratedOver25Prob, y calibratedBttsProb para Ambos Marcan), lista en 'detectedNewsFactors' las 2 a 3 noticias/bajas reales más influyentes en la probabilidad y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
+            "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega porcentajes calibrados (calibratedHomeWinProb + calibratedDrawProb + calibratedAwayWinProb = 100, calibratedOver25Prob para +2.5 goles donde Menos 2.5 = 100 - calibratedOver25Prob, y calibratedBttsProb para Ambos Marcan), lista en 'detectedNewsFactors' 2 a 3 factores reales verificados (bajas, titulares o noticias) más influyentes y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
 
     private val systemPrompt = content {
         text(soccerAnalysisSystemText)
@@ -143,10 +139,12 @@ class MatchAiRepository(
 
     private val americanAnalysisSystemText =
         "Eres un analista cuantitativo y coordinador táctico de fútbol americano profesional (NFL y NCAA Football). " +
-            "Respondes siempre en español claro, preciso y objetivo, usando los datos estadísticos reales, reportes médicos, líneas de referencia (Spread / O/U), titulares RSS de últimas 48h provistos y búsqueda en vivo si está disponible. " +
+            "Respondes siempre en español claro, preciso y objetivo. " +
+            "REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu análisis EXCLUSIVAMENTE en los datos reales de ESPN provistos en el prompt (reportes médicos, rendimiento separado Local en casa vs. Visitante fuera, líneas de mercado Spread/O-U, titulares confirmados si existen y titulares RSS). " +
+            "PROHIBIDO inventar jugadores, lesiones o marcadores previos.\n" +
             "Ejecuta siempre esta metodología táctica de 4 pasos:\n" +
-            "(a) Eficiencia aérea vs. terrestre y diferencial Local vs. Visita ('offensiveDefensiveDiff'): contrasta yardas por pase e intento aéreo frente a yardas terrestres por acarreo, récord W-L, puntos a favor/en contra del Local en casa vs. Visitante fuera y desequilibrio ofensivo-defensivo.\n" +
-            "(b) Reporte de jugadores lesionados y noticias recientes ('injuriesImpactNote'): evalúa por unidad y posición a todos los jugadores Fuera (Out), Dudosos (Doubtful) o Cuestionables (Questionable), su peso productivo y las noticias RSS de últimas 48h.\n" +
+            "(a) Eficiencia aérea vs. terrestre y diferencial Local en casa vs. Visitante fuera ('offensiveDefensiveDiff'): contrasta yardas por pase e intento aéreo frente a yardas terrestres por acarreo, récord W-L, puntos a favor/en contra del Local en su estadio vs. Visitante fuera y desequilibrio ofensivo-defensivo.\n" +
+            "(b) Reporte de jugadores lesionados, bajas oficiales y noticias recientes ('injuriesImpactNote'): evalúa por unidad y posición a todos los jugadores Fuera (Out), Dudosos (Doubtful) o Cuestionables (Questionable), su peso productivo y las noticias RSS de últimas 48h.\n" +
             "(c) Efectividad en 3ra oportunidad, Zona Roja y Diferencial de Turnovers ('goalsCornersTrendNote'): analiza el % de conversión en 3er down, eficiencia de touchdowns en Zona Roja, diferencial de entregas de balón (turnovers / intercepciones / fumbles), tendencia Over/Under y H2H; usa 'expectedCorners' para Castigos y Yardas proyectadas y 'expectedFouls' para Turnovers estimados.\n" +
             "(d) Calibración probabilística, 'detectedNewsFactors' y confianza: entrega calibratedHomeWinProb + calibratedAwayWinProb = 100 (calibratedDrawProb = 0), calibratedOver25Prob para Altas de Puntos (+44.5 / línea O/U), calibratedBttsProb para Spread Local -3.5, lista en 'detectedNewsFactors' 2 a 3 bajas médicas o noticias reales influyentes y justifica el nivel de confianza ('Alto', 'Medio' o 'Bajo')."
 
@@ -158,35 +156,22 @@ class MatchAiRepository(
         responseMimeType = "application/json"
         responseSchema = analysisSchema
         maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val primaryModel: GenerativeModel by lazy {
+    private val soccerAnalysisModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = buildConfig(),
             systemInstruction = systemPrompt
         )
     }
 
-    private val fallbackModel: GenerativeModel by lazy {
+    private val americanAnalysisModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
-            generationConfig = buildConfig(),
-            systemInstruction = systemPrompt
-        )
-    }
-
-    private val americanPrimaryModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
-            generationConfig = buildConfig(),
-            systemInstruction = americanSystemPrompt
-        )
-    }
-
-    private val americanFallbackModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = buildConfig(),
             systemInstruction = americanSystemPrompt
         )
@@ -228,19 +213,14 @@ class MatchAiRepository(
         responseMimeType = "application/json"
         responseSchema = playerSchema
         maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val playerPrimaryModel: GenerativeModel by lazy {
+    private val playerModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
-            generationConfig = buildPlayerConfig(),
-            systemInstruction = playerSystemPrompt
-        )
-    }
-
-    private val playerFallbackModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = buildPlayerConfig(),
             systemInstruction = playerSystemPrompt
         )
@@ -284,19 +264,14 @@ class MatchAiRepository(
         responseMimeType = "application/json"
         responseSchema = top3Schema
         maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val top3PrimaryModel: GenerativeModel by lazy {
+    private val top3Model: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
-            generationConfig = buildTop3Config(),
-            systemInstruction = top3SystemPrompt
-        )
-    }
-
-    private val top3FallbackModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = buildTop3Config(),
             systemInstruction = top3SystemPrompt
         )
@@ -308,19 +283,14 @@ class MatchAiRepository(
 
     private fun buildChatConfig() = generationConfig {
         maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val chatPrimaryModel: GenerativeModel by lazy {
+    private val chatModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
-            generationConfig = buildChatConfig(),
-            systemInstruction = chatSystemPrompt
-        )
-    }
-
-    private val chatFallbackModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = buildChatConfig(),
             systemInstruction = chatSystemPrompt
         )
@@ -364,19 +334,14 @@ class MatchAiRepository(
         responseMimeType = "application/json"
         responseSchema = whatIfSchema
         maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val whatIfPrimaryModel: GenerativeModel by lazy {
+    private val whatIfModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
-            generationConfig = buildWhatIfConfig(),
-            systemInstruction = whatIfSystemPrompt
-        )
-    }
-
-    private val whatIfFallbackModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = buildWhatIfConfig(),
             systemInstruction = whatIfSystemPrompt
         )
@@ -409,19 +374,14 @@ class MatchAiRepository(
         responseMimeType = "application/json"
         responseSchema = teamSummarySchema
         maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val teamSummaryPrimaryModel: GenerativeModel by lazy {
+    private val teamSummaryModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
-            generationConfig = buildTeamSummaryConfig(),
-            systemInstruction = teamSummarySystemPrompt
-        )
-    }
-
-    private val teamSummaryFallbackModel: GenerativeModel by lazy {
-        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
+            modelName = MODEL_NAME,
             generationConfig = buildTeamSummaryConfig(),
             systemInstruction = teamSummarySystemPrompt
         )
@@ -431,23 +391,30 @@ class MatchAiRepository(
         text(LIVE_TACTICAL_SYSTEM_TEXT)
     }
 
-    private fun buildLiveTacticalConfig() = generationConfig {
-        maxOutputTokens = 1024
+    private val preMatchScenariosSystemPrompt = content {
+        text(PRE_MATCH_SCENARIOS_SYSTEM_TEXT)
     }
 
-    private val liveTacticalPrimaryModel: GenerativeModel by lazy {
+    private fun buildPlainTextConfig() = generationConfig {
+        maxOutputTokens = 1024
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
+    }
+
+    private val liveTacticalModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = PRIMARY_MODEL_NAME,
-            generationConfig = buildLiveTacticalConfig(),
+            modelName = MODEL_NAME,
+            generationConfig = buildPlainTextConfig(),
             systemInstruction = liveTacticalSystemPrompt
         )
     }
 
-    private val liveTacticalFallbackModel: GenerativeModel by lazy {
+    private val preMatchScenariosModel: GenerativeModel by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = FALLBACK_MODEL_NAME,
-            generationConfig = buildLiveTacticalConfig(),
-            systemInstruction = liveTacticalSystemPrompt
+            modelName = MODEL_NAME,
+            generationConfig = buildPlainTextConfig(),
+            systemInstruction = preMatchScenariosSystemPrompt
         )
     }
 
@@ -463,19 +430,16 @@ class MatchAiRepository(
             buildPromptForMatch(match, recentNews)
         }
 
-        val standardPrimary = if (isAmerican) americanPrimaryModel else primaryModel
-        val standardFallback = if (isAmerican) americanFallbackModel else fallbackModel
-        val systemText = if (isAmerican) americanAnalysisSystemText else soccerAnalysisSystemText
-
-        val raw = generateTextWithTripleFallback(
-            primaryModel = standardPrimary,
-            fallbackModel = standardFallback,
-            promptText = promptText,
-            systemInstructionText = systemText,
-            expectJson = true,
-            maxOutputTokens = 4096
-        )
-        return parseAnalysisJson(raw, match, recentNews)
+        val targetModel = if (isAmerican) americanAnalysisModel else soccerAnalysisModel
+        return try {
+            val raw = generateTextWithGemini(targetModel, promptText)
+            parseAnalysisJson(raw, match, recentNews)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "analyzeMatch fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildMatchAnalysis(match, recentNews)
+        }
     }
 
     suspend fun analyzePlayerProjection(
@@ -483,15 +447,15 @@ class MatchAiRepository(
         player: FeaturedPlayerSummary
     ): AiPlayerProjection {
         val promptText = buildPlayerProjectionPrompt(match, player)
-        val raw = generateTextWithTripleFallback(
-            primaryModel = playerPrimaryModel,
-            fallbackModel = playerFallbackModel,
-            promptText = promptText,
-            systemInstructionText = playerSystemText,
-            expectJson = true,
-            maxOutputTokens = 4096
-        )
-        return parsePlayerProjectionJson(raw, player)
+        return try {
+            val raw = generateTextWithGemini(playerModel, promptText)
+            parsePlayerProjectionJson(raw, player)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "analyzePlayerProjection fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildPlayerProjection(match, player)
+        }
     }
 
     suspend fun streamMatchChatAnswer(
@@ -514,35 +478,31 @@ class MatchAiRepository(
             }
         }
 
-        val directContents = buildList {
-            add("user" to "Contexto oficial del partido para esta conversación:\n$contextTurn")
-            add("model" to greeting)
-            history.takeLast(8).forEach { msg ->
-                if (msg.text.isNotBlank()) {
-                    add((if (msg.isUser) "user" else "model") to msg.text)
+        onPartialText("")
+        val finalText = try {
+            val acc = StringBuilder()
+            withTimeout(AI_TIMEOUT_MS) {
+                chatModel.startChat(history = chatHistory).sendMessageStream(question).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        acc.append(piece)
+                        onPartialText(acc.toString())
+                    }
                 }
             }
-            add("user" to question)
-        }
-
-        onPartialText("")
-        val finalText = runTripleFallback(
-            primaryBlock = {
-                chatPrimaryModel.startChat(history = chatHistory).sendMessage(question).text?.trim().orEmpty()
-            },
-            fallbackModelBlock = {
-                chatFallbackModel.startChat(history = chatHistory).sendMessage(question).text?.trim().orEmpty()
-            },
-            directHttpBlock = {
-                postGenerateContentDirect(
-                    modelName = FALLBACK_MODEL_NAME,
-                    systemInstructionText = CHAT_SYSTEM_TEXT,
-                    contents = directContents,
-                    expectJson = false,
-                    maxOutputTokens = 2048
-                )
+            acc.toString().trim().ifBlank {
+                LocalStatisticalFallbackEngine.buildChatReply(match, question)
             }
-        )
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "streamMatchChatAnswer timeout ($MODEL_NAME); usando respuesta estadística local")
+            LocalStatisticalFallbackEngine.buildChatReply(match, question)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "streamMatchChatAnswer fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildChatReply(match, question)
+        }
         onPartialText(finalText)
         return finalText
     }
@@ -552,28 +512,28 @@ class MatchAiRepository(
         scenario: String
     ): WhatIfSimulationResult {
         val promptText = buildWhatIfPrompt(match, scenario)
-        val raw = generateTextWithTripleFallback(
-            primaryModel = whatIfPrimaryModel,
-            fallbackModel = whatIfFallbackModel,
-            promptText = promptText,
-            systemInstructionText = whatIfSystemText,
-            expectJson = true,
-            maxOutputTokens = 4096
-        )
-        return parseWhatIfJson(raw, match, scenario)
+        return try {
+            val raw = generateTextWithGemini(whatIfModel, promptText)
+            parseWhatIfJson(raw, match, scenario)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "simulateWhatIfScenario fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildWhatIfSimulation(match, scenario)
+        }
     }
 
     suspend fun generateFavoriteTeamSummary(calendar: FavoriteTeamCalendarData): FavoriteTeamAiSummary {
         val promptText = buildTeamCalendarPrompt(calendar)
-        val raw = generateTextWithTripleFallback(
-            primaryModel = teamSummaryPrimaryModel,
-            fallbackModel = teamSummaryFallbackModel,
-            promptText = promptText,
-            systemInstructionText = teamSummarySystemText,
-            expectJson = true,
-            maxOutputTokens = 2048
-        )
-        return parseTeamSummaryJson(raw, calendar)
+        return try {
+            val raw = generateTextWithGemini(teamSummaryModel, promptText)
+            parseTeamSummaryJson(raw, calendar)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "generateFavoriteTeamSummary fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildFavoriteTeamSummary(calendar)
+        }
     }
 
     private fun buildTeamCalendarPrompt(calendar: FavoriteTeamCalendarData): String {
@@ -644,15 +604,145 @@ class MatchAiRepository(
 
     suspend fun generateLiveTacticalReading(match: FootballMatch): LiveTacticalPulseResult {
         val promptText = buildLiveTacticalPrompt(match)
-        val rawText = generateTextWithTripleFallback(
-            primaryModel = liveTacticalPrimaryModel,
-            fallbackModel = liveTacticalFallbackModel,
-            promptText = promptText,
-            systemInstructionText = LIVE_TACTICAL_SYSTEM_TEXT,
-            expectJson = false,
-            maxOutputTokens = 1024
-        )
-        return parseLiveTacticalPlainText(rawText, match)
+        return try {
+            val rawText = generateTextWithGemini(liveTacticalModel, promptText)
+            parseLiveTacticalPlainText(rawText, match)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "generateLiveTacticalReading fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildLiveTacticalReading(match)
+        }
+    }
+
+    suspend fun generatePreMatchMarketScenarios(match: FootballMatch): List<String> {
+        val promptText = buildPreMatchMarketScenariosPrompt(match)
+        return try {
+            val rawText = generateTextWithGemini(preMatchScenariosModel, promptText)
+            val cleanedText = rawText
+                .replace("```", "")
+                .replace("**", "")
+                .trim()
+            val parsed = cleanedText
+                .lines()
+                .map { line ->
+                    line.trim()
+                        .replace(Regex("^(?:[•\\-*]+|\\d+[.)])\\s*"), "")
+                        .trim()
+                }
+                .filter { it.isNotBlank() && it != "{" && it != "}" }
+                .take(3)
+            if (parsed.isEmpty()) {
+                LocalStatisticalFallbackEngine.buildPreMatchScenarios(match)
+            } else {
+                parsed
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "generatePreMatchMarketScenarios fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildPreMatchScenarios(match)
+        }
+    }
+
+    private fun formatMarketOddsForAi(match: FootballMatch): String {
+        val mo = match.marketOdds ?: return "Momios ESPN (pickcenter/odds): No disponibles todavía; usa la referencia del modelo Poisson base (${match.prediction.homeWinProb}% Local / ${match.prediction.drawProb}% Empate / ${match.prediction.awayWinProb}% Visita)."
+        val parts = mutableListOf<String>()
+        if (mo.providerName.isNotBlank()) parts.add("Fuente ${mo.providerName}")
+        if (mo.has1X2Odds) {
+            val drawPart = mo.drawImpliedProbPct?.let {
+                " | Empate ${mo.drawMoneyline.ifBlank { "N/D" }} ($it% impl.)"
+            }.orEmpty()
+            parts.add(
+                "1X2: Local ${match.homeTeam.shortName} ${mo.homeMoneyline.ifBlank { "N/D" }} (${mo.homeImpliedProbPct}% impl.)$drawPart | " +
+                    "Visita ${match.awayTeam.shortName} ${mo.awayMoneyline.ifBlank { "N/D" }} (${mo.awayImpliedProbPct}% impl.)"
+            )
+        }
+        mo.overUnderLine?.let { line ->
+            val lineStr = String.format(Locale.US, "%.1f", line)
+            val probSuffix = if (mo.overImpliedProbPct != null && mo.underImpliedProbPct != null) {
+                " (Altas ${mo.overImpliedProbPct}% vs Bajas ${mo.underImpliedProbPct}%)"
+            } else ""
+            parts.add("Altas/Bajas línea $lineStr$probSuffix")
+        }
+        if (mo.spreadDetails.isNotBlank()) {
+            parts.add("Spread: ${mo.spreadDetails}")
+        }
+        return "Momios y Probabilidad Implícita ESPN: ${parts.joinToString(" • ")}"
+    }
+
+    private fun formatSingleTeamLineupForAi(
+        teamLabel: String,
+        lineup: TeamLineup?
+    ): String {
+        if (lineup == null) {
+            return "Alineación $teamLabel: No publicada todavía en ESPN (no inventar titulares)."
+        }
+        val starters = lineup.players.filter { it.isStarter }
+        if (lineup.hasConfirmedStarters()) {
+            val formTag = lineup.formation.takeIf { it.isNotBlank() && it != "Depth Chart" }
+                ?.let { " | Formación $it" }
+                .orEmpty()
+            val startersText = starters.take(15).joinToString(", ") { p ->
+                val posSuffix = p.position.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                "${p.name}$posSuffix"
+            }
+            val subsCount = lineup.players.count { !it.isStarter }
+            return "XI Titular CONFIRMADO $teamLabel$formTag (${starters.size} titulares, $subsCount suplentes): $startersText"
+        }
+        val formNote = lineup.formation.takeIf { it.isNotBlank() && it != "Depth Chart" }
+            ?.let { " (esquema preliminar $it)" }
+            .orEmpty()
+        return "Alineación $teamLabel: Titulares oficiales aún NO confirmados por ESPN$formNote (no inventar nombres)."
+    }
+
+    private fun formatConfirmedLineupsForAi(match: FootballMatch): String {
+        val homeLine = formatSingleTeamLineupForAi(match.homeTeam.shortName.ifBlank { match.homeTeam.name }, match.homeLineup)
+        val awayLine = formatSingleTeamLineupForAi(match.awayTeam.shortName.ifBlank { match.awayTeam.name }, match.awayLineup)
+        return "$homeLine\n$awayLine"
+    }
+
+    private fun buildPreMatchMarketScenariosPrompt(match: FootballMatch): String {
+        val sb = StringBuilder()
+        sb.appendLine("Resume de forma objetiva los 3 escenarios con mayor sustento estadístico para este encuentro:")
+        sb.appendLine("Competición: ${match.leagueName} • ${match.homeTeam.name} vs ${match.awayTeam.name}")
+        sb.appendLine(match.formatVenueContextForAi())
+        sb.appendLine(formatMarketOddsForAi(match))
+
+        match.homeStanding?.let { h ->
+            sb.appendLine("Tabla Local (${match.homeTeam.shortName}): Pos #${h.rank}, ${h.wins}G-${h.draws}E-${h.losses}P, GF ${String.format(Locale.US, "%.2f", h.goalsForPerGame)}/p, GC ${String.format(Locale.US, "%.2f", h.goalsAgainstPerGame)}/p, ${h.points} pts")
+        }
+        match.awayStanding?.let { a ->
+            sb.appendLine("Tabla Visitante (${match.awayTeam.shortName}): Pos #${a.rank}, ${a.wins}G-${a.draws}E-${a.losses}P, GF ${String.format(Locale.US, "%.2f", a.goalsForPerGame)}/p, GC ${String.format(Locale.US, "%.2f", a.goalsAgainstPerGame)}/p, ${a.points} pts")
+        }
+
+        match.homeRecentForm?.let { hf ->
+            val splitNote = hf.homeSplit?.let {
+                " | Rendimiento EN CASA (${it.matchCount} PJ: ${it.wins}G-${it.draws}E-${it.losses}P): ${it.avgGoalsFor} GF/p, ${it.avgGoalsAgainst} GC/p, +2.5 ${it.over25RatePct}%, BTTS ${it.bttsRatePct}%"
+            }.orEmpty()
+            sb.appendLine("Forma últimos ${hf.matches.size} juegos ${match.homeTeam.shortName}: Racha ${hf.vedFormString} (${hf.recentPointsEarned}/${hf.recentMaxPoints} pts), Over 2.5 ${hf.over25RatePct}%, BTTS ${hf.bttsRatePct}%, prom ${hf.avgGoalsScored} GF/p y ${hf.avgGoalsConceded} GC/p$splitNote")
+        }
+        match.awayRecentForm?.let { af ->
+            val splitNote = af.awaySplit?.let {
+                " | Rendimiento DE VISITA (${it.matchCount} PJ: ${it.wins}G-${it.draws}E-${it.losses}P): ${it.avgGoalsFor} GF/p, ${it.avgGoalsAgainst} GC/p, +2.5 ${it.over25RatePct}%, BTTS ${it.bttsRatePct}%"
+            }.orEmpty()
+            sb.appendLine("Forma últimos ${af.matches.size} juegos ${match.awayTeam.shortName}: Racha ${af.vedFormString} (${af.recentPointsEarned}/${af.recentMaxPoints} pts), Over 2.5 ${af.over25RatePct}%, BTTS ${af.bttsRatePct}%, prom ${af.avgGoalsScored} GF/p y ${af.avgGoalsConceded} GC/p$splitNote")
+        }
+
+        match.headToHead?.let { h2h ->
+            sb.appendLine("H2H reciente: ${match.homeTeam.shortName} ${h2h.homeWins}G-${h2h.draws}E-${h2h.awayWins}G ${match.awayTeam.shortName}, prom. ${h2h.avgTotalGoals} goles/p, +2.5 ${h2h.over25RatePct}%, BTTS ${h2h.bttsRatePct}%")
+        }
+
+        val homeInj = match.homeInjuries.take(6).joinToString(", ") { "${it.playerName} (${it.position.ifBlank { "JUG" }} • ${it.status.label})" }
+            .ifBlank { "Sin bajas confirmadas" }
+        val awayInj = match.awayInjuries.take(6).joinToString(", ") { "${it.playerName} (${it.position.ifBlank { "JUG" }} • ${it.status.label})" }
+            .ifBlank { "Sin bajas confirmadas" }
+        sb.appendLine("Bajas oficiales ${match.homeTeam.shortName}: $homeInj")
+        sb.appendLine("Bajas oficiales ${match.awayTeam.shortName}: $awayInj")
+        sb.appendLine(formatConfirmedLineupsForAi(match))
+        sb.appendLine("Modelo Poisson base: 1X2 ${match.prediction.homeWinProb}%/${match.prediction.drawProb}%/${match.prediction.awayWinProb}%, Over 2.5 ${match.prediction.over25Prob}%, BTTS ${match.prediction.bttsProb}%.")
+        sb.appendLine("REGLA ESTRICTA DE DATOS VERIFICADOS: basa las 3 viñetas ÚNICAMENTE en los momios, métricas reales, splits Local/Visita, bajas oficiales y titulares provistos arriba; NO inventes jugadores, bajas ni resultados previos. Entrega exactamente 3 viñetas claras en español (cada una iniciando con '• '): 1) Escenario principal de resultado (1X2 o doble oportunidad), 2) Escenario en línea de goles (Altas/Bajas), 3) Escenario de Ambos Anotan (BTTS) o hándicap/factor cancha.")
+        return sb.toString()
     }
 
     private fun buildLiveTacticalPrompt(match: FootballMatch): String {
@@ -661,8 +751,17 @@ class MatchAiRepository(
         val clock = match.clockDisplay.ifBlank { match.statusDetail }
         sb.appendLine("Diagnóstico táctico instantáneo EN VIVO:")
         sb.appendLine("Deporte: ${if (match.sport == SportMode.AMERICAN_FOOTBALL) "Fútbol Americano" else "Fútbol Soccer"} • Liga: ${match.leagueName}")
+        sb.appendLine(match.formatVenueContextForAi())
         sb.appendLine("Marcador actual: ${match.homeTeam.shortName} ${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0} ${match.awayTeam.shortName}")
         sb.appendLine("Estado / Minuto / Reloj: ${match.statusDetail} ($clock)")
+        if (match.homeLineup.hasConfirmedStarters() || match.awayLineup.hasConfirmedStarters()) {
+            sb.appendLine(formatConfirmedLineupsForAi(match))
+        }
+        if (match.homeInjuries.isNotEmpty() || match.awayInjuries.isNotEmpty()) {
+            val hInj = match.homeInjuries.take(4).joinToString(", ") { "${it.playerName} (${it.status.label})" }.ifBlank { "Ninguna" }
+            val aInj = match.awayInjuries.take(4).joinToString(", ") { "${it.playerName} (${it.status.label})" }.ifBlank { "Ninguna" }
+            sb.appendLine("Bajas confirmadas: ${match.homeTeam.shortName} [$hInj] | ${match.awayTeam.shortName} [$aInj]")
+        }
         sb.appendLine(
             "Termómetro de Momentum actual: ${match.homeTeam.abbreviation} ${momentum.homePushPct}% vs ${momentum.awayPushPct}% ${match.awayTeam.abbreviation}" +
                 when {
@@ -693,7 +792,7 @@ class MatchAiRepository(
                 sb.appendLine("- ${ev.minuteDisplay} [$side] $who: ${ev.detailText}")
             }
         }
-        sb.appendLine("Responde directamente en texto plano (sin JSON ni llaves) con 3 viñetas claras en español (cada una empezando con '• '): (1) ritmo y dominio actual, (2) presión y eventos clave recientes, (3) qué esperar hacia el cierre.")
+        sb.appendLine("Responde directamente en texto plano (sin JSON ni llaves) con 3 viñetas claras en español (cada una empezando con '• '): (1) ritmo, dominio actual y peso del factor cancha/localía, (2) presión y eventos clave recientes, (3) qué esperar hacia el cierre.")
         return sb.toString()
     }
 
@@ -787,15 +886,15 @@ class MatchAiRepository(
         pairs: List<Top3PlayerPair>
     ): Top3ComparisonAiResult {
         val promptText = buildTop3ComparisonPrompt(match, pairs)
-        val raw = generateTextWithTripleFallback(
-            primaryModel = top3PrimaryModel,
-            fallbackModel = top3FallbackModel,
-            promptText = promptText,
-            systemInstructionText = top3SystemText,
-            expectJson = true,
-            maxOutputTokens = 2048
-        )
-        return parseTop3ComparisonJson(raw, pairs)
+        return try {
+            val raw = generateTextWithGemini(top3Model, promptText)
+            parseTop3ComparisonJson(raw, pairs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "analyzeTop3Comparison fallback local estadístico ($MODEL_NAME): ${e.message}")
+            LocalStatisticalFallbackEngine.buildTop3Comparison(match, pairs)
+        }
     }
 
     private fun buildTop3ComparisonPrompt(
@@ -1069,12 +1168,6 @@ class MatchAiRepository(
                     awayRoster.joinToString(", ") { "${it.shortName} (${it.position}, ${it.seasonGoals}G/${it.seasonAssists}A/${it.seasonTouchdowns}TD)" }
             )
         }
-        match.homeLineup?.let { lu ->
-            if (lu.formation.isNotBlank()) sb.appendLine("Formación ${match.homeTeam.shortName}: ${lu.formation}")
-        }
-        match.awayLineup?.let { lu ->
-            if (lu.formation.isNotBlank()) sb.appendLine("Formación ${match.awayTeam.shortName}: ${lu.formation}")
-        }
         return sb.toString()
     }
 
@@ -1326,7 +1419,10 @@ class MatchAiRepository(
         if (match.status != MatchStatus.PRE) {
             sb.appendLine("Marcador actual: ${match.homeTeam.shortName} ${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0} ${match.awayTeam.shortName}")
         }
-        if (match.venue.isNotBlank()) sb.appendLine("Estadio: ${match.venue}")
+        sb.appendLine(match.formatVenueContextForAi())
+        if (match.marketOdds?.hasAnyData == true) {
+            sb.appendLine(formatMarketOddsForAi(match))
+        }
 
         // 1. Posición en tabla
         match.homeStanding?.let { h ->
@@ -1420,6 +1516,7 @@ class MatchAiRepository(
         }
         sb.appendLine("Bajas/Lesionados/Suspendidos ${match.homeTeam.shortName}: ${formatInjuries(match.homeInjuries, match.homePlayers)}")
         sb.appendLine("Bajas/Lesionados/Suspendidos ${match.awayTeam.shortName}: ${formatInjuries(match.awayInjuries, match.awayPlayers)}")
+        sb.appendLine(formatConfirmedLineupsForAi(match))
 
         if (recentNews.isNotEmpty()) {
             sb.appendLine("Noticias RSS recientes de ESPN (últimas 48 horas sobre los equipos):")
@@ -1452,7 +1549,7 @@ class MatchAiRepository(
             }
         }
 
-        sb.appendLine("Recuerda: entrega porcentajes calibrados coherentes (1X2 sumando 100%, +2.5 goles y Ambos Marcan), nivel de confianza (Alto, Medio o Bajo), justificación y en 'detectedNewsFactors' enumera 2 a 3 noticias recientes o bajas reales que influyeron en los porcentajes.")
+        sb.appendLine("REGLA ESTRICTA DE DATOS VERIFICADOS: basa tu análisis ÚNICAMENTE en estos datos reales de ESPN; NO inventes jugadores, alineaciones ni resultados previos. Entrega porcentajes calibrados coherentes (1X2 sumando 100%, +2.5 goles y Ambos Marcan), nivel de confianza (Alto, Medio o Bajo), justificación y en 'detectedNewsFactors' enumera 2 a 3 noticias recientes, titulares confirmados o bajas reales que influyeron en los porcentajes.")
         return sb.toString()
     }
 
@@ -1481,7 +1578,10 @@ class MatchAiRepository(
                 sb.appendLine("Situación en emparrillado: ${sit.downDistanceText} (${sit.yardLineDisplay}) • Zona Roja: ${sit.isRedZone} • ${sit.lastPlayText}")
             }
         }
-        if (match.venue.isNotBlank()) sb.appendLine("Estadio: ${match.venue}")
+        sb.appendLine(match.formatVenueContextForAi())
+        if (match.marketOdds?.hasAnyData == true) {
+            sb.appendLine(formatMarketOddsForAi(match))
+        }
 
         match.homeStanding?.let { h ->
             sb.appendLine("Tabla Local (${match.homeTeam.shortName}): Pos #${h.rank}, ${h.wins}G-${h.losses}P-${h.draws}E, PF ${h.goalsFor} (${String.format(Locale.US, "%.1f", h.goalsForPerGame)} pts/p), PC ${h.goalsAgainst} (${String.format(Locale.US, "%.1f", h.goalsAgainstPerGame)} pts/p)")
@@ -1529,6 +1629,7 @@ class MatchAiRepository(
         }
         sb.appendLine("Reporte Médico / Lesionados ${match.homeTeam.shortName}: ${formatNflInjuries(match.homeInjuries, match.homePlayers)}")
         sb.appendLine("Reporte Médico / Lesionados ${match.awayTeam.shortName}: ${formatNflInjuries(match.awayInjuries, match.awayPlayers)}")
+        sb.appendLine(formatConfirmedLineupsForAi(match))
 
         val p = match.prediction
         val em = p.expandedMarkets
@@ -1574,184 +1675,32 @@ class MatchAiRepository(
             sb.appendLine("Noticias RSS recientes ESPN (48h): Sin titulares adicionales en el feed.")
         }
 
-        sb.appendLine("Evalúa obligatoriamente: (a) eficiencia aérea vs. terrestre en 'offensiveDefensiveDiff', (b) reporte de jugadores lesionados por posición en 'injuriesImpactNote', (c) efectividad en 3ra oportunidad, Zona Roja y diferencial de turnovers en 'goalsCornersTrendNote'. Llena 'expectedCorners' con Castigos y Yardas proyectadas, 'expectedFouls' con Turnovers estimados, 'projectedScore' con marcador probable, calibratedDrawProb=0, calibratedOver25Prob para +44.5 Pts, calibratedBttsProb para Spread Local -3.5 y 'detectedNewsFactors' con 2 a 3 bajas o noticias reales influyentes.")
+        sb.appendLine("REGLA ESTRICTA DE DATOS VERIFICADOS: usa únicamente los datos reales de ESPN provistos arriba sin inventar jugadores ni resultados previos. Evalúa obligatoriamente: (a) eficiencia aérea vs. terrestre y splits Local/Visita en 'offensiveDefensiveDiff', (b) reporte de jugadores lesionados por posición en 'injuriesImpactNote', (c) efectividad en 3ra oportunidad, Zona Roja y diferencial de turnovers en 'goalsCornersTrendNote'. Llena 'expectedCorners' con Castigos y Yardas proyectadas, 'expectedFouls' con Turnovers estimados, 'projectedScore' con marcador probable, calibratedDrawProb=0, calibratedOver25Prob para +44.5 Pts, calibratedBttsProb para Spread Local -3.5 y 'detectedNewsFactors' con 2 a 3 bajas o noticias reales influyentes.")
         return sb.toString()
     }
 
-    private suspend fun generateTextWithTripleFallback(
-        primaryModel: GenerativeModel,
-        fallbackModel: GenerativeModel,
-        promptText: String,
-        systemInstructionText: String,
-        expectJson: Boolean,
-        maxOutputTokens: Int
+    private suspend fun generateTextWithGemini(
+        model: GenerativeModel,
+        promptText: String
     ): String {
-        return runTripleFallback(
-            primaryBlock = {
-                primaryModel.generateContent(promptText).text?.trim().orEmpty()
-            },
-            fallbackModelBlock = {
-                fallbackModel.generateContent(promptText).text?.trim().orEmpty()
-            },
-            directHttpBlock = {
-                postGenerateContentDirect(
-                    modelName = FALLBACK_MODEL_NAME,
-                    systemInstructionText = systemInstructionText,
-                    contents = listOf("user" to promptText),
-                    expectJson = expectJson,
-                    maxOutputTokens = maxOutputTokens
-                )
-            }
-        )
-    }
-
-    private suspend fun runTripleFallback(
-        primaryBlock: suspend () -> String,
-        fallbackModelBlock: suspend () -> String,
-        directHttpBlock: suspend () -> String
-    ): String {
-        var lastError: Exception? = null
-
-        // Tier 1: Firebase.ai(googleAI()).generativeModel("gemini-3-flash-preview")
-        try {
-            val res = withTimeout(TIER_TIMEOUT_MS) { primaryBlock().trim() }
-            if (res.isNotBlank()) return res
-            Log.w(TAG, "Primary model ($PRIMARY_MODEL_NAME) returned blank text; falling back to $FALLBACK_MODEL_NAME")
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            lastError = e
-            Log.w(TAG, "Primary model ($PRIMARY_MODEL_NAME) timed out; falling back to $FALLBACK_MODEL_NAME", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            lastError = e
-            Log.w(
-                TAG,
-                "Primary model ($PRIMARY_MODEL_NAME) failed: ${e.message} (${e.cause?.message ?: "sin detalle"}); falling back to $FALLBACK_MODEL_NAME",
-                e
-            )
-        }
-
-        // Tier 2: Firebase.ai(googleAI()).generativeModel("gemini-2.5-flash")
-        try {
-            val res = withTimeout(TIER_TIMEOUT_MS) { fallbackModelBlock().trim() }
-            if (res.isNotBlank()) return res
-            Log.w(TAG, "Fallback model ($FALLBACK_MODEL_NAME) returned blank text; falling back to direct HTTP POST")
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            lastError = e
-            Log.w(TAG, "Fallback model ($FALLBACK_MODEL_NAME) timed out; falling back to direct HTTP POST", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            lastError = e
-            Log.w(
-                TAG,
-                "Fallback model ($FALLBACK_MODEL_NAME) failed: ${e.message} (${e.cause?.message ?: "sin detalle"}); falling back to direct HTTP POST",
-                e
-            )
-        }
-
-        // Tier 3: Direct HTTP POST to generativelanguage.googleapis.com using FirebaseApp apiKey
         return try {
-            withTimeout(TIER_TIMEOUT_MS) { directHttpBlock().trim() }
+            val acc = StringBuilder()
+            withTimeout(AI_TIMEOUT_MS) {
+                model.generateContentStream(promptText).collect { chunk ->
+                    val piece = chunk.text.orEmpty()
+                    if (piece.isNotEmpty()) {
+                        acc.append(piece)
+                    }
+                }
+            }
+            val result = acc.toString().trim()
+            if (result.isBlank()) {
+                throw EmptyAiResponseException("La respuesta de Gemini ($MODEL_NAME) llegó vacía.")
+            }
+            result
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            throw e
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(
-                TAG,
-                "Direct HTTP fallback failed: ${e.message} (${e.cause?.message ?: "sin detalle"})",
-                e
-            )
-            throw lastError?.let { prior ->
-                IllegalStateException(
-                    "${e.message ?: prior.message} (${e.cause?.message ?: prior.cause?.message ?: "sin detalle"})",
-                    e.cause ?: prior
-                )
-            } ?: e
-        }
-    }
-
-    private suspend fun postGenerateContentDirect(
-        modelName: String,
-        systemInstructionText: String?,
-        contents: List<Pair<String, String>>,
-        expectJson: Boolean = false,
-        maxOutputTokens: Int = 2048
-    ): String = withContext(Dispatchers.IO) {
-        val apiKey = runCatching { FirebaseApp.getInstance().options.apiKey }.getOrNull().orEmpty()
-        if (apiKey.isBlank()) {
-            throw IllegalStateException("Firebase API key no disponible para respaldo HTTP.")
-        }
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$apiKey"
-        val bodyJson = JSONObject().apply {
-            if (!systemInstructionText.isNullOrBlank()) {
-                put(
-                    "systemInstruction",
-                    JSONObject().put(
-                        "parts",
-                        JSONArray().put(JSONObject().put("text", systemInstructionText))
-                    )
-                )
-            }
-            val contentsArr = JSONArray()
-            contents.forEach { (role, text) ->
-                contentsArr.put(
-                    JSONObject().apply {
-                        put("role", role)
-                        put("parts", JSONArray().put(JSONObject().put("text", text)))
-                    }
-                )
-            }
-            put("contents", contentsArr)
-            put(
-                "generationConfig",
-                JSONObject().apply {
-                    put("maxOutputTokens", maxOutputTokens)
-                    if (expectJson) {
-                        put("responseMimeType", "application/json")
-                    }
-                }
-            )
-        }
-
-        val request = Request.Builder()
-            .url(url)
-            .post(bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-
-        httpClient.newCall(request).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code} ($modelName): $rawBody")
-            }
-            if (rawBody.isBlank()) {
-                throw EmptyAiResponseException("La respuesta HTTP de Gemini llegó vacía.")
-            }
-            val root = JSONObject(rawBody)
-            val candidates = root.optJSONArray("candidates")
-                ?: throw EmptyAiResponseException("Gemini no devolvió candidates en la respuesta.")
-            val firstCandidate = candidates.optJSONObject(0)
-                ?: throw EmptyAiResponseException("candidates[0] vacío en la respuesta.")
-            val contentObj = firstCandidate.optJSONObject("content")
-                ?: throw EmptyAiResponseException("candidates[0].content vacío.")
-            val parts = contentObj.optJSONArray("parts")
-                ?: throw EmptyAiResponseException("candidates[0].content.parts vacío.")
-            val sb = StringBuilder()
-            for (i in 0 until parts.length()) {
-                val partText = parts.optJSONObject(i)?.optString("text", "").orEmpty()
-                if (partText.isNotEmpty()) {
-                    sb.append(partText)
-                }
-            }
-            val text = sb.toString().trim()
-            if (text.isBlank()) {
-                throw EmptyAiResponseException("candidates[0].content.parts[0].text llegó vacío.")
-            }
-            text
+            throw IllegalStateException("Tiempo de espera agotado al consultar Gemini ($MODEL_NAME).", e)
         }
     }
 

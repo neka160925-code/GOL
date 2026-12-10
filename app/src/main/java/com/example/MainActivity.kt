@@ -32,15 +32,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Leaderboard
-import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Leaderboard
-import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.SportsSoccer
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Badge
@@ -145,13 +141,6 @@ private val TopDestinations = listOf(
         testTag = "nav_matches"
     ),
     NavDestinationItem(
-        route = ROUTE_LIVE,
-        label = "En Vivo",
-        selectedIcon = Icons.Filled.LiveTv,
-        unselectedIcon = Icons.Outlined.LiveTv,
-        testTag = "nav_live"
-    ),
-    NavDestinationItem(
         route = ROUTE_FAVORITES_CALENDAR,
         label = "Favoritos",
         selectedIcon = Icons.Filled.Star,
@@ -164,13 +153,6 @@ private val TopDestinations = listOf(
         selectedIcon = Icons.Filled.AutoAwesome,
         unselectedIcon = Icons.Outlined.AutoAwesome,
         testTag = "nav_predictor"
-    ),
-    NavDestinationItem(
-        route = ROUTE_PLAYERS,
-        label = "Jugadores",
-        selectedIcon = Icons.Filled.Group,
-        unselectedIcon = Icons.Outlined.Group,
-        testTag = "nav_players"
     ),
     NavDestinationItem(
         route = ROUTE_STANDINGS,
@@ -297,11 +279,6 @@ fun GolMetricsApp(
                                     }
                                 },
                                 icon = {
-                                    val liveCount = if (liveMatchesState.matches.isNotEmpty()) {
-                                        liveMatchesState.matches.size
-                                    } else {
-                                        matchesState.liveCount
-                                    }
                                     val favCount = alertPreferences.favoriteTeamIds.size
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -317,41 +294,24 @@ fun GolMetricsApp(
                                             )
                                         } else Modifier
                                     ) {
-                                        when {
-                                            dest.route == ROUTE_LIVE && liveCount > 0 -> {
-                                                BadgedBox(
-                                                    badge = {
-                                                        Badge(containerColor = LiveCrimson) {
-                                                            Text("$liveCount")
-                                                        }
+                                        if (dest.route == ROUTE_FAVORITES_CALENDAR && favCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(containerColor = AmberGold) {
+                                                        Text("$favCount", color = PitchObsidian)
                                                     }
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                        contentDescription = dest.label
-                                                    )
                                                 }
-                                            }
-                                            dest.route == ROUTE_FAVORITES_CALENDAR && favCount > 0 -> {
-                                                BadgedBox(
-                                                    badge = {
-                                                        Badge(containerColor = AmberGold) {
-                                                            Text("$favCount", color = PitchObsidian)
-                                                        }
-                                                    }
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                                        contentDescription = dest.label
-                                                    )
-                                                }
-                                            }
-                                            else -> {
+                                            ) {
                                                 Icon(
                                                     imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
                                                     contentDescription = dest.label
                                                 )
                                             }
+                                        } else {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = dest.label
+                                            )
                                         }
                                     }
                                 },
@@ -359,7 +319,7 @@ fun GolMetricsApp(
                                     Text(
                                         text = dest.label,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         ),
                                         maxLines = 1,
@@ -565,7 +525,8 @@ fun GolMetricsApp(
                                     navController.navigate(ROUTE_ACCURACY)
                                 },
                                 onAddToParlay = viewModel::addParlayLeg,
-                                onRequestLiveTacticalReading = viewModel::requestLiveTacticalReadingForDetail
+                                onRequestLiveTacticalReading = viewModel::requestLiveTacticalReadingForDetail,
+                                onGeneratePreMatchScenarios = viewModel::generatePreMatchMarketScenarios
                             )
                         }
 

@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
+import com.example.data.formatVenueWithOwnership
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
@@ -489,147 +490,173 @@ fun MatchQuickPreviewBottomSheet(
                 border = BorderStroke(1.dp, cyberPitchBorderBrush(0.55f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Home Team
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TeamCrest(
-                            logoUrl = match.homeTeam.logoUrl,
-                            abbreviation = match.homeTeam.abbreviation,
-                            size = 46.dp,
-                            accentColor = TurfEmerald
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = match.homeTeam.shortName,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val homeRank = match.homeStanding?.let { "#${it.rank}" }
-                            ?: match.homeTeam.recordSummary.takeIf { it.isNotBlank() }
-                        if (!homeRank.isNullOrBlank()) {
-                            Text(
-                                text = homeRank,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TurfEmerald
+                        // Home Team
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            TeamCrest(
+                                logoUrl = match.homeTeam.logoUrl,
+                                abbreviation = match.homeTeam.abbreviation,
+                                size = 46.dp,
+                                accentColor = TurfEmerald
                             )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        val isHomeFav = match.homeTeam.id in favoriteTeamIds
-                        QuickTeamFavoritePill(
-                            isFavorite = isHomeFav,
-                            teamName = match.homeTeam.shortName,
-                            onClick = {
-                                onToggleFavoriteTeam(
-                                    LeagueTeamOption(
-                                        teamId = match.homeTeam.id,
-                                        name = match.homeTeam.name,
-                                        shortName = match.homeTeam.shortName,
-                                        logoUrl = match.homeTeam.logoUrl,
-                                        rank = match.homeStanding?.rank ?: 0,
-                                        leagueSlug = match.leagueSlug
-                                    )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = match.homeTeam.shortName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val homeRank = match.homeStanding?.let { "#${it.rank}" }
+                                ?: match.homeTeam.recordSummary.takeIf { it.isNotBlank() }
+                            if (!homeRank.isNullOrBlank()) {
+                                Text(
+                                    text = homeRank,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TurfEmerald
                                 )
-                            },
-                            testTag = "quick_sheet_home_fav_btn"
-                        )
-                    }
-
-                    // Center Score or Time
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 10.dp)
-                    ) {
-                        if (isLive || isPost) {
-                            Text(
-                                text = "${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0}",
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    letterSpacing = 1.sp
-                                ),
-                                color = if (isLive) LiveCrimson else TurfEmerald
-                            )
-                            Text(
-                                text = if (isLive) {
-                                    match.clockDisplay.ifBlank { match.statusDetail }
-                                } else {
-                                    "Final"
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val isHomeFav = match.homeTeam.id in favoriteTeamIds
+                            QuickTeamFavoritePill(
+                                isFavorite = isHomeFav,
+                                teamName = match.homeTeam.shortName,
+                                onClick = {
+                                    onToggleFavoriteTeam(
+                                        LeagueTeamOption(
+                                            teamId = match.homeTeam.id,
+                                            name = match.homeTeam.name,
+                                            shortName = match.homeTeam.shortName,
+                                            logoUrl = match.homeTeam.logoUrl,
+                                            rank = match.homeStanding?.rank ?: 0,
+                                            leagueSlug = match.leagueSlug
+                                        )
+                                    )
                                 },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (isLive) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant
+                                testTag = "quick_sheet_home_fav_btn"
                             )
-                        } else {
-                            Text(
-                                text = match.localTimeDisplay.ifBlank { "VS" },
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                                color = TacticalCyan
+                        }
+
+                        // Center Score or Time
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        ) {
+                            if (isLive || isPost) {
+                                Text(
+                                    text = "${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0}",
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 1.sp
+                                    ),
+                                    color = if (isLive) LiveCrimson else TurfEmerald
+                                )
+                                Text(
+                                    text = if (isLive) {
+                                        match.clockDisplay.ifBlank { match.statusDetail }
+                                    } else {
+                                        "Final"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isLive) LiveCrimson else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    text = match.localTimeDisplay.ifBlank { "VS" },
+                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = TacticalCyan
+                                )
+                                Text(
+                                    text = match.localDateDisplay.ifBlank { "Por iniciar" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        // Away Team
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            TeamCrest(
+                                logoUrl = match.awayTeam.logoUrl,
+                                abbreviation = match.awayTeam.abbreviation,
+                                size = 46.dp,
+                                accentColor = TacticalCyan
                             )
+                            Spacer(Modifier.height(6.dp))
                             Text(
-                                text = match.localDateDisplay.ifBlank { "Por iniciar" },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = match.awayTeam.shortName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val awayRank = match.awayStanding?.let { "#${it.rank}" }
+                                ?: match.awayTeam.recordSummary.takeIf { it.isNotBlank() }
+                            if (!awayRank.isNullOrBlank()) {
+                                Text(
+                                    text = awayRank,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TacticalCyan
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val isAwayFav = match.awayTeam.id in favoriteTeamIds
+                            QuickTeamFavoritePill(
+                                isFavorite = isAwayFav,
+                                teamName = match.awayTeam.shortName,
+                                onClick = {
+                                    onToggleFavoriteTeam(
+                                        LeagueTeamOption(
+                                            teamId = match.awayTeam.id,
+                                            name = match.awayTeam.name,
+                                            shortName = match.awayTeam.shortName,
+                                            logoUrl = match.awayTeam.logoUrl,
+                                            rank = match.awayStanding?.rank ?: 0,
+                                            leagueSlug = match.leagueSlug
+                                        )
+                                    )
+                                },
+                                testTag = "quick_sheet_away_fav_btn"
                             )
                         }
                     }
 
-                    // Away Team
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        TeamCrest(
-                            logoUrl = match.awayTeam.logoUrl,
-                            abbreviation = match.awayTeam.abbreviation,
-                            size = 46.dp,
-                            accentColor = TacticalCyan
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = match.awayTeam.shortName,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val awayRank = match.awayStanding?.let { "#${it.rank}" }
-                            ?: match.awayTeam.recordSummary.takeIf { it.isNotBlank() }
-                        if (!awayRank.isNullOrBlank()) {
+                    val venueLabel = match.formatVenueWithOwnership()
+                    if (venueLabel.isNotBlank()) {
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.55f))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("quick_sheet_venue_label"),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = awayRank,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TacticalCyan
+                                text = venueLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
-                        val isAwayFav = match.awayTeam.id in favoriteTeamIds
-                        QuickTeamFavoritePill(
-                            isFavorite = isAwayFav,
-                            teamName = match.awayTeam.shortName,
-                            onClick = {
-                                onToggleFavoriteTeam(
-                                    LeagueTeamOption(
-                                        teamId = match.awayTeam.id,
-                                        name = match.awayTeam.name,
-                                        shortName = match.awayTeam.shortName,
-                                        logoUrl = match.awayTeam.logoUrl,
-                                        rank = match.awayStanding?.rank ?: 0,
-                                        leagueSlug = match.leagueSlug
-                                    )
-                                )
-                            },
-                            testTag = "quick_sheet_away_fav_btn"
-                        )
                     }
                 }
             }

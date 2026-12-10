@@ -84,7 +84,7 @@ class FavoritesPreferencesRepository(private val context: Context) {
     }
 
     suspend fun toggleFavoriteLeague(leagueSlug: String) {
-        if (leagueSlug.isBlank() || leagueSlug == "all") return
+        if (leagueSlug.isBlank() || leagueSlug == "all" || leagueSlug == "all_american") return
         context.favoritesDataStore.edit { prefs ->
             val current = prefs[Keys.FAVORITE_LEAGUE_SLUGS]?.toMutableSet() ?: mutableSetOf()
             if (current.contains(leagueSlug)) current.remove(leagueSlug) else current.add(leagueSlug)

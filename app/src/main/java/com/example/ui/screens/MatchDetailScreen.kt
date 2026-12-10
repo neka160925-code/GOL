@@ -100,6 +100,10 @@ import com.example.data.BettingMarketOption
 import com.example.data.EventKind
 import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
+import com.example.data.formatVenueWithOwnership
+import com.example.data.hasConfirmedLineups
+import com.example.data.hasConfirmedStarters
+import com.example.data.isInPreMatchLineupWindow
 import com.example.data.LeagueTeamOption
 import com.example.data.LineupPlayer
 import com.example.data.MatchEvent
@@ -136,6 +140,7 @@ import com.example.ui.components.Top3KeyPlayersComparisonSection
 import com.example.ui.components.VedBadgesRow
 import com.example.ui.components.WhatIfSimulatorModalSheet
 import com.example.ui.components.resolveAmericanRecordText
+import com.example.ui.components.PreMatchStatisticalCenterCard
 import com.example.ui.share.ForecastShareCardRenderer
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
@@ -176,6 +181,7 @@ fun MatchDetailScreen(
     onOpenAccuracyHistory: () -> Unit = {},
     onAddToParlay: (FootballMatch, BettingMarketOption, Double) -> Unit = { _, _, _ -> },
     onRequestLiveTacticalReading: () -> Unit = {},
+    onGeneratePreMatchScenarios: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -299,6 +305,12 @@ fun MatchDetailScreen(
                             text = "Actualización en vivo cada 20s • ${uiState.lastUpdatedText}",
                             style = MaterialTheme.typography.labelSmall,
                             color = TurfEmerald
+                        )
+                    } else if (match?.isInPreMatchLineupWindow() == true) {
+                        Text(
+                            text = "Alineaciones cada 60s • ${uiState.lastUpdatedText}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TacticalCyan
                         )
                     } else if (uiState.lastUpdatedText.isNotBlank()) {
                         Text(
@@ -500,6 +512,43 @@ fun MatchDetailScreen(
                             )
                         }
                     }
+                    if (match.hasConfirmedLineups()) {
+                        item(key = "detail_tab0_confirmed_lineups", contentType = "confirmed_lineups_card") {
+                            ConfirmedStartingLineupsBannerCard(
+                                match = match,
+                                onOpenFullLineups = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedTab = 4
+                                }
+                            )
+                        }
+                    } else if (match.isInPreMatchLineupWindow()) {
+                        item(key = "detail_tab0_prematch_lineup_watch", contentType = "prematch_lineup_watch") {
+                            PreMatchLineupsWatchCard(
+                                isRefreshing = uiState.isLiveRefreshing,
+                                lastUpdatedText = uiState.lastUpdatedText,
+                                onRefreshNow = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRefreshNow()
+                                }
+                            )
+                        }
+                    }
+                    item(key = "detail_tab0_prematch_center", contentType = "prematch_statistical_center") {
+                        PreMatchStatisticalCenterCard(
+                            match = match,
+                            scenariosState = uiState.preMatchScenariosState,
+                            onGenerateScenarios = onGeneratePreMatchScenarios
+                        )
+                    }
+                    item(key = "detail_tab0_home_away_splits", contentType = "home_away_trends") {
+                        HomeAwayMarketTrendsSection(match = match)
+                    }
+                    if (match.homeInjuries.isNotEmpty() || match.awayInjuries.isNotEmpty()) {
+                        item(key = "detail_tab0_injuries", contentType = "injuries_section") {
+                            InjuriesAndSuspensionsSection(match = match)
+                        }
+                    }
                 }
 
                 1 -> {
@@ -694,7 +743,14 @@ fun MatchDetailScreen(
                 }
 
                 3 -> {
-                    // Predicción Poisson + Mercados Ampliados + Calculadora +EV / Kelly + Gemini AI
+                    // Centro Estadístico Pre-Partido y Mercado + Poisson + Mercados Ampliados + Calculadora +EV + Gemini AI
+                    item(key = "detail_tab3_prematch_center", contentType = "prematch_statistical_center") {
+                        PreMatchStatisticalCenterCard(
+                            match = match,
+                            scenariosState = uiState.preMatchScenariosState,
+                            onGenerateScenarios = onGeneratePreMatchScenarios
+                        )
+                    }
                     item(key = "detail_tab3_poisson", contentType = "poisson_prediction_card") {
                         PoissonPredictionCard(match = match)
                     }
@@ -1061,6 +1117,34 @@ private fun MatchScoreboardHeader(
                             )
                         },
                         testTag = "fav_toggle_away"
+                    )
+                }
+            }
+
+            val scoreboardVenue = match.formatVenueWithOwnership()
+            if (scoreboardVenue.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (match.isNeutralSite) AmberGold.copy(alpha = 0.14f) else CarbonElevated.copy(alpha = 0.85f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (match.isNeutralSite) AmberGold.copy(alpha = 0.45f) else BorderSubtle.copy(alpha = 0.8f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("detail_venue_ownership_badge")
+                ) {
+                    Text(
+                        text = scoreboardVenue,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -2187,11 +2271,23 @@ private fun MatchInfoCard(match: FootballMatch) {
                     )
                 }
             }
-            if (match.venue.isNotBlank()) {
+            val venueOwnership = match.formatVenueWithOwnership()
+            if (venueOwnership.isNotBlank()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.LocationOn, contentDescription = null, tint = TurfEmerald, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.LocationOn,
+                        contentDescription = null,
+                        tint = if (match.isNeutralSite) AmberGold else TurfEmerald,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Spacer(Modifier.width(8.dp))
-                    Text("Estadio: ${match.venue}", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = venueOwnership,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (match.isNeutralSite) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
             if (match.referee.isNotBlank()) {
@@ -2417,11 +2513,15 @@ private fun TeamLineupCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "XI TITULAR",
+                            text = if (lineup.hasConfirmedStarters()) {
+                                "✅ XI TITULAR CONFIRMADO"
+                            } else {
+                                "XI TITULAR"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             letterSpacing = 0.8.sp,
-                            color = accent
+                            color = if (lineup.hasConfirmedStarters()) TurfEmerald else accent
                         )
                         Text(
                             text = "POS",
@@ -2764,6 +2864,224 @@ private fun PlayerEventMiniBadges(
                     fontWeight = FontWeight.Bold,
                     color = accent,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreMatchLineupsWatchCard(
+    isRefreshing: Boolean,
+    lastUpdatedText: String,
+    onRefreshNow: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("prematch_lineup_watch_card"),
+        shape = RoundedCornerShape(16.dp),
+        color = CarbonSurface,
+        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Groups,
+                contentDescription = null,
+                tint = TacticalCyan,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Alineaciones pre-partido en vigilancia",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = if (lastUpdatedText.isNotBlank()) {
+                        "Buscando XI oficial cada 60s • Últ. revisión $lastUpdatedText"
+                    } else {
+                        "Buscando XI oficial automáticamente cada 60 segundos"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TacticalCyan
+                )
+            }
+            OutlinedButton(
+                onClick = onRefreshNow,
+                enabled = !isRefreshing,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TurfEmerald),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("prematch_lineup_refresh_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Buscar alineaciones",
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (isRefreshing) "Revisando..." else "Actualizar",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConfirmedStartingLineupsBannerCard(
+    match: FootballMatch,
+    onOpenFullLineups: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("confirmed_lineups_card"),
+        shape = MaterialTheme.shapes.large,
+        color = CarbonSurface,
+        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "✅ XI Titular Confirmado",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = TurfEmerald
+                    )
+                    Text(
+                        text = "Titulares oficiales de ESPN listos antes del inicio e incluidos en TactiQ AI",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenFullLineups,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.5f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalCyan),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("open_full_lineups_tab_btn")
+                ) {
+                    Text(
+                        text = "Ver pizarra",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            ConfirmedTeamStartersCompactBlock(
+                teamSummary = match.homeTeam,
+                lineup = match.homeLineup,
+                accent = TurfEmerald
+            )
+            ConfirmedTeamStartersCompactBlock(
+                teamSummary = match.awayTeam,
+                lineup = match.awayLineup,
+                accent = TacticalCyan
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConfirmedTeamStartersCompactBlock(
+    teamSummary: TeamSummary,
+    lineup: TeamLineup?,
+    accent: Color
+) {
+    val starters = remember(lineup) {
+        if (lineup.hasConfirmedStarters()) lineup!!.players.filter { it.isStarter } else emptyList()
+    }
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = CarbonElevated.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    TeamCrest(
+                        logoUrl = teamSummary.logoUrl,
+                        abbreviation = teamSummary.abbreviation,
+                        accentColor = accent,
+                        size = 22.dp
+                    )
+                    Text(
+                        text = teamSummary.shortName.ifBlank { teamSummary.name },
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val formationText = lineup?.formation?.takeIf { it.isNotBlank() && it != "Depth Chart" }.orEmpty()
+                if (formationText.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = accent.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = formationText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+
+            if (starters.isNotEmpty()) {
+                val displayText = starters.joinToString(" • ") { p ->
+                    val jerseyTag = if (p.jersey.isNotBlank()) "#${p.jersey} " else ""
+                    "$jerseyTag${p.name}"
+                }
+                Text(
+                    text = displayText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f)
+                )
+            } else {
+                Text(
+                    text = "⏳ XI titular aún pendiente de publicación en ESPN",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

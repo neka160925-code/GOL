@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -55,6 +56,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
+import com.example.data.cardGoalAndRedCardHighlights
+import com.example.data.formatVenueWithOwnership
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
@@ -538,6 +541,42 @@ private fun LiveMatchCard(
                         )
                     }
                 }
+            }
+
+            val liveVenueLabel = match.formatVenueWithOwnership()
+            if (liveVenueLabel.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = liveVenueLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_venue_${match.id}")
+                )
+            }
+
+            val cardHighlights = remember(match.events) { match.cardGoalAndRedCardHighlights() }
+            if (cardHighlights.isNotEmpty()) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = cardHighlights.joinToString(" · ") { it.displayText },
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = Color(0xFFD5F5E3),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("live_highlights_${match.id}")
+                )
             }
 
             if (isAmerican) {

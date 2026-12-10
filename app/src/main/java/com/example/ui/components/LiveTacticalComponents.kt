@@ -242,7 +242,7 @@ private fun HighPressureIndicatorBadge(
                 modifier = Modifier.size(11.dp)
             )
             Text(
-                text = "🔥 Alta Presión",
+                text = "🔥 Presión: $teamAbbr",
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 9.5.sp

@@ -281,7 +281,11 @@ class AmericanFootballRepository {
         )
     }
 
-    suspend fun fetchMatchDetail(leagueSlug: String, eventId: String): FootballMatch? = withContext(Dispatchers.IO) {
+    suspend fun fetchMatchDetail(
+        leagueSlug: String,
+        eventId: String,
+        forceRefresh: Boolean = false
+    ): FootballMatch? = withContext(Dispatchers.IO) {
         val effectiveSlug = if (leagueSlug == "all_american" || leagueSlug == "all") "nfl" else leagueSlug
         val standings = runCatching { fetchStandings(effectiveSlug) }.getOrDefault(emptyList())
         val body = executeGet("$BASE_SITE_URL/$effectiveSlug/summary?event=$eventId", forceNetwork = true)
@@ -301,6 +305,7 @@ class AmericanFootballRepository {
             completedSummaryCache[eventId] = body
         }
 
+        val refreshInjuriesFromNetwork = forceRefresh || parsed.status == MatchStatus.PRE
         coroutineScope {
             val homeFormDef = async(Dispatchers.IO) {
                 runCatching { fetchTeamRecentForm(effectiveSlug, parsed.homeTeam.id, parsed.homeTeam.shortName, parsed.id) }.getOrNull()
@@ -310,14 +315,16 @@ class AmericanFootballRepository {
             }
             val homeInjDef = async(Dispatchers.IO) {
                 val key = "${effectiveSlug}_${parsed.homeTeam.id}"
-                injuriesCache[key] ?: runCatching {
-                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.homeTeam.id}?enable=injuries")
+                val cached = if (!refreshInjuriesFromNetwork) injuriesCache[key] else null
+                cached ?: runCatching {
+                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.homeTeam.id}?enable=injuries", forceNetwork = refreshInjuriesFromNetwork)
                 }.getOrNull()?.also { injuriesCache[key] = it }
             }
             val awayInjDef = async(Dispatchers.IO) {
                 val key = "${effectiveSlug}_${parsed.awayTeam.id}"
-                injuriesCache[key] ?: runCatching {
-                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}?enable=injuries")
+                val cached = if (!refreshInjuriesFromNetwork) injuriesCache[key] else null
+                cached ?: runCatching {
+                    executeGet("$BASE_SITE_URL/$effectiveSlug/teams/${parsed.awayTeam.id}?enable=injuries", forceNetwork = refreshInjuriesFromNetwork)
                 }.getOrNull()?.also { injuriesCache[key] = it }
             }
             val homeStatsDef = async(Dispatchers.IO) {

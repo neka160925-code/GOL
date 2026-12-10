@@ -239,7 +239,8 @@ data class TeamLineup(
     val teamId: String,
     val teamName: String,
     val formation: String,
-    val players: List<LineupPlayer>
+    val players: List<LineupPlayer>,
+    val isConfirmedOfficial: Boolean = false
 )
 
 data class ExpandedMarkets(
@@ -836,6 +837,28 @@ data class AccuracySummaryStats(
     val byLeague: List<LeagueAccuracyStat> = emptyList()
 )
 
+data class MatchMarketOdds(
+    val providerName: String = "",
+    val homeMoneyline: String = "",
+    val drawMoneyline: String = "",
+    val awayMoneyline: String = "",
+    val homeImpliedProbPct: Int? = null,
+    val drawImpliedProbPct: Int? = null,
+    val awayImpliedProbPct: Int? = null,
+    val overUnderLine: Double? = null,
+    val overOdds: String = "",
+    val underOdds: String = "",
+    val overImpliedProbPct: Int? = null,
+    val underImpliedProbPct: Int? = null,
+    val spreadDetails: String = ""
+) {
+    val has1X2Odds: Boolean
+        get() = homeImpliedProbPct != null && awayImpliedProbPct != null
+
+    val hasAnyData: Boolean
+        get() = has1X2Odds || overUnderLine != null || spreadDetails.isNotBlank()
+}
+
 data class FootballMatch(
     val id: String,
     val leagueSlug: String,
@@ -849,6 +872,7 @@ data class FootballMatch(
     val clockDisplay: String,
     val currentMinute: Int,
     val venue: String,
+    val isNeutralSite: Boolean = false,
     val homeTeam: TeamSummary,
     val awayTeam: TeamSummary,
     val stats: List<MatchStatItem> = emptyList(),
@@ -873,11 +897,129 @@ data class FootballMatch(
     val oddsDetails: String = "",
     val spreadLine: String = "",
     val overUnderLine: String = "",
+    val marketOdds: MatchMarketOdds? = null,
     val stageLabel: String = "",
     val isKnockoutStage: Boolean = false,
     val sport: SportMode = SportMode.SOCCER,
     val gridironSituation: GridironSituation? = null
 )
+
+fun FootballMatch.formatVenueWithOwnership(): String {
+    val cleanVenue = venue.trim()
+    val homeLabel = homeTeam.shortName.ifBlank { homeTeam.name }.trim()
+    return when {
+        cleanVenue.isNotBlank() && isNeutralSite -> "🏟️ $cleanVenue · Sede Neutral"
+        cleanVenue.isNotBlank() && homeLabel.isNotBlank() -> "🏟️ $cleanVenue · Casa de $homeLabel"
+        cleanVenue.isNotBlank() -> "🏟️ $cleanVenue"
+        isNeutralSite -> "🏟️ Sede Neutral"
+        else -> ""
+    }
+}
+
+fun FootballMatch.formatVenueContextForAi(): String {
+    val cleanVenue = venue.trim()
+    val homeFull = homeTeam.name.ifBlank { homeTeam.shortName }.trim()
+    val awayFull = awayTeam.name.ifBlank { awayTeam.shortName }.trim()
+    return if (isNeutralSite) {
+        val stadiumPart = if (cleanVenue.isNotBlank()) "$cleanVenue · " else ""
+        "Estadio y localía: ${stadiumPart}SEDE NEUTRAL (ninguno de los dos equipos juega en su propia cancha; no hay ventaja tradicional de localía, aunque $homeFull figura administrativamente como local y $awayFull como visitante)."
+    } else {
+        val stadiumPart = if (cleanVenue.isNotBlank()) "$cleanVenue · Casa de $homeFull" else "Casa de $homeFull"
+        "Estadio y localía: $stadiumPart ($homeFull juega en su propio estadio como local con factor cancha; $awayFull viaja como visitante)."
+    }
+}
+
+fun TeamLineup?.hasConfirmedStarters(): Boolean =
+    this != null && isConfirmedOfficial && players.any { it.isStarter }
+
+fun FootballMatch.hasConfirmedLineups(): Boolean =
+    homeLineup.hasConfirmedStarters() || awayLineup.hasConfirmedStarters()
+
+fun FootballMatch.isInPreMatchLineupWindow(nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (status != MatchStatus.PRE || dateEpochMs <= 0L) return false
+    val msUntilKickoff = dateEpochMs - nowMs
+    return msUntilKickoff in (-45L * 60_000L)..(90L * 60_000L)
+}
+
+data class MatchCardKeyEvent(
+    val displayText: String,
+    val isRedCard: Boolean,
+    val isHome: Boolean,
+    val minuteValue: Int
+)
+
+fun FootballMatch.cardGoalAndRedCardHighlights(): List<MatchCardKeyEvent> {
+    if (sport == SportMode.AMERICAN_FOOTBALL || events.isEmpty()) return emptyList()
+    val relevantKinds = setOf(
+        EventKind.GOAL,
+        EventKind.PENALTY_GOAL,
+        EventKind.OWN_GOAL,
+        EventKind.RED_CARD
+    )
+    return events
+        .asSequence()
+        .filter { it.kind in relevantKinds }
+        .sortedWith(compareBy<MatchEvent> { it.minuteValue }.thenBy { it.id })
+        .distinctBy { ev ->
+            Triple(
+                ev.kind == EventKind.RED_CARD,
+                ev.minuteValue,
+                ev.isHome to ev.playerName.trim().lowercase()
+            )
+        }
+        .map { ev ->
+            val shortPlayer = formatCompactEventPlayerName(
+                rawName = ev.playerName,
+                fallback = if (ev.kind == EventKind.RED_CARD) "Expulsión" else "Gol"
+            )
+            val minLabel = ev.minuteDisplay.trim().let { rawMin ->
+                when {
+                    rawMin.isNotBlank() && rawMin.contains("'") -> rawMin
+                    rawMin.isNotBlank() && rawMin.all { it.isDigit() || it == '+' } -> "$rawMin'"
+                    rawMin.isNotBlank() -> rawMin
+                    ev.minuteValue > 0 -> "${ev.minuteValue}'"
+                    else -> ""
+                }
+            }
+            val suffix = when (ev.kind) {
+                EventKind.PENALTY_GOAL -> " (P)"
+                EventKind.OWN_GOAL -> " (AG)"
+                else -> ""
+            }
+            val icon = if (ev.kind == EventKind.RED_CARD) "🟥" else "⚽"
+            val label = buildString {
+                append(icon)
+                append(" ")
+                append(shortPlayer)
+                if (minLabel.isNotBlank()) {
+                    append(" ")
+                    append(minLabel)
+                }
+                append(suffix)
+            }
+            MatchCardKeyEvent(
+                displayText = label,
+                isRedCard = ev.kind == EventKind.RED_CARD,
+                isHome = ev.isHome,
+                minuteValue = ev.minuteValue
+            )
+        }
+        .toList()
+}
+
+private fun formatCompactEventPlayerName(rawName: String, fallback: String): String {
+    val clean = rawName.trim()
+    if (clean.isBlank()) return fallback
+    val parts = clean.split(Regex("\\s+")).filter { it.isNotBlank() }
+    val compact = when {
+        parts.size <= 1 -> clean
+        parts.first().endsWith(".") || parts.first().length <= 2 -> parts.last()
+        parts.last().equals("Jr.", ignoreCase = true) || parts.last().equals("Jr", ignoreCase = true) ->
+            "${parts[parts.lastIndex - 1]} ${parts.last()}"
+        else -> parts.last()
+    }
+    return if (compact.length > 15) compact.take(14) + "…" else compact
+}
 
 data class AiMatchAnalysis(
     val headline: String,
@@ -1072,12 +1214,15 @@ data class LiveMomentumMetrics(
     val isHomeHighPressure: Boolean,
     val isAwayHighPressure: Boolean,
     val dominantAbbr: String,
+    val dominantShortName: String = dominantAbbr,
     val homePossessionPct: Int,
     val awayPossessionPct: Int,
     val homeShotsOnTarget: Int,
     val awayShotsOnTarget: Int,
     val homeCorners: Int,
     val awayCorners: Int,
+    val homeRecentAttacks: Int = 0,
+    val awayRecentAttacks: Int = 0,
     val homeTotalYards: Int = 0,
     val awayTotalYards: Int = 0,
     val homeFirstDowns: Int = 0,
@@ -1090,6 +1235,9 @@ data class LiveMomentumMetrics(
 
 object LiveMomentumCalculator {
     fun calculate(match: FootballMatch): LiveMomentumMetrics {
+        val homeDisplay = match.homeTeam.shortName.ifBlank { match.homeTeam.abbreviation }
+        val awayDisplay = match.awayTeam.shortName.ifBlank { match.awayTeam.abbreviation }
+
         if (match.sport == SportMode.AMERICAN_FOOTBALL) {
             val hYds = match.stats.firstOrNull { it.key == "totalYards" }?.homeValue ?: 0f
             val aYds = match.stats.firstOrNull { it.key == "totalYards" }?.awayValue ?: 0f
@@ -1098,8 +1246,13 @@ object LiveMomentumCalculator {
             val possStat = match.stats.firstOrNull { it.key == "possessionTime" || it.key == "possessionPct" }
             val hPossRaw = possStat?.homeValue ?: 50f
             val aPossRaw = possStat?.awayValue ?: 50f
+            val redZoneBoost = when {
+                match.gridironSituation?.isRedZone == true && match.gridironSituation.possessionIsHome -> 0.12f
+                match.gridironSituation?.isRedZone == true && !match.gridironSituation.possessionIsHome -> -0.12f
+                else -> 0f
+            }
 
-            val hasTelemetry = (hYds + aYds > 0f || hFd + aFd > 0f || possStat != null)
+            val hasTelemetry = (hYds + aYds > 0f || hFd + aFd > 0f || possStat != null || match.gridironSituation?.isRedZone == true)
             val totalYds = hYds + aYds
             val totalFd = hFd + aFd
             val totalPoss = hPossRaw + aPossRaw
@@ -1107,18 +1260,21 @@ object LiveMomentumCalculator {
             val fdShare = if (totalFd > 0f) hFd / totalFd else ydsShare
             val possShare = if (totalPoss > 0f) hPossRaw / totalPoss else ydsShare
 
-            val weighted = (0.45f * ydsShare + 0.35f * fdShare + 0.20f * possShare).coerceIn(0.08f, 0.92f)
+            val weighted = (0.45f * ydsShare + 0.35f * fdShare + 0.20f * possShare + redZoneBoost).coerceIn(0.08f, 0.92f)
             val homePush = kotlin.math.round(weighted * 100f).toInt().coerceIn(8, 92)
             val awayPush = 100 - homePush
             val homePossPct = if (totalPoss > 0f) kotlin.math.round((hPossRaw / totalPoss) * 100f).toInt().coerceIn(1, 99) else 50
             val awayPossPct = 100 - homePossPct
+            val homeHigh = hasTelemetry && homePush >= 64
+            val awayHigh = hasTelemetry && awayPush >= 64
 
             return LiveMomentumMetrics(
                 homePushPct = homePush,
                 awayPushPct = awayPush,
-                isHomeHighPressure = hasTelemetry && homePush > 70,
-                isAwayHighPressure = hasTelemetry && awayPush > 70,
+                isHomeHighPressure = homeHigh,
+                isAwayHighPressure = awayHigh,
                 dominantAbbr = if (homePush >= awayPush) match.homeTeam.abbreviation else match.awayTeam.abbreviation,
+                dominantShortName = if (homePush >= awayPush) homeDisplay else awayDisplay,
                 homePossessionPct = homePossPct,
                 awayPossessionPct = awayPossPct,
                 homeShotsOnTarget = 0,
@@ -1145,30 +1301,65 @@ object LiveMomentumCalculator {
         val hCorners = cornersStat?.homeValue ?: 0f
         val aCorners = cornersStat?.awayValue ?: 0f
 
-        val hasTelemetry = (possStat != null || hSot + aSot > 0f || hCorners + aCorners > 0f)
+        // Compare recent attacking plays (shots, corners, goals within last ~15' or last 6 attacking events)
+        val attackKinds = setOf(EventKind.SHOT, EventKind.CORNER, EventKind.GOAL, EventKind.PENALTY_GOAL)
+        val attackEvents = match.events.filter { it.kind in attackKinds }
+        val windowStartMin = (match.currentMinute - 15).coerceAtLeast(0)
+        val recentWindowEvents = if (match.currentMinute > 0) {
+            attackEvents.filter { it.minuteValue >= windowStartMin }.ifEmpty { attackEvents.take(6) }
+        } else {
+            attackEvents.take(6)
+        }
+        val homeRecentAttacks = recentWindowEvents.count { it.isHome }
+        val awayRecentAttacks = recentWindowEvents.count { !it.isHome }
+        val totalRecentAttacks = homeRecentAttacks + awayRecentAttacks
+
+        val hasTelemetry = (possStat != null || hSot + aSot > 0f || hCorners + aCorners > 0f || totalRecentAttacks > 0)
         val totalPoss = (hPoss + aPoss).coerceAtLeast(1f)
         val possShare = (hPoss / totalPoss).coerceIn(0f, 1f)
         val totalSot = hSot + aSot
         val sotShare = if (totalSot > 0f) (hSot / totalSot).coerceIn(0f, 1f) else possShare
         val totalCorners = hCorners + aCorners
-        val cornerShare = if (totalCorners > 0f) (hCorners / totalCorners).coerceIn(0f, 1f) else possShare
+        val cornerShare = if (totalCorners > 0f) (hCorners / totalCorners).coerceIn(0f, 1f) else sotShare
+        val recentAttackShare = if (totalRecentAttacks > 0) {
+            (homeRecentAttacks.toFloat() / totalRecentAttacks.toFloat()).coerceIn(0f, 1f)
+        } else {
+            sotShare
+        }
 
-        val rawHome = (0.40f * possShare + 0.35f * sotShare + 0.25f * cornerShare).coerceIn(0.08f, 0.92f)
+        val rawHome = (
+            0.40f * sotShare +
+                0.25f * recentAttackShare +
+                0.20f * possShare +
+                0.15f * cornerShare
+            ).coerceIn(0.08f, 0.92f)
         val homePush = kotlin.math.round(rawHome * 100f).toInt().coerceIn(8, 92)
         val awayPush = 100 - homePush
+
+        val sotDiff = hSot - aSot
+        val recentDiff = homeRecentAttacks - awayRecentAttacks
+        val homeHigh = hasTelemetry && (
+            homePush >= 64 || (homePush >= 59 && (sotDiff >= 2f || recentDiff >= 2))
+            )
+        val awayHigh = hasTelemetry && !homeHigh && (
+            awayPush >= 64 || (awayPush >= 59 && (-sotDiff >= 2f || -recentDiff >= 2))
+            )
 
         return LiveMomentumMetrics(
             homePushPct = homePush,
             awayPushPct = awayPush,
-            isHomeHighPressure = hasTelemetry && homePush > 70,
-            isAwayHighPressure = hasTelemetry && awayPush > 70,
+            isHomeHighPressure = homeHigh,
+            isAwayHighPressure = awayHigh,
             dominantAbbr = if (homePush >= awayPush) match.homeTeam.abbreviation else match.awayTeam.abbreviation,
+            dominantShortName = if (homePush >= awayPush) homeDisplay else awayDisplay,
             homePossessionPct = kotlin.math.round(hPoss).toInt().coerceIn(0, 100),
             awayPossessionPct = kotlin.math.round(aPoss).toInt().coerceIn(0, 100),
             homeShotsOnTarget = hSot.toInt(),
             awayShotsOnTarget = aSot.toInt(),
             homeCorners = hCorners.toInt(),
             awayCorners = aCorners.toInt(),
+            homeRecentAttacks = homeRecentAttacks,
+            awayRecentAttacks = awayRecentAttacks,
             isAmericanFootball = false,
             hasLiveTelemetry = hasTelemetry
         )
