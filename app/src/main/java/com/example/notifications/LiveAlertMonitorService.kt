@@ -19,7 +19,9 @@ import com.example.data.FootballRepository
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.SupportedLeagues
+import com.example.data.hasConfirmedLineups
 import com.example.data.local.FavoritesPreferencesRepository
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +45,8 @@ class LiveAlertMonitorService : Service() {
         private const val ACTION_STOP = "com.example.notifications.ACTION_STOP_MONITOR"
         private const val POLL_INTERVAL_MS = 40_000L
         private const val IMMINENT_WINDOW_MS = 15L * 60L * 1000L
+        private const val PRE_MATCH_LINEUP_WINDOW_MS = 75L * 60L * 1000L
+        private const val LINEUP_PROBE_INTERVAL_MS = 55_000L
         private const val RECENT_KICKOFF_GRACE_MS = 4L * 60L * 60L * 1000L
         private const val MAX_CONSECUTIVE_EMPTY_POLLS = 4
 
@@ -73,6 +77,7 @@ class LiveAlertMonitorService : Service() {
     private lateinit var favoritesRepo: FavoritesPreferencesRepository
     private val footballRepo = FootballRepository()
     private val americanRepo = AmericanFootballRepository()
+    private val lastLineupProbeAt = ConcurrentHashMap<String, Long>()
 
     override fun onCreate() {
         super.onCreate()
@@ -125,7 +130,9 @@ class LiveAlertMonitorService : Service() {
                         val fetched = fetchWatchedMatches(prefs)
                         if (fetched.isEmpty()) {
                             consecutiveEmptyCycles++
-                            val hasLocalImminentOrLive = prefs.watchedMatchesMeta.any { it.isImminentOrLive() }
+                            val hasLocalImminentOrLive = prefs.watchedMatchesMeta.any {
+                                it.isImminentOrLive() || it.isInLineupWatchWindow()
+                            }
                             if (!hasLocalImminentOrLive && consecutiveEmptyCycles >= MAX_CONSECUTIVE_EMPTY_POLLS) {
                                 shouldStop = true
                             } else if (consecutiveEmptyCycles >= MAX_CONSECUTIVE_EMPTY_POLLS * 2) {
@@ -200,6 +207,11 @@ class LiveAlertMonitorService : Service() {
             }
         }
 
+        // Si hay equipos favoritos sin metadato de liga, asegurar consulta general de fútbol
+        if (prefs.favoriteTeamIds.isNotEmpty() && soccerLeagues.isEmpty() && americanLeagues.isEmpty()) {
+            soccerLeagues.add("all")
+        }
+
         // Si existen IDs en campana sin metadata explícita, incluir scoreboard global soccer
         val metaIds = prefs.watchedMatchesMeta.map { it.matchId }.toSet()
         if (prefs.scheduledAlertMatchIds.any { it !in metaIds }) {
@@ -235,15 +247,17 @@ class LiveAlertMonitorService : Service() {
         val foundIds = baseList.map { it.id }.toSet()
 
         // Consulta puntual de detalle para partidos con campana que no aparezcan en el scoreboard del día
-        val missingBellTargets = activeBellTargets.filter { it.matchId !in foundIds && it.isImminentOrLive() }
+        val missingBellTargets = activeBellTargets.filter {
+            it.matchId !in foundIds && (it.isImminentOrLive() || it.isInLineupWatchWindow())
+        }
         val extraDetails = if (missingBellTargets.isNotEmpty()) {
             missingBellTargets.map { target ->
                 async {
                     runCatching {
                         if (target.sport == SportMode.AMERICAN_FOOTBALL || target.leagueSlug in SupportedLeagues.AMERICAN_SLUGS) {
-                            americanRepo.fetchMatchDetail(target.leagueSlug.ifBlank { "nfl" }, target.matchId)
+                            americanRepo.fetchMatchDetail(target.leagueSlug.ifBlank { "nfl" }, target.matchId, forceRefresh = true)
                         } else {
-                            footballRepo.fetchMatchDetail(target.leagueSlug.ifBlank { "all" }, target.matchId)
+                            footballRepo.fetchMatchDetail(target.leagueSlug.ifBlank { "all" }, target.matchId, forceRefresh = true)
                         }
                     }.getOrNull()
                 }
@@ -252,7 +266,41 @@ class LiveAlertMonitorService : Service() {
             emptyList()
         }
 
-        (baseList + extraDetails).distinctBy { it.id }
+        val combined = (baseList + extraDetails).distinctBy { it.id }
+        val nowMs = System.currentTimeMillis()
+        val bellIds = prefs.scheduledAlertMatchIds + metaIds
+        val lineupProbeCandidates = combined.filter { match ->
+            val isFavOrBell = match.id in bellIds ||
+                match.homeTeam.id in prefs.favoriteTeamIds ||
+                match.awayTeam.id in prefs.favoriteTeamIds
+            val inWindow = match.dateEpochMs > 0L &&
+                (match.dateEpochMs - nowMs) in (-15L * 60_000L)..PRE_MATCH_LINEUP_WINDOW_MS
+            val lastProbe = lastLineupProbeAt[match.id] ?: 0L
+            isFavOrBell &&
+                match.status == MatchStatus.PRE &&
+                inWindow &&
+                !match.hasConfirmedLineups() &&
+                !notifier.hasSentLineupAlert(match.id) &&
+                (nowMs - lastProbe) >= LINEUP_PROBE_INTERVAL_MS
+        }.take(3)
+
+        if (lineupProbeCandidates.isEmpty()) {
+            combined
+        } else {
+            val probedById = lineupProbeCandidates.map { candidate ->
+                lastLineupProbeAt[candidate.id] = nowMs
+                async {
+                    runCatching {
+                        if (candidate.sport == SportMode.AMERICAN_FOOTBALL || candidate.leagueSlug in SupportedLeagues.AMERICAN_SLUGS) {
+                            americanRepo.fetchMatchDetail(candidate.leagueSlug.ifBlank { "nfl" }, candidate.id, forceRefresh = true)
+                        } else {
+                            footballRepo.fetchMatchDetail(candidate.leagueSlug.ifBlank { "all" }, candidate.id, forceRefresh = true)
+                        }
+                    }.getOrNull()
+                }
+            }.awaitAll().filterNotNull().associateBy { it.id }
+            combined.map { probedById[it.id] ?: it }
+        }
     }
 
     private fun hasAnyActiveOrImminentMatch(
@@ -265,10 +313,10 @@ class LiveAlertMonitorService : Service() {
 
         val anyFetchedActive = fetched.any { match ->
             val isBell = match.id in bellIds
-            val isFavTeamOrLeague = match.homeTeam.id in prefs.favoriteTeamIds ||
-                match.awayTeam.id in prefs.favoriteTeamIds ||
-                match.leagueSlug in prefs.favoriteLeagueSlugs
-            val isWatched = isBell || isFavTeamOrLeague || (watchAllLive && match.status == MatchStatus.LIVE)
+            val isFavTeam = match.homeTeam.id in prefs.favoriteTeamIds ||
+                match.awayTeam.id in prefs.favoriteTeamIds
+            val isFavLeague = match.leagueSlug in prefs.favoriteLeagueSlugs
+            val isWatched = isBell || isFavTeam || isFavLeague || (watchAllLive && match.status == MatchStatus.LIVE)
             if (!isWatched) return@any false
 
             when (match.status) {
@@ -276,7 +324,8 @@ class LiveAlertMonitorService : Service() {
                 MatchStatus.POST -> false
                 MatchStatus.PRE -> {
                     val kickoff = match.dateEpochMs
-                    kickoff > 0L && (kickoff - nowMs) in -RECENT_KICKOFF_GRACE_MS..IMMINENT_WINDOW_MS
+                    val preWindow = if (isBell || isFavTeam) PRE_MATCH_LINEUP_WINDOW_MS else IMMINENT_WINDOW_MS
+                    kickoff > 0L && (kickoff - nowMs) in -RECENT_KICKOFF_GRACE_MS..preWindow
                 }
             }
         }
@@ -286,7 +335,7 @@ class LiveAlertMonitorService : Service() {
         // pero no apareció en el feed todavía, mantener vivo hasta confirmarlo finalizado.
         val fetchedIds = fetched.map { it.id }.toSet()
         return prefs.watchedMatchesMeta.any { target ->
-            target.matchId !in fetchedIds && target.isImminentOrLive(nowMs)
+            target.matchId !in fetchedIds && (target.isImminentOrLive(nowMs) || target.isInLineupWatchWindow(nowMs))
         }
     }
 

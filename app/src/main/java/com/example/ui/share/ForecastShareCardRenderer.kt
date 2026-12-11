@@ -19,6 +19,7 @@ import com.example.data.AiMatchAnalysis
 import com.example.data.FootballMatch
 import com.example.data.MatchStatus
 import com.example.data.SportMode
+import com.example.data.resolveMarketContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -376,19 +377,30 @@ object ForecastShareCardRenderer {
         )
 
         // 6. Key Markets Trio
-        val over25 = aiAnalysis?.calibratedOver25Prob?.takeIf { it > 0 } ?: match.prediction.over25Prob
+        val mc = match.resolveMarketContext()
+        val over25 = aiAnalysis?.calibratedOver25Prob?.takeIf { it > 0 } ?: mc.overProbPct
         val btts = aiAnalysis?.calibratedBttsProb?.takeIf { it > 0 } ?: match.prediction.bttsProb
+        val favSpreadSharePct = aiAnalysis?.calibratedBttsProb?.takeIf { it > 0 } ?: mc.favoriteSpreadCoverProbPct
+        val dogSpreadSharePct = (100 - favSpreadSharePct).coerceIn(1, 99)
         val marketItems = if (isAmerican) {
             listOf(
-                Triple("ALTAS 44.5 PTS", "${match.prediction.expandedMarkets.nflTotalOver445Prob}%", cyan),
-                Triple("SPREAD LOC -3.5", "${match.prediction.expandedMarkets.nflSpreadHomeMinus35Prob}%", emerald),
-                Triple("SPREAD VIS -3.5", "${match.prediction.expandedMarkets.nflSpreadAwayMinus35Prob}%", gold)
+                Triple("ALTAS ${mc.overUnderLineFormatted} PTS", "$over25%", cyan),
+                Triple("${mc.favoriteAbbr} ${mc.favoriteSpreadFormatted}", "$favSpreadSharePct%", emerald),
+                Triple("${mc.underdogAbbr} ${mc.underdogSpreadFormatted}", "$dogSpreadSharePct%", gold)
             )
         } else {
             listOf(
-                Triple("MÁS 2.5 GOLES", "$over25%", cyan),
+                Triple(
+                    if (mc.hasRealOverUnderFromEspn) "MÁS ${mc.overUnderLineFormatted} GOLES" else "MÁS 2.5 GOLES",
+                    "$over25%",
+                    cyan
+                ),
                 Triple("AMBOS MARCAN", "$btts%", emerald),
-                Triple("DOBLE OP. 1X", "${match.prediction.doubleChance1X}%", gold)
+                Triple(
+                    if (mc.hasRealSpreadFromEspn) "${mc.favoriteAbbr} ${mc.favoriteSpreadFormatted}" else "DOBLE OP. 1X",
+                    if (mc.hasRealSpreadFromEspn) "${mc.favoriteSpreadCoverProbPct}%" else "${match.prediction.doubleChance1X}%",
+                    gold
+                )
             )
         }
         val boxGap = 20f

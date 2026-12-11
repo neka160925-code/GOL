@@ -75,6 +75,7 @@ import com.example.data.MatchChatMessage
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.WhatIfSimulationResult
+import com.example.data.resolveMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.AmberGoldContainer
 import com.example.ui.theme.BorderSubtle
@@ -945,8 +946,11 @@ private fun WhatIfSimulationResultView(
 ) {
     val base = match.prediction
     val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
-    val baseOver = if (isAmerican) base.expandedMarkets.nflTotalOver445Prob else base.over25Prob
-    val baseSec = if (isAmerican) base.expandedMarkets.nflSpreadHomeMinus35Prob else base.bttsProb
+    val mc = remember(match.id, match.marketOdds, match.prediction, match.spreadLine, match.overUnderLine) {
+        match.resolveMarketContext()
+    }
+    val baseOver = if (isAmerican || mc.hasRealOverUnderFromEspn) mc.overProbPct else base.over25Prob
+    val baseSec = if (isAmerican || mc.hasRealSpreadFromEspn) mc.favoriteSpreadCoverProbPct else base.bttsProb
 
     Surface(
         modifier = Modifier
@@ -1034,7 +1038,11 @@ private fun WhatIfSimulationResultView(
                         accent = TacticalCyan
                     )
                     WhatIfDeltaColumn(
-                        title = if (isAmerican) "+44.5 Pts" else "+2.5 Goles",
+                        title = if (isAmerican || mc.hasRealOverUnderFromEspn) {
+                            "Más ${mc.overUnderLineFormatted}"
+                        } else {
+                            "+2.5 Goles"
+                        },
                         baseVal = "$baseOver%",
                         newVal = "${result.overProb}%",
                         delta = result.overProb - baseOver,
@@ -1104,7 +1112,11 @@ private fun WhatIfSimulationResultView(
                     append(" - ")
                     append(String.format(Locale.US, "%.2f", result.expectedAwayScore))
                     append("  •  ")
-                    append(if (isAmerican) "Spread Loc -3.5: " else "Ambos Marcan: ")
+                    append(if (isAmerican || mc.hasRealSpreadFromEspn) {
+                        "${mc.favoriteAbbr} ${mc.favoriteSpreadFormatted}: "
+                    } else {
+                        "Ambos Marcan: "
+                    })
                     append("${result.secondaryMarketProb}%")
                     val secDelta = result.secondaryMarketProb - baseSec
                     val sign = if (secDelta > 0) "+" else ""

@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.Balance
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Share
@@ -46,6 +47,8 @@ import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.MatchStatus
+import com.example.data.ResolvedMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.AmberGoldContainer
 import com.example.ui.theme.BorderSubtle
@@ -68,11 +71,16 @@ fun AiPredictionSection(
     isAmericanFootball: Boolean = false,
     homeTeamShortName: String = "Local",
     awayTeamShortName: String = "Visita",
+    matchStatus: MatchStatus = MatchStatus.PRE,
+    finalScoreText: String = "",
     onShareForecast: (() -> Unit)? = null,
     onForceReanalyzeClick: (() -> Unit)? = null,
+    marketContext: ResolvedMarketContext? = null,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
+    val isPostMatchMode = matchStatus == MatchStatus.POST ||
+        (aiState is AiAnalysisUiState.Success && aiState.analysis.isPostMatchReview)
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
@@ -97,12 +105,31 @@ fun AiPredictionSection(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Análisis Táctico con IA",
+                        text = if (isPostMatchMode) {
+                            "Resumen Táctico Post-Partido"
+                        } else {
+                            "Análisis Táctico con IA"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (isPostMatchMode) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = TacticalCyanContainer,
+                        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("ai_post_match_badge")
+                    ) {
+                        Text(
+                            text = "FINAL • 3 CLAVES",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TacticalCyan,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
 
@@ -171,10 +198,13 @@ fun AiPredictionSection(
             when (aiState) {
                 is AiAnalysisUiState.Idle -> {
                     Text(
-                        text = if (isAmericanFootball) {
-                            "Evalúa eficiencia aérea vs. terrestre, efectividad en 3ra oportunidad y Zona Roja, diferencial de turnovers y reporte médico para calibrar probabilidades con confianza justificada."
-                        } else {
-                            "Evalúa Local vs. Visita (goles y tiros al arco), bajas confirmadas, historial H2H y posición en tabla para calibrar porcentajes 1X2, +2.5 goles y Ambos Marcan."
+                        text = when {
+                            isPostMatchMode ->
+                                "Partido finalizado. Genera un resumen ejecutivo en 3 puntos clave explicando las razones estadísticas del marcador final."
+                            isAmericanFootball ->
+                                "Evalúa eficiencia aérea vs. terrestre, efectividad en 3ra oportunidad y Zona Roja, diferencial de turnovers y reporte médico para calibrar probabilidades con confianza justificada."
+                            else ->
+                                "Evalúa Local vs. Visita (goles y tiros al arco), bajas confirmadas, historial H2H y posición en tabla para calibrar porcentajes 1X2, +2.5 goles y Ambos Marcan."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -191,18 +221,18 @@ fun AiPredictionSection(
                             .testTag("ai_analyze_button"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = AmberGold,
+                            containerColor = if (isPostMatchMode) TacticalCyan else AmberGold,
                             contentColor = PitchObsidian
                         )
                     ) {
                         Icon(
-                            imageVector = Icons.Default.AutoAwesome,
+                            imageVector = if (isPostMatchMode) Icons.Default.FactCheck else Icons.Default.AutoAwesome,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Generar Predicción con IA",
+                            text = if (isPostMatchMode) "Generar Resumen Post-Partido" else "Generar Predicción con IA",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                         )
                     }
@@ -210,8 +240,12 @@ fun AiPredictionSection(
 
                 is AiAnalysisUiState.Loading -> {
                     AiAnalysisShimmerSkeleton(
-                        accentColor = AmberGold,
-                        statusLabel = "Consultando noticias 48h, bajas, H2H y calibrando IA..."
+                        accentColor = if (isPostMatchMode) TacticalCyan else AmberGold,
+                        statusLabel = if (isPostMatchMode) {
+                            "Analizando estadísticas finales y redactando resumen en 3 puntos..."
+                        } else {
+                            "Consultando noticias 48h, bajas, H2H y calibrando IA..."
+                        }
                     )
                 }
 
@@ -241,6 +275,16 @@ fun AiPredictionSection(
 
                 is AiAnalysisUiState.Success -> {
                     val data = aiState.analysis
+                    if (isPostMatchMode) {
+                        PostMatchExecutiveSummaryContent(
+                            data = data,
+                            finalScoreText = finalScoreText.ifBlank { data.projectedScore },
+                            homeTeamShortName = homeTeamShortName,
+                            awayTeamShortName = awayTeamShortName,
+                            isAmericanFootball = isAmericanFootball,
+                            onShareForecast = onShareForecast
+                        )
+                    } else {
                     val confidenceColor = when {
                         data.confidenceLevel.contains("Alto", ignoreCase = true) -> TurfEmerald
                         data.confidenceLevel.contains("Bajo", ignoreCase = true) -> LiveCrimson
@@ -395,7 +439,11 @@ fun AiPredictionSection(
                                         ) {
                                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                                                 Text(
-                                                    text = if (isAmericanFootball) "ALTAS / BAJAS PTS" else "MÁS / MENOS 2.5 GOLES",
+                                                    text = when {
+                                                        marketContext != null -> "ALTAS / BAJAS (${marketContext.overUnderLineFormatted})"
+                                                        isAmericanFootball -> "ALTAS / BAJAS PTS"
+                                                        else -> "MÁS / MENOS 2.5 GOLES"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = TacticalCyan,
                                                     maxLines = 1,
@@ -403,7 +451,11 @@ fun AiPredictionSection(
                                                 )
                                                 Spacer(Modifier.height(2.dp))
                                                 Text(
-                                                    text = "+ ${data.calibratedOver25Prob}%  ·  - $underPct%",
+                                                    text = if (marketContext != null) {
+                                                        "Más ${marketContext.overUnderLineFormatted}: ${data.calibratedOver25Prob}%  ·  Menos: $underPct%"
+                                                    } else {
+                                                        "+ ${data.calibratedOver25Prob}%  ·  - $underPct%"
+                                                    },
                                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
@@ -419,7 +471,12 @@ fun AiPredictionSection(
                                         ) {
                                             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                                                 Text(
-                                                    text = if (isAmericanFootball) "SPREAD LOCAL -3.5" else "AMBOS MARCAN",
+                                                    text = when {
+                                                        isAmericanFootball && marketContext != null ->
+                                                            "SPREAD ${marketContext.favoriteAbbr} ${marketContext.favoriteSpreadFormatted}"
+                                                        isAmericanFootball -> "SPREAD FAVORITO"
+                                                        else -> "AMBOS MARCAN"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = TurfEmerald,
                                                     maxLines = 1,
@@ -427,8 +484,10 @@ fun AiPredictionSection(
                                                 )
                                                 Spacer(Modifier.height(2.dp))
                                                 Text(
-                                                    text = if (isAmericanFootball) {
-                                                        "Cubre ${data.calibratedBttsProb}%  ·  No ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%"
+                                                    text = if (isAmericanFootball && marketContext != null) {
+                                                        "${marketContext.favoriteAbbr} ${marketContext.favoriteSpreadFormatted}: ${data.calibratedBttsProb}%  ·  ${marketContext.underdogAbbr} ${marketContext.underdogSpreadFormatted}: ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%"
+                                                    } else if (isAmericanFootball) {
+                                                        "Favorito ${data.calibratedBttsProb}%  ·  No Fav. ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%"
                                                     } else {
                                                         "Sí ${data.calibratedBttsProb}%  ·  No ${(100 - data.calibratedBttsProb).coerceIn(0, 100)}%"
                                                     },
@@ -438,6 +497,14 @@ fun AiPredictionSection(
                                             }
                                         }
                                     }
+                                }
+                                if (isAmericanFootball && marketContext != null) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "${marketContext.favoriteSpreadRuleText} · ${marketContext.underdogSpreadRuleText}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -767,8 +834,192 @@ fun AiPredictionSection(
                             )
                         }
                     }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PostMatchExecutiveSummaryContent(
+    data: com.example.data.AiMatchAnalysis,
+    finalScoreText: String,
+    homeTeamShortName: String,
+    awayTeamShortName: String,
+    isAmericanFootball: Boolean,
+    onShareForecast: (() -> Unit)?
+) {
+    val haptics = LocalHapticFeedback.current
+    val points = data.postMatchExecutivePoints.ifEmpty { data.keyFactors }.take(3)
+
+    Text(
+        text = data.headline,
+        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+        color = MaterialTheme.colorScheme.onSurface
+    )
+    Spacer(Modifier.height(10.dp))
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = CarbonElevated,
+        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "MARCADOR FINAL",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = TacticalCyan
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "$homeTeamShortName vs $awayTeamShortName",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = TurfEmeraldContainer,
+                border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.5f))
+            ) {
+                Text(
+                    text = finalScoreText,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = TurfEmerald,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
+        }
+    }
+
+    if (points.isNotEmpty()) {
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "3 Puntos Clave del Resultado",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = TurfEmerald
+        )
+        Spacer(Modifier.height(8.dp))
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.testTag("post_match_executive_points")
+        ) {
+            points.forEachIndexed { index, point ->
+                val accent = when (index) {
+                    0 -> TurfEmerald
+                    1 -> TacticalCyan
+                    else -> AmberGold
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = CarbonElevated,
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(11.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = accent.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = "${index + 1}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = point,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (data.tacticalSummary.isNotBlank()) {
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = data.tacticalSummary,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+
+    if (data.offensiveDefensiveDiff.isNotBlank() || data.goalsCornersTrendNote.isNotBlank() || data.injuriesImpactNote.isNotBlank()) {
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (data.offensiveDefensiveDiff.isNotBlank()) {
+                TacticalPillarCard(
+                    icon = Icons.Default.Balance,
+                    title = if (isAmericanFootball) "Volumen y Eficiencia Final" else "Dominio y Volumen Ofensivo",
+                    body = data.offensiveDefensiveDiff,
+                    accent = TurfEmerald
+                )
+            }
+            if (data.goalsCornersTrendNote.isNotBlank()) {
+                TacticalPillarCard(
+                    icon = Icons.Default.ShowChart,
+                    title = "Efectividad y Ritmo del Encuentro",
+                    body = data.goalsCornersTrendNote,
+                    accent = TacticalCyan
+                )
+            }
+            if (data.injuriesImpactNote.isNotBlank()) {
+                TacticalPillarCard(
+                    icon = Icons.Default.FactCheck,
+                    title = "Eventos Determinantes y Bajas",
+                    body = data.injuriesImpactNote,
+                    accent = AmberGold
+                )
+            }
+        }
+    }
+
+    if (onShareForecast != null) {
+        Spacer(Modifier.height(14.dp))
+        OutlinedButton(
+            onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onShareForecast()
+            },
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.65f)),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = TacticalCyan),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("ai_share_forecast_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.Share,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Compartir Resumen",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+            )
         }
     }
 }

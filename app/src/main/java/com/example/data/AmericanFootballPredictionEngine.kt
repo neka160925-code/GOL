@@ -27,7 +27,8 @@ object AmericanFootballPredictionEngine {
         status: MatchStatus,
         elapsedMinutes: Int, // 0..60 (4 quarters x 15 min)
         liveStats: List<MatchStatItem>,
-        situation: GridironSituation? = null
+        situation: GridironSituation? = null,
+        marketOdds: MatchMarketOdds? = null
     ): MatchPrediction {
         val curHome = homeTeam.score ?: 0
         val curAway = awayTeam.score ?: 0
@@ -153,15 +154,30 @@ object AmericanFootballPredictionEngine {
             if (a == topHome) if (hwPct >= awPct) max(0, a - 3) else a + 3 else a
         }
 
+        val dynamicHomeSpread = marketOdds?.spreadValue ?: run {
+            val mag = ((abs(expDiff) * 2.0).roundToInt() / 2.0).coerceAtLeast(0.5)
+            if (expDiff >= 0.0) -mag else mag
+        }
+        val dynamicTotalLine = marketOdds?.overUnderLine
+            ?: (((expTotal * 2.0).roundToInt() / 2.0).coerceIn(28.5, 72.5))
+        val dynamicHomeSpreadProb = (normalCdf((expDiff + dynamicHomeSpread) / sigmaDiff) * 100.0)
+            .roundToInt().coerceIn(3, 97)
+        val dynamicAwaySpreadProb = (100 - dynamicHomeSpreadProb).coerceIn(3, 97)
+        val dynamicOverProb = marketOdds?.overImpliedProbPct
+            ?: (normalCdf((expTotal - dynamicTotalLine) / sigmaTotal) * 100.0).roundToInt().coerceIn(4, 96)
+        val dynamicUnderProb = marketOdds?.underImpliedProbPct ?: (100 - dynamicOverProb).coerceIn(4, 96)
+
         val (recMarket, confidence) = pickBestNflMarket(
             homeName = homeTeam.shortName,
             awayName = awayTeam.shortName,
-            hw = hwPct,
-            aw = awPct,
-            spreadHMinus35 = spreadHMinus35,
-            spreadAMinus35 = spreadAMinus35,
-            over445 = over445,
-            under445 = under445,
+            hw = marketOdds?.homeImpliedProbPct ?: hwPct,
+            aw = marketOdds?.awayImpliedProbPct ?: awPct,
+            homeSpread = dynamicHomeSpread,
+            homeSpreadProb = dynamicHomeSpreadProb,
+            awaySpreadProb = dynamicAwaySpreadProb,
+            totalLine = dynamicTotalLine,
+            overProb = dynamicOverProb,
+            underProb = dynamicUnderProb,
             expDiff = expDiff,
             expTotal = expTotal
         )
@@ -253,25 +269,35 @@ object AmericanFootballPredictionEngine {
         awayName: String,
         hw: Int,
         aw: Int,
-        spreadHMinus35: Int,
-        spreadAMinus35: Int,
-        over445: Int,
-        under445: Int,
+        homeSpread: Double,
+        homeSpreadProb: Int,
+        awaySpreadProb: Int,
+        totalLine: Double,
+        overProb: Int,
+        underProb: Int,
         expDiff: Double,
         expTotal: Double
     ): Pair<String, String> {
+        fun fmtSpread(v: Double): String {
+            if (abs(v) < 0.05) return "0"
+            val r = (abs(v) * 2.0).roundToInt() / 2.0
+            val mag = if (abs(r - r.toInt()) < 0.05) r.toInt().toString() else String.format(java.util.Locale.US, "%.1f", r)
+            return if (v < 0) "-$mag" else "+$mag"
+        }
+        val ouStr = String.format(java.util.Locale.US, "%.1f", (totalLine * 2.0).roundToInt() / 2.0)
+        val awaySpread = if (abs(homeSpread) < 0.05) 0.0 else -homeSpread
         val options = listOf(
             "Gana $homeName (ML $hw%)" to hw,
             "Gana $awayName (ML $aw%)" to aw,
-            "$homeName -3.5 Pts ($spreadHMinus35%)" to spreadHMinus35,
-            "$awayName -3.5 Pts ($spreadAMinus35%)" to spreadAMinus35,
-            "Más 44.5 Pts ($over445%)" to over445,
-            "Menos 44.5 Pts ($under445%)" to under445
+            "$homeName ${fmtSpread(homeSpread)} Pts ($homeSpreadProb%)" to homeSpreadProb,
+            "$awayName ${fmtSpread(awaySpread)} Pts ($awaySpreadProb%)" to awaySpreadProb,
+            "Más de $ouStr Pts ($overProb%)" to overProb,
+            "Menos de $ouStr Pts ($underProb%)" to underProb
         )
         val best = options.maxByOrNull { it.second } ?: ("Gana $homeName" to hw)
         val confidence = when {
             best.second >= 70 || abs(expDiff) >= 7.0 -> "Alta"
-            best.second >= 58 || abs(expTotal - 44.5) >= 4.0 -> "Media-Alta"
+            best.second >= 58 || abs(expTotal - totalLine) >= 4.0 -> "Media-Alta"
             best.second >= 50 -> "Media"
             else -> "Especulativa"
         }

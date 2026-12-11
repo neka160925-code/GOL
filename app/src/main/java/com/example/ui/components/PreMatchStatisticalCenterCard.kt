@@ -47,6 +47,7 @@ import com.example.data.SportMode
 import com.example.data.TeamRecentFormSummary
 import com.example.data.VenueSplitStats
 import com.example.data.formatVenueWithOwnership
+import com.example.data.resolveMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -187,6 +188,15 @@ fun PreMatchStatisticalCenterCard(
             }
 
             // 1. ESPN Pickcenter / Odds + Implied Probability Bars
+            val mc = remember(
+                match.id,
+                match.marketOdds,
+                match.prediction,
+                match.spreadLine,
+                match.overUnderLine
+            ) {
+                match.resolveMarketContext()
+            }
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = PitchObsidian.copy(alpha = 0.7f),
@@ -197,10 +207,10 @@ fun PreMatchStatisticalCenterCard(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val hasRealOdds = marketOdds?.has1X2Odds == true
-                    val homeProb = marketOdds?.homeImpliedProbPct ?: match.prediction.homeWinProb
-                    val drawProb = if (isAmerican) null else (marketOdds?.drawImpliedProbPct ?: match.prediction.drawProb)
-                    val awayProb = marketOdds?.awayImpliedProbPct ?: match.prediction.awayWinProb
+                    val hasRealOdds = mc.hasRealMoneylineOdds
+                    val homeProb = mc.homeWinProbPct
+                    val drawProb = mc.drawProbPct
+                    val awayProb = mc.awayWinProbPct
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -209,9 +219,9 @@ fun PreMatchStatisticalCenterCard(
                     ) {
                         Text(
                             text = if (hasRealOdds) {
-                                "MOMIOS Y PROBABILIDAD IMPLÍCITA"
+                                if (isAmerican) "GANADOR DIRECTO (ML) Y MOMIOS" else "GANADOR DIRECTO (1X2) Y MOMIOS"
                             } else {
-                                "PROBABILIDAD BASE (SIN MOMIOS ESPN AÚN)"
+                                "GANADOR DIRECTO (PROBABILIDAD BASE)"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.ExtraBold,
@@ -219,9 +229,9 @@ fun PreMatchStatisticalCenterCard(
                             ),
                             color = if (hasRealOdds) TurfEmerald else TacticalCyan
                         )
-                        if (!marketOdds?.spreadDetails.isNullOrBlank()) {
+                        if (isAmerican || mc.hasRealSpreadFromEspn) {
                             Text(
-                                text = marketOdds?.spreadDetails.orEmpty(),
+                                text = mc.spreadSummaryPair,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = AmberGold
                             )
@@ -269,7 +279,7 @@ fun PreMatchStatisticalCenterCard(
                     ) {
                         OddsImpliedBox(
                             label = "Local (${match.homeTeam.abbreviation})",
-                            oddsText = marketOdds?.homeMoneyline?.ifBlank { "—" } ?: "—",
+                            oddsText = mc.homeMoneyline.ifBlank { "—" },
                             probPct = homeProb,
                             accent = TurfEmerald,
                             modifier = Modifier.weight(1f)
@@ -277,7 +287,7 @@ fun PreMatchStatisticalCenterCard(
                         if (!isAmerican && drawProb != null) {
                             OddsImpliedBox(
                                 label = "Empate",
-                                oddsText = marketOdds?.drawMoneyline?.ifBlank { "—" } ?: "—",
+                                oddsText = mc.drawMoneyline.ifBlank { "—" },
                                 probPct = drawProb,
                                 accent = AmberGold,
                                 modifier = Modifier.weight(1f)
@@ -285,77 +295,127 @@ fun PreMatchStatisticalCenterCard(
                         }
                         OddsImpliedBox(
                             label = "Visita (${match.awayTeam.abbreviation})",
-                            oddsText = marketOdds?.awayMoneyline?.ifBlank { "—" } ?: "—",
+                            oddsText = mc.awayMoneyline.ifBlank { "—" },
                             probPct = awayProb,
                             accent = TacticalCyan,
                             modifier = Modifier.weight(1f)
                         )
                     }
 
-                    // Over/Under Line & Implied Probability Bar
-                    val ouLine = marketOdds?.overUnderLine ?: match.overUnderLine.toDoubleOrNull()
-                    if (ouLine != null) {
-                        val lineFormatted = String.format(Locale.US, "%.1f", ouLine)
-                        val overPct = marketOdds?.overImpliedProbPct ?: if (isAmerican) 50 else match.prediction.over25Prob
-                        val underPct = marketOdds?.underImpliedProbPct ?: (100 - overPct).coerceIn(1, 99)
-
+                    // Spread / Hándicap Box with opposite signs (-X vs +X) and Spanish explanations
+                    if (isAmerican || mc.hasRealSpreadFromEspn) {
                         HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CarbonSurface,
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.38f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("prematch_spread_box")
                         ) {
-                            Text(
-                                text = "Altas / Bajas (Línea $lineFormatted)",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            val overOddsTag = marketOdds?.overOdds?.takeIf { it.isNotBlank() }?.let { "O $it" }.orEmpty()
-                            val underOddsTag = marketOdds?.underOdds?.takeIf { it.isNotBlank() }?.let { "U $it" }.orEmpty()
-                            val oddsPair = listOf(overOddsTag, underOddsTag).filter { it.isNotBlank() }.joinToString(" · ")
-                            if (oddsPair.isNotBlank()) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
-                                    text = oddsPair,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = TacticalCyan
+                                    text = if (isAmerican) "Spread / Hándicap" else "Hándicap Asiático / Spread",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = AmberGold
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OddsImpliedBox(
+                                        label = "${mc.favoriteAbbr} (Favorito)",
+                                        oddsText = mc.favoriteSpreadFormatted,
+                                        probPct = mc.favoriteSpreadCoverProbPct,
+                                        accent = TurfEmerald,
+                                        modifier = Modifier.weight(1f),
+                                        subLinePrefix = "Línea "
+                                    )
+                                    OddsImpliedBox(
+                                        label = "${mc.underdogAbbr} (No Fav.)",
+                                        oddsText = mc.underdogSpreadFormatted,
+                                        probPct = mc.underdogSpreadCoverProbPct,
+                                        accent = TacticalCyan,
+                                        modifier = Modifier.weight(1f),
+                                        subLinePrefix = "Línea "
+                                    )
+                                }
+                                Text(
+                                    text = "${mc.favoriteSpreadRuleText}\n${mc.underdogSpreadRuleText}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(CarbonElevated)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(overPct.coerceAtLeast(1).toFloat())
-                                    .fillMaxHeight()
-                                    .background(TurfEmerald)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .weight(underPct.coerceAtLeast(1).toFloat())
-                                    .fillMaxHeight()
-                                    .background(TacticalCyan)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                    }
+
+                    // Over/Under Line & Implied Probability Bar
+                    val lineFormatted = mc.overUnderLineFormatted
+                    val overPct = mc.overProbPct
+                    val underPct = mc.underProbPct
+
+                    HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Altas / Bajas (Total $lineFormatted ${mc.unitLabelShort})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val overOddsTag = mc.overOdds.takeIf { it.isNotBlank() }?.let { "O $it" }.orEmpty()
+                        val underOddsTag = mc.underOdds.takeIf { it.isNotBlank() }?.let { "U $it" }.orEmpty()
+                        val oddsPair = listOf(overOddsTag, underOddsTag).filter { it.isNotBlank() }.joinToString(" · ")
+                        if (oddsPair.isNotBlank()) {
                             Text(
-                                text = "Altas +$lineFormatted: $overPct%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = TurfEmerald
-                            )
-                            Text(
-                                text = "Bajas -$lineFormatted: $underPct%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                text = oddsPair,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = TacticalCyan
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(CarbonElevated)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(overPct.coerceAtLeast(1).toFloat())
+                                .fillMaxHeight()
+                                .background(TurfEmerald)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(underPct.coerceAtLeast(1).toFloat())
+                                .fillMaxHeight()
+                                .background(TacticalCyan)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${mc.overLabel}: $overPct%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TurfEmerald
+                        )
+                        Text(
+                            text = "${mc.underLabel}: $underPct%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = TacticalCyan
+                        )
                     }
                 }
             }
@@ -682,7 +742,8 @@ private fun OddsImpliedBox(
     oddsText: String,
     probPct: Int,
     accent: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subLinePrefix: String = "Momio "
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -709,7 +770,7 @@ private fun OddsImpliedBox(
                 color = accent
             )
             Text(
-                text = "Momio $oddsText",
+                text = "$subLinePrefix$oddsText",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1

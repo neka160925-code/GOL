@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
@@ -104,6 +105,7 @@ import com.example.data.FootballMatch
 import com.example.data.TeamRestInfo
 import com.example.data.computeRestInfo
 import com.example.data.confirmedKeyStartersToWatch
+import com.example.data.formatBroadcastLabel
 import com.example.data.formatVenueWithOwnership
 import com.example.data.hasConfirmedLineups
 import com.example.data.hasConfirmedStarters
@@ -115,10 +117,12 @@ import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.TeamLineup
 import com.example.data.TeamSummary
+import com.example.data.resolveMarketContext
 import com.example.notifications.ReminderActionResult
 import com.example.ui.components.AiPredictionSection
 import com.example.ui.components.AmericanFootballLinesRow
 import com.example.ui.components.AmericanFootballQuarterTable
+import com.example.ui.components.computeStrongestStatisticalTrend
 import com.example.ui.components.ExpandedMarketsCard
 import com.example.ui.components.FeaturedPlayersCarousel
 import com.example.ui.components.FormBadgesRow
@@ -580,6 +584,11 @@ fun MatchDetailScreen(
                     item(key = "detail_tab0_home_away_splits", contentType = "home_away_trends") {
                         HomeAwayMarketTrendsSection(match = match)
                     }
+                    if (match.headToHead?.matches?.isNotEmpty() == true) {
+                        item(key = "detail_tab0_h2h", contentType = "h2h_section") {
+                            HeadToHeadSection(match = match)
+                        }
+                    }
                     if (match.homeInjuries.isNotEmpty() || match.awayInjuries.isNotEmpty()) {
                         item(key = "detail_tab0_injuries", contentType = "injuries_section") {
                             InjuriesAndSuspensionsSection(match = match)
@@ -893,6 +902,15 @@ fun MatchDetailScreen(
                         }
                     }
                     item(key = "detail_tab3_ai_section", contentType = "ai_prediction_section") {
+                        val detailMarketContext = remember(
+                            match.id,
+                            match.marketOdds,
+                            match.prediction,
+                            match.spreadLine,
+                            match.overUnderLine
+                        ) {
+                            match.resolveMarketContext()
+                        }
                         AiPredictionSection(
                             aiState = uiState.aiState,
                             onAnalyzeClick = onAnalyzeWithAi,
@@ -900,7 +918,10 @@ fun MatchDetailScreen(
                             isAmericanFootball = match.sport == SportMode.AMERICAN_FOOTBALL,
                             homeTeamShortName = match.homeTeam.shortName,
                             awayTeamShortName = match.awayTeam.shortName,
-                            onShareForecast = { triggerShareForecast(match) }
+                            matchStatus = match.status,
+                            finalScoreText = "${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0}",
+                            onShareForecast = { triggerShareForecast(match) },
+                            marketContext = detailMarketContext
                         )
                     }
                 }
@@ -1157,7 +1178,8 @@ private fun MatchScoreboardHeader(
             }
 
             val scoreboardVenue = match.formatVenueWithOwnership()
-            if (scoreboardVenue.isNotBlank()) {
+            val scoreboardBroadcast = match.formatBroadcastLabel()
+            if (scoreboardVenue.isNotBlank() || scoreboardBroadcast.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -1170,17 +1192,43 @@ private fun MatchScoreboardHeader(
                         .fillMaxWidth()
                         .testTag("detail_venue_ownership_badge")
                 ) {
-                    Text(
-                        text = scoreboardVenue,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (scoreboardVenue.isNotBlank()) {
+                            Text(
+                                text = scoreboardVenue,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (scoreboardBroadcast.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = TacticalCyan.copy(alpha = 0.12f),
+                                border = BorderStroke(0.75.dp, TacticalCyan.copy(alpha = 0.4f)),
+                                modifier = Modifier.testTag("detail_broadcast_badge")
+                            ) {
+                                Text(
+                                    text = scoreboardBroadcast,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = TacticalCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -2080,6 +2128,26 @@ private fun SeasonTeamColumn(
 fun PoissonPredictionCard(match: FootballMatch) {
     val p = match.prediction
     val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
+    val mc = remember(
+        match.id,
+        match.marketOdds,
+        match.prediction,
+        match.spreadLine,
+        match.overUnderLine
+    ) {
+        match.resolveMarketContext()
+    }
+    val strongestTrend = remember(
+        match.id,
+        match.marketOdds,
+        match.prediction,
+        match.homeRecentForm,
+        match.awayRecentForm,
+        match.homeStanding,
+        match.awayStanding
+    ) {
+        computeStrongestStatisticalTrend(match)
+    }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
@@ -2157,23 +2225,63 @@ fun PoissonPredictionCard(match: FootballMatch) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = if (isAmerican) "Más 44.5 Pts" else "Más 2.5 Goles",
-                    value = if (isAmerican) "${p.expandedMarkets.nflTotalOver445Prob}%" else "${p.over25Prob}%",
+                    label = if (isAmerican || mc.hasRealOverUnderFromEspn) {
+                        "Más ${mc.overUnderLineFormatted} ${mc.unitLabelShort}"
+                    } else {
+                        "Más 2.5 Goles"
+                    },
+                    value = if (isAmerican || mc.hasRealOverUnderFromEspn) "${mc.overProbPct}%" else "${p.over25Prob}%",
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = if (isAmerican) "Spread -3.5" else "Ambos Marcan",
-                    value = if (isAmerican) "${p.expandedMarkets.nflSpreadHomeMinus35Prob}%" else "${p.bttsProb}%",
+                    label = if (isAmerican || mc.hasRealSpreadFromEspn) {
+                        if (mc.isPickEm) "Hándicap PK" else "${mc.favoriteAbbr} ${mc.favoriteSpreadFormatted}"
+                    } else {
+                        "Ambos Marcan"
+                    },
+                    value = if (isAmerican || mc.hasRealSpreadFromEspn) "${mc.favoriteSpreadCoverProbPct}%" else "${p.bttsProb}%",
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = if (isAmerican) "Ambos ≥14" else "Doble 1X / X2",
-                    value = if (isAmerican) "${p.bttsProb}%" else "${p.doubleChance1X}%/${p.doubleChanceX2}%",
+                    label = when {
+                        isAmerican -> "${mc.underdogAbbr} ${mc.underdogSpreadFormatted}"
+                        mc.hasRealSpreadFromEspn -> "${mc.underdogAbbr} ${mc.underdogSpreadFormatted}"
+                        else -> "Doble 1X / X2"
+                    },
+                    value = if (isAmerican || mc.hasRealSpreadFromEspn) {
+                        "${mc.underdogSpreadCoverProbPct}%"
+                    } else {
+                        "${p.doubleChance1X}%/${p.doubleChanceX2}%"
+                    },
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            if (isAmerican || mc.hasRealSpreadFromEspn) {
+                Spacer(Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = PitchObsidian.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.35f))
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "Spread (${mc.spreadSummaryPair}) · Total (${mc.overLabel}: ${mc.overProbPct}% vs ${mc.underLabel}: ${mc.underProbPct}%)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = AmberGold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${mc.favoriteSpreadRuleText}\n${mc.underdogSpreadRuleText}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -2182,12 +2290,21 @@ fun PoissonPredictionCard(match: FootballMatch) {
                 shape = RoundedCornerShape(10.dp),
                 color = CarbonElevated
             ) {
-                Text(
-                    text = "Tendencia Estadística: ${p.recommendedMarket}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = TurfEmerald,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        text = "Tendencia Estadística: ${strongestTrend.pickLabel} (${strongestTrend.confidencePct}%)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TurfEmerald
+                    )
+                    if (strongestTrend.reasons.isNotEmpty()) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = strongestTrend.reasons.first(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
 
             // Racha Real de Liga Doméstica y Copas (Últimos 5 encuentros)
@@ -2322,6 +2439,17 @@ private fun MatchInfoCard(match: FootballMatch) {
                             fontWeight = if (match.isNeutralSite) FontWeight.SemiBold else FontWeight.Normal
                         ),
                         color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+            if (match.broadcastChannels.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.LiveTv, contentDescription = null, tint = TacticalCyan, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Transmisión: ${match.broadcastChannels.joinToString(" / ")}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = TacticalCyan
                     )
                 }
             }

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
+import com.example.data.formatBroadcastLabel
 import com.example.data.formatVenueWithOwnership
 import com.example.data.latestLiveGoalHighlight
 import com.example.data.separatedCardHighlights
@@ -545,21 +546,53 @@ private fun LiveMatchCard(
             }
 
             val liveVenueLabel = match.formatVenueWithOwnership()
-            if (liveVenueLabel.isNotBlank()) {
+            val liveBroadcastLabel = match.formatBroadcastLabel()
+            if (liveVenueLabel.isNotBlank() || liveBroadcastLabel.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
-                Text(
-                    text = liveVenueLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.Medium
-                    ),
-                    color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("live_venue_${match.id}")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    if (liveVenueLabel.isNotBlank()) {
+                        Text(
+                            text = liveVenueLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .testTag("live_venue_${match.id}")
+                        )
+                    }
+                    if (liveVenueLabel.isNotBlank() && liveBroadcastLabel.isNotBlank()) {
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    if (liveBroadcastLabel.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = TacticalCyan.copy(alpha = 0.12f),
+                            border = BorderStroke(0.75.dp, TacticalCyan.copy(alpha = 0.38f)),
+                            modifier = Modifier.testTag("live_broadcast_${match.id}")
+                        ) {
+                            Text(
+                                text = liveBroadcastLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = TacticalCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             val latestLiveGoal = remember(match.events, match.homeTeam, match.awayTeam) {

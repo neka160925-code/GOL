@@ -35,6 +35,7 @@ import com.example.data.MatchStatus
 import com.example.data.PlayByPlayTranslator
 import com.example.data.StandingRow
 import com.example.data.TeamSummary
+import com.example.data.resolveMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -43,9 +44,6 @@ import com.example.ui.theme.LiveCrimsonContainer
 import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 fun resolveAmericanRecordText(team: TeamSummary, standing: StandingRow?): String {
     if (team.recordSummary.isNotBlank()) return team.recordSummary
@@ -232,29 +230,9 @@ fun AmericanFootballLinesRow(
     match: FootballMatch,
     modifier: Modifier = Modifier
 ) {
-    val diff = match.prediction.expectedHomeGoals - match.prediction.expectedAwayGoals
-    val roundedHalfDiff = ((abs(diff) * 2.0).roundToInt() / 2.0).coerceAtLeast(0.5)
-    val favAbbr = if (diff >= 0) match.homeTeam.abbreviation else match.awayTeam.abbreviation
-    val fallbackSpread = "Proy. $favAbbr -${
-        if (roundedHalfDiff % 1.0 == 0.0) roundedHalfDiff.toInt().toString()
-        else String.format(Locale.US, "%.1f", roundedHalfDiff)
-    }"
-
-    val spreadText = match.spreadLine.ifBlank {
-        match.oddsDetails.substringBefore("•").trim()
-    }.ifBlank { fallbackSpread }
-
-    val expTotalHalf = (((match.prediction.expectedHomeGoals + match.prediction.expectedAwayGoals) * 2.0).roundToInt() / 2.0)
-    val fallbackOu = "Proy. ${
-        if (expTotalHalf % 1.0 == 0.0) expTotalHalf.toInt().toString()
-        else String.format(Locale.US, "%.1f", expTotalHalf)
-    } Pts"
-    val overUnderText = match.overUnderLine
-        .removePrefix("O/U")
-        .trim()
-        .takeIf { it.isNotBlank() }
-        ?.let { "$it Pts" }
-        ?: fallbackOu
+    val mc = match.resolveMarketContext()
+    val spreadText = mc.spreadSummaryPair
+    val overUnderText = "Más/Menos ${mc.overUnderLineFormatted} Pts"
 
     Row(
         modifier = modifier

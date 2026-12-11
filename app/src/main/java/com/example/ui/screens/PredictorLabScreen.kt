@@ -60,6 +60,7 @@ import com.example.data.LeagueCategory
 import com.example.data.SportMode
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
+import com.example.data.resolveMarketContext
 import com.example.ui.components.AiAnalysisShimmerSkeleton
 import com.example.ui.components.AiPredictionSection
 import com.example.ui.components.ExpandedMarketsCard
@@ -386,7 +387,8 @@ fun PredictorLabScreen(
                             onAnalyzeClick = onAnalyzeWithAi,
                             isAmericanFootball = simMatch.sport == SportMode.AMERICAN_FOOTBALL,
                             homeTeamShortName = simMatch.homeTeam.shortName,
-                            awayTeamShortName = simMatch.awayTeam.shortName
+                            awayTeamShortName = simMatch.awayTeam.shortName,
+                            marketContext = simMatch.resolveMarketContext()
                         )
                     }
                 }

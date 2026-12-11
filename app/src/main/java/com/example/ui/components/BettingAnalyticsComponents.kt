@@ -54,6 +54,7 @@ import com.example.data.FootballMatch
 import com.example.data.SportMode
 import com.example.data.VenueSplitStats
 import com.example.data.probabilityFor
+import com.example.data.resolveMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -73,6 +74,15 @@ fun ExpandedMarketsCard(
 ) {
     val exp = match.prediction.expandedMarkets
     val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
+    val mc = remember(
+        match.id,
+        match.marketOdds,
+        match.prediction,
+        match.spreadLine,
+        match.overUnderLine
+    ) {
+        match.resolveMarketContext()
+    }
     var selectedSection by remember(match.id) { mutableIntStateOf(0) }
     val sections = if (isAmerican) {
         listOf("Puntos O/U", "1.ª Mitad", "Spread", "Proyección")
@@ -94,7 +104,7 @@ fun ExpandedMarketsCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(
                         imageVector = Icons.Default.QueryStats,
                         contentDescription = null,
@@ -108,15 +118,22 @@ fun ExpandedMarketsCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                if (match.oddsDetails.isNotBlank()) {
+                if (isAmerican || mc.hasRealSpreadFromEspn || mc.hasRealOverUnderFromEspn) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = CarbonElevated
                     ) {
+                        val badgeText = if (isAmerican || mc.hasRealSpreadFromEspn) {
+                            "${mc.spreadSummaryPair} · Total ${mc.overUnderLineFormatted}"
+                        } else {
+                            "Total ${mc.overUnderLineFormatted}"
+                        }
                         Text(
-                            text = "Línea: ${match.oddsDetails}",
+                            text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = AmberGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
@@ -159,10 +176,14 @@ fun ExpandedMarketsCard(
             if (isAmerican) {
                 when (selectedSection) {
                     0 -> {
-                        MarketProbRow("Más de 41.5 Puntos Totales", exp.nflTotalOver415Prob, TurfEmerald)
-                        MarketProbRow("Más de 44.5 Puntos Totales", exp.nflTotalOver445Prob, TacticalCyan)
-                        MarketProbRow("Menos de 44.5 Puntos Totales", exp.nflTotalUnder445Prob, AmberGold)
-                        MarketProbRow("Más de 48.5 Puntos Totales", exp.nflTotalOver485Prob, TacticalCyan)
+                        MarketProbRow("Línea del Partido: ${mc.overLabel}", mc.overProbPct, TurfEmerald)
+                        MarketProbRow("Línea del Partido: ${mc.underLabel}", mc.underProbPct, TacticalCyan)
+                        HorizontalDivider(
+                            color = BorderSubtle.copy(alpha = 0.6f),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        )
+                        MarketProbRow("Más de 41.5 Puntos Totales (Alt.)", exp.nflTotalOver415Prob, TurfEmerald)
+                        MarketProbRow("Más de 48.5 Puntos Totales (Alt.)", exp.nflTotalOver485Prob, AmberGold)
                         MarketProbRow("Ambos Equipos ≥ 14 Puntos", match.prediction.bttsProb, TurfEmerald)
                     }
 
@@ -179,16 +200,36 @@ fun ExpandedMarketsCard(
                     }
 
                     2 -> {
-                        MarketProbRow("${match.homeTeam.shortName} -3.5 Pts (Spread)", exp.nflSpreadHomeMinus35Prob, TurfEmerald)
-                        MarketProbRow("${match.homeTeam.shortName} +3.5 Pts (Cobertura)", exp.nflSpreadHomePlus35Prob, AmberGold)
+                        MarketProbRow(
+                            "${mc.favoriteName} ${mc.favoriteSpreadFormatted} Pts (Favorito)",
+                            mc.favoriteSpreadCoverProbPct,
+                            TurfEmerald
+                        )
+                        MarketProbRow(
+                            "${mc.underdogName} ${mc.underdogSpreadFormatted} Pts (No Favorito)",
+                            mc.underdogSpreadCoverProbPct,
+                            TacticalCyan
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = CarbonElevated,
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${mc.favoriteSpreadRuleText}\n${mc.underdogSpreadRuleText}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                         HorizontalDivider(
                             color = BorderSubtle.copy(alpha = 0.6f),
                             modifier = Modifier.padding(vertical = 6.dp)
                         )
-                        MarketProbRow("${match.awayTeam.shortName} -3.5 Pts (Spread)", exp.nflSpreadAwayMinus35Prob, TacticalCyan)
-                        MarketProbRow("${match.awayTeam.shortName} +3.5 Pts (Cobertura)", exp.nflSpreadAwayPlus35Prob, AmberGold)
-                        MarketProbRow("${match.homeTeam.shortName} Gana Directo (ML)", match.prediction.homeWinProb, TurfEmerald)
-                        MarketProbRow("${match.awayTeam.shortName} Gana Directo (ML)", match.prediction.awayWinProb, TacticalCyan)
+                        MarketProbRow("${match.homeTeam.shortName} Gana Directo (ML)", mc.homeWinProbPct, TurfEmerald)
+                        MarketProbRow("${match.awayTeam.shortName} Gana Directo (ML)", mc.awayWinProbPct, TacticalCyan)
                     }
 
                     else -> {
@@ -216,14 +257,22 @@ fun ExpandedMarketsCard(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        MarketProbRow("Prob. Victoria ${match.homeTeam.shortName}", match.prediction.homeWinProb, TurfEmerald)
-                        MarketProbRow("Prob. Victoria ${match.awayTeam.shortName}", match.prediction.awayWinProb, TacticalCyan)
+                        MarketProbRow("Prob. Victoria ${match.homeTeam.shortName} (ML)", mc.homeWinProbPct, TurfEmerald)
+                        MarketProbRow("Prob. Victoria ${match.awayTeam.shortName} (ML)", mc.awayWinProbPct, TacticalCyan)
                         MarketProbRow("Posible Prórroga (Empate 60')", match.prediction.drawProb, AmberGold)
                     }
                 }
             } else {
                 when (selectedSection) {
                     0 -> {
+                        if (mc.hasRealOverUnderFromEspn) {
+                            MarketProbRow("Línea ESPN: ${mc.overLabel}", mc.overProbPct, TurfEmerald)
+                            MarketProbRow("Línea ESPN: ${mc.underLabel}", mc.underProbPct, TacticalCyan)
+                            HorizontalDivider(
+                                color = BorderSubtle.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
                         MarketProbRow("Más de 0.5 Goles", exp.over05Prob, TurfEmerald)
                         MarketProbRow("Más de 1.5 Goles", exp.over15Prob, TurfEmerald)
                         MarketProbRow("Más de 2.5 Goles", match.prediction.over25Prob, TacticalCyan)
@@ -245,6 +294,36 @@ fun ExpandedMarketsCard(
                     }
 
                     2 -> {
+                        if (mc.hasRealSpreadFromEspn) {
+                            MarketProbRow(
+                                "${mc.favoriteName} ${mc.favoriteSpreadFormatted} (Favorito)",
+                                mc.favoriteSpreadCoverProbPct,
+                                TurfEmerald
+                            )
+                            MarketProbRow(
+                                "${mc.underdogName} ${mc.underdogSpreadFormatted} (No Favorito)",
+                                mc.underdogSpreadCoverProbPct,
+                                TacticalCyan
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = CarbonElevated,
+                                border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "${mc.favoriteSpreadRuleText}\n${mc.underdogSpreadRuleText}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                            HorizontalDivider(
+                                color = BorderSubtle.copy(alpha = 0.6f),
+                                modifier = Modifier.padding(vertical = 6.dp)
+                            )
+                        }
                         MarketProbRow("${match.homeTeam.shortName} Sin Empate (DNB / AH 0)", exp.ahHomeDnbProb, TurfEmerald)
                         MarketProbRow("${match.awayTeam.shortName} Sin Empate (DNB / AH 0)", exp.ahAwayDnbProb, TacticalCyan)
                         HorizontalDivider(

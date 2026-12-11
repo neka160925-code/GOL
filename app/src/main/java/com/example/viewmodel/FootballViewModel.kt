@@ -594,6 +594,7 @@ class FootballViewModel(
     private var adjacentDaysPreloadJob: Job? = null
     private var preMatchScenariosJob: Job? = null
     private val prefetchedLiveDetails = ConcurrentHashMap<String, Pair<Long, FootballMatch>>()
+    private val lastLineupProbeAt = ConcurrentHashMap<String, Long>()
 
     private data class DayMatchesMemoryEntry(
         val matches: List<FootballMatch>,
@@ -1062,10 +1063,14 @@ class FootballViewModel(
             (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
         val nowMs = System.currentTimeMillis()
         val hasNearKickoffMatch = _matchesState.value.matches.any { match ->
+            val isFavOrBell = match.id in prefs.scheduledAlertMatchIds ||
+                match.homeTeam.id in prefs.favoriteTeamIds ||
+                match.awayTeam.id in prefs.favoriteTeamIds
+            val windowMs = if (isFavOrBell) 75L * 60_000L else 15L * 60_000L
             match.status == MatchStatus.PRE &&
                 match.dateEpochMs > 0L &&
-                kotlin.math.abs(match.dateEpochMs - nowMs) <= 15 * 60_000L
-        } || prefs.watchedMatchesMeta.any { it.isImminentOrLive(nowMs) }
+                (match.dateEpochMs - nowMs) in (-15L * 60_000L)..windowMs
+        } || prefs.watchedMatchesMeta.any { it.isImminentOrLive(nowMs) || it.isInLineupWatchWindow(nowMs) }
         val hasActiveLiveAnywhere = matchesHasLive || liveCenterHasLive || detailMatch?.status == MatchStatus.LIVE
         if (resumed && prefs.notificationsEnabled && hasAlertTargets && (hasActiveLiveAnywhere || hasNearKickoffMatch)) {
             startInstantAlertsWatcherIfNeeded(sport)
@@ -2363,7 +2368,8 @@ class FootballViewModel(
             homeLineup = resolvedHomeLineup,
             awayLineup = resolvedAwayLineup,
             homeInjuries = detail.homeInjuries.ifEmpty { base.homeInjuries },
-            awayInjuries = detail.awayInjuries.ifEmpty { base.awayInjuries }
+            awayInjuries = detail.awayInjuries.ifEmpty { base.awayInjuries },
+            broadcastChannels = detail.broadcastChannels.ifEmpty { base.broadcastChannels }
         )
     }
 
@@ -2484,7 +2490,9 @@ class FootballViewModel(
         )
         launchSafe {
             val cachedAi = aiCacheRepository.loadFreshAiAnalysis(match.id)
-            if (cachedAi != null) {
+            val isCompatibleMode = cachedAi != null &&
+                cachedAi.analysis.isPostMatchReview == (initialMatch.status == MatchStatus.POST)
+            if (isCompatibleMode && cachedAi != null) {
                 _detailState.update { state ->
                     if (state.match?.id == match.id && state.aiState is AiAnalysisUiState.Idle) {
                         state.copy(
@@ -2732,7 +2740,9 @@ class FootballViewModel(
         detailAiJob = launchSafe {
             if (!forceRefresh) {
                 val cachedAi = aiCacheRepository.loadFreshAiAnalysis(initialMatch.id)
-                if (cachedAi != null) {
+                val isCompatibleMode = cachedAi != null &&
+                    cachedAi.analysis.isPostMatchReview == (initialMatch.status == MatchStatus.POST)
+                if (isCompatibleMode && cachedAi != null) {
                     _detailState.update {
                         it.copy(
                             aiState = AiAnalysisUiState.Success(
@@ -3216,12 +3226,17 @@ class FootballViewModel(
     }
 
     private fun isMatchActiveOrImminent(match: FootballMatch, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val prefs = latestAlertPrefs
+        val isFavOrBell = match.id in prefs.scheduledAlertMatchIds ||
+            match.homeTeam.id in prefs.favoriteTeamIds ||
+            match.awayTeam.id in prefs.favoriteTeamIds
+        val preWindowMs = if (isFavOrBell) 75L * 60_000L else 15L * 60_000L
         return when (match.status) {
             MatchStatus.LIVE -> true
             MatchStatus.POST -> false
             MatchStatus.PRE -> {
                 match.dateEpochMs > 0L &&
-                    (match.dateEpochMs - nowMs) in (-4L * 3600_000L)..(15L * 60_000L)
+                    (match.dateEpochMs - nowMs) in (-4L * 3600_000L)..preWindowMs
             }
         }
     }
@@ -3290,7 +3305,7 @@ class FootballViewModel(
 
         val nowMs = System.currentTimeMillis()
         val knownMatches = collectKnownMatches()
-        val hasActiveBell = prefs.watchedMatchesMeta.any { it.isImminentOrLive(nowMs) } ||
+        val hasActiveBell = prefs.watchedMatchesMeta.any { it.isImminentOrLive(nowMs) || it.isInLineupWatchWindow(nowMs) } ||
             knownMatches.any { it.id in prefs.scheduledAlertMatchIds && isMatchActiveOrImminent(it, nowMs) }
         val hasActiveFav = knownMatches.any { m ->
             (m.homeTeam.id in prefs.favoriteTeamIds ||
@@ -3305,7 +3320,7 @@ class FootballViewModel(
             return
         }
 
-        // Si solo existen partidos marcados con campana y ninguno está en vivo o <15 min, detener de inmediato
+        // Si solo existen partidos marcados con campana y ninguno está en vivo o en ventana previa, detener de inmediato
         val hasTeamOrLeagueWatches = prefs.favoriteTeamIds.isNotEmpty() ||
             prefs.favoriteLeagueSlugs.isNotEmpty() ||
             (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
@@ -3314,7 +3329,7 @@ class FootballViewModel(
             return
         }
 
-        // Si hay equipos/ligas favoritas del deporte actual cargados y ninguno está activo o <15 min, detener
+        // Si hay equipos/ligas favoritas del deporte actual cargados y ninguno está activo o próximo, detener
         val activeSport = _selectedSport.value
         val hasTargetsOutsideActiveSport = prefs.favoriteLeagueSlugs.any {
             SupportedLeagues.sportOf(it) != activeSport
@@ -3343,28 +3358,83 @@ class FootballViewModel(
                         (prefs.notifyLivePressure && prefs.pressureScopeAllLive)
                     if (!prefs.notificationsEnabled || !hasTargets) break
 
+                    val favTeamLeagues = prefs.favoriteTeamsMeta
+                        .filter { it.leagueSlug.isNotBlank() }
+                        .filter { (it.leagueSlug in SupportedLeagues.AMERICAN_SLUGS) == (targetSport == SportMode.AMERICAN_FOOTBALL) }
+                        .map { it.leagueSlug }
+
                     // Solo consultar el deporte activo en este momento, nunca ambos al mismo tiempo
                     val watched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                        val americanFavLeagues = (prefs.favoriteLeagueSlugs.filter { it in SupportedLeagues.AMERICAN_SLUGS } + favTeamLeagues).toSet()
                         if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
-                            val favs = americanRepository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val favs = americanRepository.fetchWatchedScoreboardsToday(americanFavLeagues)
                             val live = americanRepository.fetchLiveMatchesAllLeagues()
                             (favs + live).distinctBy { it.id }
                         } else {
-                            val leagues = (prefs.favoriteLeagueSlugs + prefs.watchedMatchesMeta.filter { it.sport == SportMode.AMERICAN_FOOTBALL }.map { it.leagueSlug }).filter { it.isNotBlank() }.toSet()
+                            val leagues = (americanFavLeagues +
+                                prefs.watchedMatchesMeta.filter { it.sport == SportMode.AMERICAN_FOOTBALL }.map { it.leagueSlug }
+                                ).filter { it.isNotBlank() }.toSet()
                             americanRepository.fetchWatchedScoreboardsToday(leagues)
                         }
                     } else {
+                        val soccerFavLeagues = (prefs.favoriteLeagueSlugs.filter { it !in SupportedLeagues.AMERICAN_SLUGS } + favTeamLeagues).toSet()
                         if (prefs.notifyLivePressure && prefs.pressureScopeAllLive) {
-                            val favs = repository.fetchWatchedScoreboardsToday(prefs.favoriteLeagueSlugs)
+                            val favs = repository.fetchWatchedScoreboardsToday(soccerFavLeagues)
                             val live = repository.fetchLiveMatchesAllLeagues()
                             (favs + live).distinctBy { it.id }
                         } else {
-                            val leagues = (prefs.favoriteLeagueSlugs + prefs.watchedMatchesMeta.filter { it.sport == SportMode.SOCCER }.map { it.leagueSlug }).filter { it.isNotBlank() }.toSet()
-                            repository.fetchWatchedScoreboardsToday(leagues)
+                            val leagues = (soccerFavLeagues +
+                                prefs.watchedMatchesMeta.filter { it.sport == SportMode.SOCCER }.map { it.leagueSlug }
+                                ).filter { it.isNotBlank() }.toSet()
+                            val fallbackLeagues = if (leagues.isEmpty() && prefs.favoriteTeamIds.isNotEmpty()) setOf("all") else leagues
+                            repository.fetchWatchedScoreboardsToday(fallbackLeagues)
                         }
                     }
-                    alertNotifier.evaluateLiveAlerts(watched, prefs)
-                    syncWatchedStatusesAndService(watched)
+
+                    // Detectar alineaciones confirmadas (~1h antes) para partidos favoritos o marcados con campana
+                    val nowMs = System.currentTimeMillis()
+                    val bellIds = prefs.scheduledAlertMatchIds + prefs.watchedMatchesMeta.map { it.matchId }
+                    val candidatePool = (watched + collectKnownMatches().filter { it.sport == targetSport })
+                        .distinctBy { it.id }
+                    val lineupCandidates = candidatePool.filter { m ->
+                        val isFavOrBell = m.id in bellIds ||
+                            m.homeTeam.id in prefs.favoriteTeamIds ||
+                            m.awayTeam.id in prefs.favoriteTeamIds
+                        val inLineupWindow = m.dateEpochMs > 0L &&
+                            (m.dateEpochMs - nowMs) in (-15L * 60_000L)..(75L * 60_000L)
+                        val lastProbe = lastLineupProbeAt[m.id] ?: 0L
+                        isFavOrBell &&
+                            m.status == MatchStatus.PRE &&
+                            inLineupWindow &&
+                            !m.hasConfirmedLineups() &&
+                            !alertNotifier.hasSentLineupAlert(m.id) &&
+                            (nowMs - lastProbe) >= 60_000L
+                    }.take(3)
+
+                    val probedById = mutableMapOf<String, FootballMatch>()
+                    for (cand in lineupCandidates) {
+                        lastLineupProbeAt[cand.id] = nowMs
+                        val detail = runCatching {
+                            if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                                americanRepository.fetchMatchDetail(cand.leagueSlug, cand.id, forceRefresh = true)
+                            } else {
+                                repository.fetchMatchDetail(cand.leagueSlug, cand.id, forceRefresh = true)
+                            }
+                        }.getOrNull()
+                        if (detail != null) {
+                            val merged = mergePreservingContext(cand, detail)
+                            probedById[merged.id] = merged
+                            prefetchedLiveDetails[merged.id] = System.currentTimeMillis() to merged
+                            syncSingleMatchAcrossLists(merged)
+                        }
+                    }
+
+                    val enrichedWatched = (watched.map { probedById[it.id] ?: it } +
+                        probedById.values.filter { p -> watched.none { it.id == p.id } })
+                        .distinctBy { it.id }
+
+                    alertNotifier.evaluateLiveAlerts(enrichedWatched, prefs)
+                    syncWatchedStatusesAndService(enrichedWatched)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

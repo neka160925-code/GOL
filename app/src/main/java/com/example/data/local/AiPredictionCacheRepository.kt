@@ -110,6 +110,8 @@ class AiPredictionCacheRepository(private val context: Context) {
             put("marketSuggestions", JSONArray(analysis.marketSuggestions))
             put("riskWarning", analysis.riskWarning)
             put("liveMomentumNote", analysis.liveMomentumNote)
+            put("isPostMatchReview", analysis.isPostMatchReview)
+            put("postMatchExecutivePoints", JSONArray(analysis.postMatchExecutivePoints))
         }
         return root.toString()
     }
@@ -144,7 +146,9 @@ class AiPredictionCacheRepository(private val context: Context) {
                 detectedKeyNewsFactors = obj.optJSONArray("detectedKeyNewsFactors").toStringList(),
                 marketSuggestions = obj.optJSONArray("marketSuggestions").toStringList(),
                 riskWarning = obj.optString("riskWarning"),
-                liveMomentumNote = obj.optString("liveMomentumNote")
+                liveMomentumNote = obj.optString("liveMomentumNote"),
+                isPostMatchReview = obj.optBoolean("isPostMatchReview", false),
+                postMatchExecutivePoints = obj.optJSONArray("postMatchExecutivePoints").toStringList()
             )
             val fmt = SimpleDateFormat("HH:mm", Locale("es", "ES"))
             val savedText = if (savedAtMs > 0L) fmt.format(Date(savedAtMs)) else "reciente"

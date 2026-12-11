@@ -1,5 +1,7 @@
 package com.example.data
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Calendar
 import java.util.Locale
@@ -787,6 +789,12 @@ data class WatchedMatchTarget(
         val msUntilStart = dateEpochMs - nowMs
         return msUntilStart <= 15L * 60L * 1000L && msUntilStart >= -4L * 60L * 60L * 1000L
     }
+
+    fun isInLineupWatchWindow(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (lastKnownStatus != MatchStatus.PRE || dateEpochMs <= 0L) return false
+        val msUntilStart = dateEpochMs - nowMs
+        return msUntilStart in (-10L * 60L * 1000L)..(75L * 60L * 1000L)
+    }
 }
 
 data class AlertPreferences(
@@ -856,13 +864,18 @@ data class MatchMarketOdds(
     val underOdds: String = "",
     val overImpliedProbPct: Int? = null,
     val underImpliedProbPct: Int? = null,
-    val spreadDetails: String = ""
+    val spreadDetails: String = "",
+    val spreadValue: Double? = null,
+    val homeSpreadOdds: String = "",
+    val awaySpreadOdds: String = "",
+    val homeSpreadImpliedProbPct: Int? = null,
+    val awaySpreadImpliedProbPct: Int? = null
 ) {
     val has1X2Odds: Boolean
         get() = homeImpliedProbPct != null && awayImpliedProbPct != null
 
     val hasAnyData: Boolean
-        get() = has1X2Odds || overUnderLine != null || spreadDetails.isNotBlank()
+        get() = has1X2Odds || overUnderLine != null || spreadDetails.isNotBlank() || spreadValue != null
 }
 
 data class FootballMatch(
@@ -906,9 +919,19 @@ data class FootballMatch(
     val marketOdds: MatchMarketOdds? = null,
     val stageLabel: String = "",
     val isKnockoutStage: Boolean = false,
+    val broadcastChannels: List<String> = emptyList(),
     val sport: SportMode = SportMode.SOCCER,
     val gridironSituation: GridironSituation? = null
 )
+
+fun FootballMatch.formatBroadcastLabel(): String {
+    val channels = broadcastChannels
+        .map { it.trim() }
+        .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        .distinct()
+        .take(3)
+    return if (channels.isEmpty()) "" else "📺 ${channels.joinToString(" / ")}"
+}
 
 fun FootballMatch.formatVenueWithOwnership(): String {
     val cleanVenue = venue.trim()
@@ -1591,7 +1614,9 @@ data class AiMatchAnalysis(
     val detectedKeyNewsFactors: List<String> = emptyList(),
     val marketSuggestions: List<String>,
     val riskWarning: String,
-    val liveMomentumNote: String
+    val liveMomentumNote: String,
+    val isPostMatchReview: Boolean = false,
+    val postMatchExecutivePoints: List<String> = emptyList()
 )
 
 data class AiPlayerProjection(
@@ -1913,5 +1938,388 @@ object LiveMomentumCalculator {
         )
     }
 }
+
+object EspnBroadcastParser {
+
+    fun parse(comp: JSONObject?, root: JSONObject? = null): List<String> {
+        val result = linkedMapOf<String, String>()
+
+        fun addChannel(raw: String?) {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isBlank() ||
+                clean.equals("null", ignoreCase = true) ||
+                clean.equals("TBD", ignoreCase = true) ||
+                clean.equals("N/A", ignoreCase = true)
+            ) return
+            val key = clean.lowercase(Locale.ROOT)
+            if (!result.containsKey(key)) {
+                result[key] = clean
+            }
+        }
+
+        fun scanArray(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val namesArr = obj.optJSONArray("names")
+                if (namesArr != null) {
+                    for (j in 0 until namesArr.length()) {
+                        addChannel(namesArr.optString(j))
+                    }
+                }
+                val media = obj.optJSONObject("media")
+                if (media != null) {
+                    addChannel(media.optString("shortName").ifBlank { media.optString("name") })
+                }
+                addChannel(obj.optString("shortName").ifBlank { obj.optString("name") })
+            }
+        }
+
+        scanArray(comp?.optJSONArray("broadcasts"))
+        scanArray(comp?.optJSONArray("geoBroadcasts"))
+        scanArray(root?.optJSONArray("broadcasts"))
+        scanArray(root?.optJSONArray("geoBroadcasts"))
+        return result.values.take(4)
+    }
+}
+
+data class ResolvedMarketContext(
+    val isAmericanFootball: Boolean,
+    val homeWinProbPct: Int,
+    val drawProbPct: Int?,
+    val awayWinProbPct: Int,
+    val hasRealMoneylineOdds: Boolean,
+    val homeMoneyline: String,
+    val drawMoneyline: String,
+    val awayMoneyline: String,
+    val homeSpread: Double,
+    val awaySpread: Double,
+    val spreadMagnitude: Double,
+    val favoriteIsHome: Boolean,
+    val favoriteName: String,
+    val favoriteAbbr: String,
+    val underdogName: String,
+    val underdogAbbr: String,
+    val homeSpreadFormatted: String,
+    val awaySpreadFormatted: String,
+    val favoriteSpreadFormatted: String,
+    val underdogSpreadFormatted: String,
+    val spreadMagnitudeFormatted: String,
+    val homeSpreadCoverProbPct: Int,
+    val awaySpreadCoverProbPct: Int,
+    val favoriteSpreadCoverProbPct: Int,
+    val underdogSpreadCoverProbPct: Int,
+    val homeSpreadOdds: String,
+    val awaySpreadOdds: String,
+    val hasRealSpreadFromEspn: Boolean,
+    val overUnderLine: Double,
+    val overUnderLineFormatted: String,
+    val overProbPct: Int,
+    val underProbPct: Int,
+    val overOdds: String,
+    val underOdds: String,
+    val hasRealOverUnderFromEspn: Boolean,
+    val unitLabelPlural: String,
+    val unitLabelShort: String
+) {
+    val isPickEm: Boolean
+        get() = spreadMagnitude < 0.05
+
+    val favoriteSpreadRuleText: String
+        get() = if (isPickEm) {
+            "• Línea PK ($favoriteAbbr 0): Gana el encuentro directo."
+        } else {
+            "• Favorito ($favoriteAbbr $favoriteSpreadFormatted): Gana por más de $spreadMagnitudeFormatted $unitLabelPlural."
+        }
+
+    val underdogSpreadRuleText: String
+        get() = if (isPickEm) {
+            "• No Favorito ($underdogAbbr 0): Gana el encuentro directo."
+        } else {
+            "• No Favorito ($underdogAbbr $underdogSpreadFormatted): Gana o pierde por menos de $spreadMagnitudeFormatted $unitLabelPlural."
+        }
+
+    val spreadSummaryPair: String
+        get() = if (isPickEm) {
+            "$favoriteAbbr PK (0) / $underdogAbbr PK (0)"
+        } else {
+            "$favoriteAbbr $favoriteSpreadFormatted / $underdogAbbr $underdogSpreadFormatted"
+        }
+
+    val overLabel: String
+        get() = "Más de $overUnderLineFormatted $unitLabelShort"
+
+    val underLabel: String
+        get() = "Menos de $overUnderLineFormatted $unitLabelShort"
+}
+
+private fun formatSpreadMagnitude(value: Double): String {
+    val absVal = kotlin.math.abs(value)
+    val roundedHalf = (absVal * 2.0).roundToInt() / 2.0
+    return if (kotlin.math.abs(roundedHalf - roundedHalf.toInt()) < 0.05) {
+        roundedHalf.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", roundedHalf)
+    }
+}
+
+private fun formatSignedSpread(value: Double): String {
+    if (kotlin.math.abs(value) < 0.05) return "0"
+    val mag = formatSpreadMagnitude(value)
+    return if (value < 0.0) "-$mag" else "+$mag"
+}
+
+private fun formatOverUnderNumber(value: Double): String {
+    val roundedHalf = (value * 2.0).roundToInt() / 2.0
+    return if (kotlin.math.abs(roundedHalf - roundedHalf.toInt()) < 0.05) {
+        "${roundedHalf.toInt()}.0"
+    } else {
+        String.format(Locale.US, "%.1f", roundedHalf)
+    }
+}
+
+private fun marketNormalCdf(z: Double): Double {
+    val sign = if (z < 0) -1.0 else 1.0
+    val x = kotlin.math.abs(z) / kotlin.math.sqrt(2.0)
+    val t = 1.0 / (1.0 + 0.3275911 * x)
+    val y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * kotlin.math.exp(-x * x)
+    return 0.5 * (1.0 + sign * y)
+}
+
+private fun poissonCoverProbs(
+    lambdaHome: Double,
+    lambdaAway: Double,
+    homeSpread: Double,
+    totalLine: Double
+): Pair<Int, Int> {
+    val lH = lambdaHome.coerceIn(0.15, 5.5)
+    val lA = lambdaAway.coerceIn(0.15, 5.5)
+    val maxGoals = 10
+    val pH = DoubleArray(maxGoals + 1)
+    val pA = DoubleArray(maxGoals + 1)
+    pH[0] = kotlin.math.exp(-lH)
+    pA[0] = kotlin.math.exp(-lA)
+    for (k in 1..maxGoals) {
+        pH[k] = pH[k - 1] * lH / k
+        pA[k] = pA[k - 1] * lA / k
+    }
+    var homeCoverMass = 0.0
+    var awayCoverMass = 0.0
+    var overMass = 0.0
+    var totalMass = 0.0
+    for (h in 0..maxGoals) {
+        for (a in 0..maxGoals) {
+            val prob = pH[h] * pA[a]
+            totalMass += prob
+            val diffWithSpread = h + homeSpread - a
+            when {
+                diffWithSpread > 0.01 -> homeCoverMass += prob
+                diffWithSpread < -0.01 -> awayCoverMass += prob
+            }
+            if ((h + a) > totalLine + 0.01) {
+                overMass += prob
+            }
+        }
+    }
+    val nonPush = homeCoverMass + awayCoverMass
+    val homeCoverPct = if (nonPush > 1e-6) {
+        ((homeCoverMass / nonPush) * 100.0).roundToInt().coerceIn(3, 97)
+    } else 50
+    val overPct = if (totalMass > 1e-6) {
+        ((overMass / totalMass) * 100.0).roundToInt().coerceIn(3, 97)
+    } else 50
+    return homeCoverPct to overPct
+}
+
+private fun parseSignedHomeSpreadFromText(
+    rawDetails: String,
+    homeTeam: TeamSummary,
+    awayTeam: TeamSummary,
+    homeIsProbableFav: Boolean
+): Double? {
+    val clean = rawDetails.trim()
+    if (clean.isBlank()) return null
+    if (clean.equals("EVEN", ignoreCase = true) || clean.equals("EV", ignoreCase = true) || clean.startsWith("PK", ignoreCase = true)) {
+        return 0.0
+    }
+    val match = Regex("""([A-Za-z0-9.&'-]+)?\s*([+-]?\d+(?:\.\d+)?)""").find(clean) ?: return null
+    val teamToken = match.groupValues.getOrNull(1).orEmpty().trim()
+    val num = match.groupValues.getOrNull(2)?.toDoubleOrNull() ?: return null
+    val mag = kotlin.math.abs(num)
+    if (mag < 0.05) return 0.0
+    if (teamToken.isNotBlank()) {
+        val homeKeys = listOf(homeTeam.abbreviation, homeTeam.shortName, homeTeam.name)
+            .map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }
+        val awayKeys = listOf(awayTeam.abbreviation, awayTeam.shortName, awayTeam.name)
+            .map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }
+        val tok = teamToken.lowercase(Locale.US)
+        val matchesHome = homeKeys.any { it == tok || tok.contains(it) || it.contains(tok) }
+        val matchesAway = awayKeys.any { it == tok || tok.contains(it) || it.contains(tok) }
+        if (matchesAway && !matchesHome) {
+            return if (num <= 0.0) mag else -mag
+        }
+        if (matchesHome && !matchesAway) {
+            return if (num <= 0.0) -mag else mag
+        }
+    }
+    return if (clean.startsWith("-") || clean.startsWith("+")) {
+        num
+    } else {
+        if (homeIsProbableFav) -mag else mag
+    }
+}
+
+fun FootballMatch.resolveMarketContext(): ResolvedMarketContext {
+    val isAmerican = sport == SportMode.AMERICAN_FOOTBALL
+    val mo = marketOdds
+    val pred = prediction
+
+    val hasRealMoneyline = mo?.has1X2Odds == true
+    var hw = mo?.homeImpliedProbPct ?: pred.homeWinProb
+    var dr = if (isAmerican) 0 else (mo?.drawImpliedProbPct ?: pred.drawProb)
+    var aw = mo?.awayImpliedProbPct ?: pred.awayWinProb
+    val sum1x2 = hw + dr + aw
+    if (sum1x2 != 100 && sum1x2 > 0) {
+        hw = ((hw * 100.0) / sum1x2).roundToInt().coerceIn(1, 98)
+        dr = if (isAmerican) 0 else ((dr * 100.0) / sum1x2).roundToInt().coerceIn(1, 98 - hw)
+        aw = (100 - hw - dr).coerceIn(1, 98)
+    }
+
+    val espnSpread = mo?.spreadValue
+        ?: parseSignedHomeSpreadFromText(
+            rawDetails = mo?.spreadDetails?.takeIf { it.isNotBlank() } ?: spreadLine,
+            homeTeam = homeTeam,
+            awayTeam = awayTeam,
+            homeIsProbableFav = hw >= aw
+        )
+    val hasRealSpread = espnSpread != null
+
+    val expDiff = pred.expectedHomeGoals - pred.expectedAwayGoals
+    val homeSpread = espnSpread ?: run {
+        if (isAmerican) {
+            val mag = ((kotlin.math.abs(expDiff) * 2.0).roundToInt() / 2.0).coerceAtLeast(0.5)
+            if (expDiff >= 0.0) -mag else mag
+        } else {
+            val mag = ((kotlin.math.abs(expDiff) * 2.0).roundToInt() / 2.0).coerceIn(0.5, 2.5)
+            if (expDiff >= 0.0) -mag else mag
+        }
+    }
+    val awaySpread = if (kotlin.math.abs(homeSpread) < 0.05) 0.0 else -homeSpread
+    val spreadMag = kotlin.math.abs(homeSpread)
+    val favIsHome = when {
+        homeSpread < -0.05 -> true
+        homeSpread > 0.05 -> false
+        else -> hw >= aw
+    }
+
+    val homeShort = homeTeam.shortName.ifBlank { homeTeam.name }
+    val awayShort = awayTeam.shortName.ifBlank { awayTeam.name }
+    val homeAbbrClean = homeTeam.abbreviation.ifBlank { homeShort.take(3).uppercase(Locale.US) }
+    val awayAbbrClean = awayTeam.abbreviation.ifBlank { awayShort.take(3).uppercase(Locale.US) }
+
+    val favName = if (favIsHome) homeShort else awayShort
+    val favAbbr = if (favIsHome) homeAbbrClean else awayAbbrClean
+    val dogName = if (favIsHome) awayShort else homeShort
+    val dogAbbr = if (favIsHome) awayAbbrClean else homeAbbrClean
+
+    val espnOu = mo?.overUnderLine ?: Regex("""(\d+(?:\.\d+)?)""")
+        .find(overUnderLine)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.toDoubleOrNull()
+        ?.takeIf { it > 0.0 }
+    val hasRealOu = espnOu != null
+    val ouLine = espnOu ?: if (isAmerican) {
+        val raw = pred.expectedHomeGoals + pred.expectedAwayGoals
+        ((raw * 2.0).roundToInt() / 2.0).coerceIn(28.5, 72.5)
+    } else {
+        2.5
+    }
+
+    val (homeSpreadCover, overPctComputed) = if (isAmerican) {
+        val remFrac = if (status == MatchStatus.LIVE) {
+            kotlin.math.max(0.05, (60.0 - currentMinute.coerceIn(0, 59)) / 60.0)
+        } else 1.0
+        val sigmaDiff = (13.4 * kotlin.math.sqrt(remFrac)).coerceAtLeast(2.4)
+        val sigmaTotal = (13.8 * kotlin.math.sqrt(remFrac)).coerceAtLeast(2.6)
+        val hCover = (marketNormalCdf((expDiff + homeSpread) / sigmaDiff) * 100.0).roundToInt().coerceIn(3, 97)
+        val oProb = (marketNormalCdf(((pred.expectedHomeGoals + pred.expectedAwayGoals) - ouLine) / sigmaTotal) * 100.0)
+            .roundToInt().coerceIn(3, 97)
+        hCover to oProb
+    } else {
+        poissonCoverProbs(
+            lambdaHome = pred.expectedHomeGoals,
+            lambdaAway = pred.expectedAwayGoals,
+            homeSpread = homeSpread,
+            totalLine = ouLine
+        )
+    }
+
+    val finalHomeSpreadCover = if (hasRealSpread && mo?.homeSpreadImpliedProbPct != null) {
+        mo.homeSpreadImpliedProbPct
+    } else {
+        homeSpreadCover
+    }
+    val finalAwaySpreadCover = if (hasRealSpread && mo?.awaySpreadImpliedProbPct != null) {
+        mo.awaySpreadImpliedProbPct
+    } else {
+        (100 - finalHomeSpreadCover).coerceIn(3, 97)
+    }
+    val favSpreadCover = if (favIsHome) finalHomeSpreadCover else finalAwaySpreadCover
+    val dogSpreadCover = if (favIsHome) finalAwaySpreadCover else finalHomeSpreadCover
+
+    val finalOverPct = mo?.overImpliedProbPct ?: if (!isAmerican && kotlin.math.abs(ouLine - 2.5) < 0.05) {
+        pred.over25Prob.coerceIn(3, 97)
+    } else {
+        overPctComputed
+    }
+    val finalUnderPct = mo?.underImpliedProbPct ?: (100 - finalOverPct).coerceIn(3, 97)
+
+    val homeSpreadFmt = formatSignedSpread(homeSpread)
+    val awaySpreadFmt = formatSignedSpread(awaySpread)
+    val favSpreadFmt = if (favIsHome) homeSpreadFmt else awaySpreadFmt
+    val dogSpreadFmt = if (favIsHome) awaySpreadFmt else homeSpreadFmt
+
+    return ResolvedMarketContext(
+        isAmericanFootball = isAmerican,
+        homeWinProbPct = hw,
+        drawProbPct = if (isAmerican) null else dr,
+        awayWinProbPct = aw,
+        hasRealMoneylineOdds = hasRealMoneyline,
+        homeMoneyline = mo?.homeMoneyline.orEmpty(),
+        drawMoneyline = mo?.drawMoneyline.orEmpty(),
+        awayMoneyline = mo?.awayMoneyline.orEmpty(),
+        homeSpread = homeSpread,
+        awaySpread = awaySpread,
+        spreadMagnitude = spreadMag,
+        favoriteIsHome = favIsHome,
+        favoriteName = favName,
+        favoriteAbbr = favAbbr,
+        underdogName = dogName,
+        underdogAbbr = dogAbbr,
+        homeSpreadFormatted = homeSpreadFmt,
+        awaySpreadFormatted = awaySpreadFmt,
+        favoriteSpreadFormatted = favSpreadFmt,
+        underdogSpreadFormatted = dogSpreadFmt,
+        spreadMagnitudeFormatted = formatSpreadMagnitude(spreadMag),
+        homeSpreadCoverProbPct = finalHomeSpreadCover,
+        awaySpreadCoverProbPct = finalAwaySpreadCover,
+        favoriteSpreadCoverProbPct = favSpreadCover,
+        underdogSpreadCoverProbPct = dogSpreadCover,
+        homeSpreadOdds = mo?.homeSpreadOdds.orEmpty(),
+        awaySpreadOdds = mo?.awaySpreadOdds.orEmpty(),
+        hasRealSpreadFromEspn = hasRealSpread,
+        overUnderLine = ouLine,
+        overUnderLineFormatted = formatOverUnderNumber(ouLine),
+        overProbPct = finalOverPct,
+        underProbPct = finalUnderPct,
+        overOdds = mo?.overOdds.orEmpty(),
+        underOdds = mo?.underOdds.orEmpty(),
+        hasRealOverUnderFromEspn = hasRealOu,
+        unitLabelPlural = if (isAmerican) "puntos" else "goles",
+        unitLabelShort = if (isAmerican) "pts" else "goles"
+    )
+}
+
 
 

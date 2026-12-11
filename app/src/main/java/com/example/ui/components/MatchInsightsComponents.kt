@@ -68,7 +68,7 @@ fun HeadToHeadSection(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Cara a Cara (Historial H2H)",
+                    text = "Cara a Cara (Últimos 5 Duelos Directos)",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -83,7 +83,7 @@ fun HeadToHeadSection(
                 )
             } else {
                 Text(
-                    text = "Últimos ${h2h.matches.size} enfrentamientos directos",
+                    text = "Últimos ${h2h.matches.take(5).size} enfrentamientos directos registrados",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -3,6 +3,7 @@ package com.example.ai
 import com.example.data.AiMatchAnalysis
 import com.example.data.AiPlayerProjection
 import com.example.data.AmericanFootballPosGroup
+import com.example.data.EventKind
 import com.example.data.FavoriteTeamAiSummary
 import com.example.data.FavoriteTeamCalendarData
 import com.example.data.FeaturedPlayerSummary
@@ -21,6 +22,7 @@ import com.example.data.confirmedKeyStartersToWatch
 import com.example.data.formatVenueWithOwnership
 import com.example.data.hasConfirmedLineups
 import com.example.data.hasConfirmedStarters
+import com.example.data.resolveMarketContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -46,18 +48,19 @@ object LocalStatisticalFallbackEngine {
         val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
         val pred = match.prediction
         val odds = match.marketOdds
+        val mc = match.resolveMarketContext()
         val hf = match.homeRecentForm
         val af = match.awayRecentForm
         val h2h = match.headToHead
 
         // 1) Escenario principal de resultado (1X2 / Moneyline + momios + racha V-E-D + localía)
-        val homeProb = odds?.homeImpliedProbPct ?: pred.homeWinProb
-        val drawProb = if (isAmerican) 0 else (odds?.drawImpliedProbPct ?: pred.drawProb)
-        val awayProb = odds?.awayImpliedProbPct ?: pred.awayWinProb
+        val homeProb = mc.homeWinProbPct
+        val drawProb = mc.drawProbPct ?: 0
+        val awayProb = mc.awayWinProbPct
 
         val outcomeLead = when {
-            homeProb >= awayProb + 10 -> "$home parte con ventaja ($homeProb%)"
-            awayProb >= homeProb + 10 -> "$away parte con ventaja ($awayProb%)"
+            homeProb >= awayProb + 10 -> "$home parte con ventaja ($homeProb% vs $away $awayProb%)"
+            awayProb >= homeProb + 10 -> "$away parte con ventaja ($awayProb% vs $home $homeProb%)"
             isAmerican -> "Duelo muy parejo ($home $homeProb% vs $away $awayProb%)"
             else -> "Partido equilibrado ($home $homeProb% · Empate $drawProb% · $away $awayProb%)"
         }
@@ -76,32 +79,37 @@ object LocalStatisticalFallbackEngine {
             match.venue.isNotBlank() -> " jugando en casa de $home (${match.venue})"
             else -> " con $home como local"
         }
-        val scenario1 = "Resultado principal: $outcomeLead$oddsSuffix$venueTag$formSuffix."
+        val scenario1 = "Ganador directo (${if (isAmerican) "ML" else "1X2"}): $outcomeLead$oddsSuffix$venueTag$formSuffix."
 
         // 2) Escenario de línea de goles / puntos (Altas/Bajas)
         val scenario2 = if (isAmerican) {
-            val line = odds?.overUnderLine ?: 44.5
-            val overPct = odds?.overImpliedProbPct ?: pred.expandedMarkets.nflTotalOver445Prob
-            val underPct = odds?.underImpliedProbPct ?: (100 - overPct)
             val expTotal = pred.expectedHomeGoals + pred.expectedAwayGoals
-            val lean = if (overPct >= 52) "Altas de ${fmt1(line)} pts ($overPct%)" else "Bajas de ${fmt1(line)} pts ($underPct%)"
+            val lean = if (mc.overProbPct >= mc.underProbPct) {
+                "${mc.overLabel} (${mc.overProbPct}%)"
+            } else {
+                "${mc.underLabel} (${mc.underProbPct}%)"
+            }
             val avgNote = if (hf != null && af != null) {
                 " Promedio reciente: $home ${fmt1(hf.avgGoalsScored)} pts/p y $away ${fmt1(af.avgGoalsScored)} pts/p."
             } else ""
-            "Línea de puntos: tendencia hacia $lean con proyección total de ${fmt1(expTotal)} puntos.$avgNote"
+            "Altas / Bajas (Línea ${mc.overUnderLineFormatted} pts): mayor peso en $lean frente a ${mc.underLabel} (${mc.underProbPct}%) / ${mc.overLabel} (${mc.overProbPct}%), con proyección combinada de ${fmt1(expTotal)} pts.$avgNote"
         } else {
-            val line = odds?.overUnderLine ?: 2.5
             val combinedOver25 = when {
                 hf != null && af != null -> ((hf.over25RatePct + af.over25RatePct) / 2.0).roundToInt()
                 hf != null -> hf.over25RatePct
                 af != null -> af.over25RatePct
                 else -> pred.over25Prob
             }
-            val effectiveOver = odds?.overImpliedProbPct ?: ((pred.over25Prob + combinedOver25) / 2)
-            val lean = if (effectiveOver >= 53) {
-                "Más de ${fmt1(line)} goles ($effectiveOver%)"
+            val effectiveOver = if (mc.hasRealOverUnderFromEspn) {
+                mc.overProbPct
             } else {
-                "Menos de ${fmt1(line)} goles (${(100 - effectiveOver).coerceIn(1, 99)}%)"
+                ((pred.over25Prob + combinedOver25) / 2).coerceIn(1, 99)
+            }
+            val effectiveUnder = (100 - effectiveOver).coerceIn(1, 99)
+            val lean = if (effectiveOver >= 52) {
+                "${mc.overLabel} ($effectiveOver%)"
+            } else {
+                "${mc.underLabel} ($effectiveUnder%)"
             }
             val goalsDetail = buildString {
                 if (hf != null && af != null) {
@@ -115,7 +123,7 @@ object LocalStatisticalFallbackEngine {
                     append("; H2H promedia ${fmt1(h2h.avgTotalGoals)} goles/p")
                 }
             }
-            "Mercado de goles: mayor sustento en $lean$goalsDetail."
+            "Altas / Bajas (${mc.overLabel} $effectiveOver% vs ${mc.underLabel} $effectiveUnder%): tendencia hacia $lean$goalsDetail."
         }
 
         val hRest = match.computeRestInfo(isHome = true)
@@ -133,13 +141,10 @@ object LocalStatisticalFallbackEngine {
             .joinToString(" · ") { "${it.playerName} (${it.teamShortName}: ${it.statSummaryBadge})" }
             .let { if (it.isNotBlank()) " Figuras titulares: $it." else "" }
 
-        // 3) Escenario BTTS / Hándicap + factor bajas y tabla
+        // 3) Escenario Spread / BTTS + factor bajas y tabla
         val scenario3 = if (isAmerican) {
-            val spreadText = odds?.spreadDetails?.takeIf { it.isNotBlank() }
-                ?: match.spreadLine.takeIf { it.isNotBlank() }
-                ?: "Spread Local -3.5 (${pred.expandedMarkets.nflSpreadHomeMinus35Prob}%)"
             val injNote = buildInjuriesShortSummary(match)
-            "Hándicap y contexto: referencia en $spreadText.$restAlertNote$keyStarterNote $injNote"
+            "Spread / Hándicap (${mc.spreadSummaryPair}): ${mc.favoriteName} ${mc.favoriteSpreadFormatted} (${mc.favoriteSpreadCoverProbPct}%) vs ${mc.underdogName} ${mc.underdogSpreadFormatted} (${mc.underdogSpreadCoverProbPct}%). ${mc.favoriteSpreadRuleText} ${mc.underdogSpreadRuleText}$restAlertNote$keyStarterNote $injNote"
         } else {
             val combinedBtts = when {
                 hf != null && af != null -> ((hf.bttsRatePct + af.bttsRatePct) / 2.0).roundToInt()
@@ -154,6 +159,9 @@ object LocalStatisticalFallbackEngine {
                 "Ambos Anotan: No (${(100 - blendedBtts).coerceIn(1, 99)}%)"
             }
             val extraContext = buildString {
+                if (mc.hasRealSpreadFromEspn) {
+                    append(" Hándicap (${mc.spreadSummaryPair}): ${mc.favoriteSpreadRuleText} ${mc.underdogSpreadRuleText}")
+                }
                 if (match.homeStanding != null && match.awayStanding != null) {
                     append(" Tabla: $home #${match.homeStanding.rank} (${match.homeStanding.points} pts) vs $away #${match.awayStanding.rank} (${match.awayStanding.points} pts).")
                 }
@@ -183,12 +191,16 @@ object LocalStatisticalFallbackEngine {
         match: FootballMatch,
         recentNews: List<RssNewsHeadline> = emptyList()
     ): AiMatchAnalysis {
+        if (match.status == MatchStatus.POST) {
+            return buildPostMatchAnalysis(match)
+        }
         val home = match.homeTeam.shortName.ifBlank { match.homeTeam.name }
         val away = match.awayTeam.shortName.ifBlank { match.awayTeam.name }
         val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
         val pred = match.prediction
         val em = pred.expandedMarkets
         val odds = match.marketOdds
+        val mc = match.resolveMarketContext()
         val hf = match.homeRecentForm
         val af = match.awayRecentForm
         val h2h = match.headToHead
@@ -200,17 +212,19 @@ object LocalStatisticalFallbackEngine {
         val (cHome, cDraw, cAway) = normalize1x2(rawHome, rawDraw, rawAway, isAmerican)
 
         val cOver = if (isAmerican) {
-            odds?.overImpliedProbPct ?: em.nflTotalOver445Prob
+            mc.overProbPct
+        } else if (mc.hasRealOverUnderFromEspn) {
+            mc.overProbPct
         } else {
             val recentOver = when {
                 hf != null && af != null -> (hf.over25RatePct + af.over25RatePct) / 2
                 else -> pred.over25Prob
             }
-            (odds?.overImpliedProbPct ?: ((pred.over25Prob + recentOver) / 2)).coerceIn(5, 95)
+            ((pred.over25Prob + recentOver) / 2).coerceIn(5, 95)
         }
         val cUnder = (100 - cOver).coerceIn(5, 95)
         val cBtts = if (isAmerican) {
-            em.nflSpreadHomeMinus35Prob.coerceIn(5, 95)
+            mc.favoriteSpreadCoverProbPct
         } else {
             val recentBtts = when {
                 hf != null && af != null -> (hf.bttsRatePct + af.bttsRatePct) / 2
@@ -241,9 +255,11 @@ object LocalStatisticalFallbackEngine {
             cAway >= 55 -> "Victoria $away ($cAway%)"
             !isAmerican && cHome + cDraw >= 72 && cHome >= cAway -> "Doble Oportunidad 1X ($home o Empate)"
             !isAmerican && cAway + cDraw >= 72 && cAway > cHome -> "Doble Oportunidad X2 ($away o Empate)"
-            !isAmerican && cOver >= 58 -> "Más de 2.5 Goles ($cOver%)"
-            !isAmerican && cUnder >= 58 -> "Menos de 2.5 Goles ($cUnder%)"
-            isAmerican && cOver >= 56 -> "Más de ${fmt1(odds?.overUnderLine ?: 44.5)} Puntos ($cOver%)"
+            !isAmerican && cOver >= 58 -> "${mc.overLabel} ($cOver%)"
+            !isAmerican && cUnder >= 58 -> "${mc.underLabel} ($cUnder%)"
+            isAmerican && cOver >= 56 -> "${mc.overLabel} ($cOver%)"
+            isAmerican && cUnder >= 56 -> "${mc.underLabel} ($cUnder%)"
+            isAmerican && cBtts >= 55 -> "${mc.favoriteName} ${mc.favoriteSpreadFormatted} ($cBtts%)"
             cHome >= cAway -> "Ligera ventaja $home ($cHome%)"
             else -> "Ligera ventaja $away ($cAway%)"
         }
@@ -303,16 +319,18 @@ object LocalStatisticalFallbackEngine {
         }.trim()
 
         val goalsCornersTrendNote = if (isAmerican) {
-            val lineStr = fmt1(odds?.overUnderLine ?: 44.5)
             val h2hPart = h2h?.takeIf { it.matches.isNotEmpty() }?.let {
                 " H2H reciente promedia ${fmt1(it.avgTotalGoals)} pts/p."
             }.orEmpty()
-            "Línea de puntos $lineStr con $cOver% hacia Altas y $cUnder% hacia Bajas (proyección ${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)}).$h2hPart"
+            "Totales (${mc.overUnderLineFormatted} pts): ${mc.overLabel} ($cOver%) vs ${mc.underLabel} ($cUnder%), proyección ${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)}. Spread ${mc.spreadSummaryPair}: ${mc.favoriteSpreadRuleText} ${mc.underdogSpreadRuleText}$h2hPart"
         } else {
             val h2hPart = h2h?.takeIf { it.matches.isNotEmpty() }?.let {
                 " En los últimos ${it.matches.size} H2H promedian ${fmt1(it.avgTotalGoals)} goles/p (+2.5 en ${it.over25RatePct}%, BTTS en ${it.bttsRatePct}%)."
             }.orEmpty()
-            "Tendencia de goles calibrada en $cOver% para +2.5 y $cBtts% para Ambos Marcan. Córners estimados en torno a ${fmt1(em.expectedHomeCorners + em.expectedAwayCorners)} totales.$h2hPart"
+            val spreadPart = if (mc.hasRealSpreadFromEspn) {
+                " Hándicap (${mc.spreadSummaryPair}): ${mc.favoriteSpreadRuleText} ${mc.underdogSpreadRuleText}"
+            } else ""
+            "Tendencia de goles calibrada en $cOver% para ${mc.overLabel} vs $cUnder% para ${mc.underLabel}, y $cBtts% para Ambos Marcan. Córners estimados en torno a ${fmt1(em.expectedHomeCorners + em.expectedAwayCorners)} totales.$spreadPart$h2hPart"
         }
 
         val expectedCorners = if (isAmerican) {
@@ -332,7 +350,8 @@ object LocalStatisticalFallbackEngine {
 
         val keyFactors = buildList {
             if (odds?.has1X2Odds == true) {
-                add("Momios ESPN: $home ${odds.homeMoneyline.ifBlank { "-" }} (${odds.homeImpliedProbPct}% impl.) vs $away ${odds.awayMoneyline.ifBlank { "-" }} (${odds.awayImpliedProbPct}% impl.)")
+                val drawStr = if (!isAmerican) " · Empate ${odds.drawMoneyline.ifBlank { "-" }} ($cDraw%)" else ""
+                add("Momios ESPN: $home ${odds.homeMoneyline.ifBlank { "-" }} ($cHome%)$drawStr · $away ${odds.awayMoneyline.ifBlank { "-" }} ($cAway%)")
             } else {
                 add("Modelo base: $home $cHome%${if (!isAmerican) " · Empate $cDraw%" else ""} · $away $cAway%")
             }
@@ -340,9 +359,10 @@ object LocalStatisticalFallbackEngine {
                 add("Racha reciente V-E-D: $home (${hf.vedFormString}, ${fmt2(hf.avgGoalsScored)} GF/p) vs $away (${af.vedFormString}, ${fmt2(af.avgGoalsScored)} GF/p)")
             }
             if (!isAmerican) {
-                add("Tendencia de goles: +2.5 en $cOver% y Ambos Marcan en $cBtts% (xG ${fmt2(pred.expectedHomeGoals)} - ${fmt2(pred.expectedAwayGoals)})")
+                val spreadSnippet = if (mc.hasRealSpreadFromEspn) " • Hándicap ${mc.spreadSummaryPair}" else ""
+                add("Totales y goles: ${mc.overLabel} ($cOver%) vs ${mc.underLabel} ($cUnder%), BTTS $cBtts% (xG ${fmt2(pred.expectedHomeGoals)} - ${fmt2(pred.expectedAwayGoals)})$spreadSnippet")
             } else {
-                add("Totales proyectados: ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} pts • Altas $cOver% • Spread -3.5 en $cBtts%")
+                add("Totales: ${mc.overLabel} ($cOver%) vs ${mc.underLabel} ($cUnder%) • Spread ${mc.spreadSummaryPair} (${mc.favoriteAbbr} $cBtts% vs ${mc.underdogAbbr} ${(100 - cBtts).coerceIn(1, 99)}%)")
             }
             add("Factor cancha: $venueText")
         }.take(4)
@@ -365,16 +385,23 @@ object LocalStatisticalFallbackEngine {
         val marketSuggestions = if (isAmerican) {
             listOf(
                 recommendedPick,
-                if (cOver >= 50) "Más de ${fmt1(odds?.overUnderLine ?: 44.5)} Puntos ($cOver%)" else "Menos de ${fmt1(odds?.overUnderLine ?: 44.5)} Puntos ($cUnder%)",
-                odds?.spreadDetails?.takeIf { it.isNotBlank() }?.let { "Spread de referencia: $it" }
-                    ?: "Spread $home -3.5 ($cBtts%)"
+                if (cOver >= 50) "${mc.overLabel} ($cOver%)" else "${mc.underLabel} ($cUnder%)",
+                if (cBtts >= 50) {
+                    "Spread ${mc.favoriteName} ${mc.favoriteSpreadFormatted} ($cBtts%)"
+                } else {
+                    "Spread ${mc.underdogName} ${mc.underdogSpreadFormatted} (${(100 - cBtts).coerceIn(1, 99)}%)"
+                }
             )
         } else {
-            listOf(
-                recommendedPick,
-                if (cOver >= 52) "Más de 2.5 Goles ($cOver%)" else "Menos de 2.5 Goles ($cUnder%)",
-                if (cBtts >= 52) "Ambos Anotan: Sí ($cBtts%)" else "Ambos Anotan: No (${100 - cBtts}%)"
-            )
+            buildList {
+                add(recommendedPick)
+                add(if (cOver >= 52) "${mc.overLabel} ($cOver%)" else "${mc.underLabel} ($cUnder%)")
+                if (mc.hasRealSpreadFromEspn) {
+                    add("Hándicap ${mc.favoriteName} ${mc.favoriteSpreadFormatted} (${mc.favoriteSpreadCoverProbPct}%) / ${mc.underdogName} ${mc.underdogSpreadFormatted} (${mc.underdogSpreadCoverProbPct}%)")
+                } else {
+                    add(if (cBtts >= 52) "Ambos Anotan: Sí ($cBtts%)" else "Ambos Anotan: No (${100 - cBtts}%)")
+                }
+            }
         }
 
         val liveMomentumNote = if (match.status == MatchStatus.LIVE) {
@@ -439,6 +466,134 @@ object LocalStatisticalFallbackEngine {
             marketSuggestions = marketSuggestions,
             riskWarning = riskWarning,
             liveMomentumNote = liveMomentumNote
+        )
+    }
+
+    private fun buildPostMatchAnalysis(match: FootballMatch): AiMatchAnalysis {
+        val home = match.homeTeam.shortName.ifBlank { match.homeTeam.name }
+        val away = match.awayTeam.shortName.ifBlank { match.awayTeam.name }
+        val hScore = match.homeTeam.score ?: 0
+        val aScore = match.awayTeam.score ?: 0
+        val finalScore = "$hScore - $aScore"
+        val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
+        val venueText = match.formatVenueWithOwnership().ifBlank {
+            if (match.isNeutralSite) "Sede Neutral" else "Casa de $home"
+        }
+
+        val outcomeHeadline = when {
+            hScore > aScore -> "Resumen Final: $home superó $finalScore a $away"
+            aScore > hScore -> "Resumen Final: $away se impuso $finalScore ante $home"
+            else -> "Resumen Final: Empate $finalScore entre $home y $away"
+        }
+
+        val statVolumePoint = if (isAmerican) {
+            val yds = match.stats.firstOrNull { it.key == "totalYards" }
+            val turnovers = match.stats.firstOrNull { it.key == "turnovers" }
+            val thirdDown = match.stats.firstOrNull { it.key == "thirdDownEff" }
+            buildString {
+                append("Volumen ofensivo: ")
+                if (yds != null) {
+                    append("$home sumó ${yds.homeDisplay} yds totales frente a ${yds.awayDisplay} yds de $away")
+                } else {
+                    append("$home cerró con $hScore pts ante $aScore pts de $away")
+                }
+                if (turnovers != null) {
+                    append("; entregas de balón ${turnovers.homeDisplay}-${turnovers.awayDisplay}")
+                }
+                if (thirdDown != null) {
+                    append(" y 3ra oportunidad ${thirdDown.homeDisplay} vs ${thirdDown.awayDisplay}")
+                }
+                append(".")
+            }
+        } else {
+            val poss = match.stats.firstOrNull { it.key == "possessionPct" }
+            val sot = match.stats.firstOrNull { it.key == "shotsOnTarget" }
+            val shots = match.stats.firstOrNull { it.key == "totalShots" }
+            val corners = match.stats.firstOrNull { it.key == "wonCorners" }
+            val parts = listOfNotNull(
+                poss?.let { "posesión ${it.homeDisplay}-${it.awayDisplay}" },
+                sot?.let { "tiros al arco ${it.homeDisplay}-${it.awayDisplay}" },
+                shots?.let { "remates totales ${it.homeDisplay}-${it.awayDisplay}" },
+                corners?.let { "córners ${it.homeDisplay}-${it.awayDisplay}" }
+            )
+            if (parts.isNotEmpty()) {
+                "Balance estadístico del partido ($home vs $away): ${parts.joinToString(", ")}."
+            } else {
+                "Desenlace en $venueText con marcador definitivo $home $finalScore $away (${match.statusDetail})."
+            }
+        }
+
+        val scoringAndDisciplinePoint = if (isAmerican) {
+            val qHome = match.homeTeam.quarterScores
+            val qAway = match.awayTeam.quarterScores
+            val tdCount = match.events.count { it.detailText.contains("touchdown", ignoreCase = true) }
+            if (qHome.isNotEmpty() && qAway.isNotEmpty()) {
+                "Parciales por cuarto ($home [${qHome.joinToString("-")}] vs $away [${qAway.joinToString("-")}]) con $tdCount anotaciones clave registradas en el flujo de juego."
+            } else {
+                "Flujo de anotación: $home totalizó $hScore puntos y $away $aScore puntos en $venueText."
+            }
+        } else {
+            val goals = match.events.filter {
+                it.kind == EventKind.GOAL || it.kind == EventKind.PENALTY_GOAL || it.kind == EventKind.OWN_GOAL
+            }
+            val redCards = match.events.filter { it.kind == EventKind.RED_CARD }
+            val goalsText = if (goals.isNotEmpty()) {
+                goals.take(5).joinToString(", ") {
+                    val side = if (it.isHome) home else away
+                    "${it.playerName.ifBlank { side }} ${it.minuteDisplay}"
+                }
+            } else {
+                "sin goles en el marcador"
+            }
+            val redNote = if (redCards.isNotEmpty()) {
+                " Además hubo ${redCards.size} tarjeta(s) roja(s) determinante(s)."
+            } else {
+                ""
+            }
+            "Momentos decisivos: goles de $goalsText.$redNote"
+        }
+
+        val pred = match.prediction
+        val expectationPoint = buildString {
+            append("Contraste frente al modelo previo: se proyectaba ${pred.homeWinProb}% $home")
+            if (!isAmerican) append(" · ${pred.drawProb}% empate")
+            append(" · ${pred.awayWinProb}% $away (esperado ${fmt1(pred.expectedHomeGoals)}-${fmt1(pred.expectedAwayGoals)}). ")
+            val totalActual = hScore + aScore
+            if (!isAmerican) {
+                append(if (totalActual >= 3) "Se superó la línea de +2.5 goles ($totalActual totales)." else "Cerró por debajo de 2.5 goles ($totalActual totales).")
+            } else {
+                append("Total acumulado de $totalActual puntos en $venueText.")
+            }
+        }
+
+        val executivePoints = listOf(statVolumePoint, scoringAndDisciplinePoint, expectationPoint)
+        val summary = "$outcomeHeadline en $venueText. $statVolumePoint $scoringAndDisciplinePoint"
+
+        return AiMatchAnalysis(
+            headline = outcomeHeadline,
+            recommendedPick = "Final: $home $finalScore $away",
+            confidenceLevel = "Alto",
+            confidenceJustification = "Resumen construido con cifras finales oficiales de ESPN.",
+            calibratedHomeWinProb = pred.homeWinProb,
+            calibratedDrawProb = pred.drawProb,
+            calibratedAwayWinProb = pred.awayWinProb,
+            calibratedOver25Prob = pred.over25Prob,
+            calibratedUnder25Prob = 100 - pred.over25Prob,
+            calibratedBttsProb = pred.bttsProb,
+            offensiveDefensiveDiff = statVolumePoint,
+            injuriesImpactNote = scoringAndDisciplinePoint,
+            goalsCornersTrendNote = expectationPoint,
+            projectedScore = finalScore,
+            expectedCorners = "",
+            expectedFouls = "",
+            tacticalSummary = summary,
+            keyFactors = executivePoints,
+            detectedKeyNewsFactors = emptyList(),
+            marketSuggestions = executivePoints,
+            riskWarning = "",
+            liveMomentumNote = "",
+            isPostMatchReview = true,
+            postMatchExecutivePoints = executivePoints
         )
     }
 
@@ -546,7 +701,7 @@ object LocalStatisticalFallbackEngine {
     fun buildWhatIfSimulation(match: FootballMatch, scenario: String): WhatIfSimulationResult {
         val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
         val pred = match.prediction
-        val em = pred.expandedMarkets
+        val mc = match.resolveMarketContext()
         val home = match.homeTeam.shortName.ifBlank { match.homeTeam.name }
         val away = match.awayTeam.shortName.ifBlank { match.awayTeam.name }
         val sLower = scenario.lowercase(Locale.getDefault())
@@ -556,8 +711,8 @@ object LocalStatisticalFallbackEngine {
         var aProb = pred.awayWinProb
         var expH = pred.expectedHomeGoals
         var expA = pred.expectedAwayGoals
-        var overProb = if (isAmerican) em.nflTotalOver445Prob else pred.over25Prob
-        var secProb = if (isAmerican) em.nflSpreadHomeMinus35Prob else pred.bttsProb
+        var overProb = if (isAmerican || mc.hasRealOverUnderFromEspn) mc.overProbPct else pred.over25Prob
+        var secProb = if (isAmerican || mc.hasRealSpreadFromEspn) mc.favoriteSpreadCoverProbPct else pred.bttsProb
         val shifts = mutableListOf<String>()
 
         val affectsHome = home.lowercase(Locale.getDefault()) in sLower || "local" in sLower

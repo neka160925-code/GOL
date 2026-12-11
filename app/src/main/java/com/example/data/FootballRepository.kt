@@ -892,7 +892,8 @@ class FootballRepository {
             featuredPlayers = existing.featuredPlayers,
             headToHead = existing.headToHead,
             homeInjuries = existing.homeInjuries,
-            awayInjuries = existing.awayInjuries
+            awayInjuries = existing.awayInjuries,
+            broadcastChannels = parsed.broadcastChannels.ifEmpty { existing.broadcastChannels }
         )
     }
 
@@ -1017,7 +1018,8 @@ class FootballRepository {
                 currentEventId = parsed.id,
                 homeTeam = parsed.homeTeam,
                 awayTeam = parsed.awayTeam,
-                homeForm = homeForm
+                homeForm = homeForm,
+                awayForm = awayForm
             )
 
             val homePlayers = homePlayersDef.await()
@@ -1051,7 +1053,8 @@ class FootballRepository {
                 currentEventId = parsed.id,
                 homeTeam = parsed.homeTeam,
                 awayTeam = parsed.awayTeam,
-                homeForm = enrichedHomeForm
+                homeForm = enrichedHomeForm,
+                awayForm = enrichedAwayForm
             )
             val featured = selectFeaturedPlayers(homePlayers + awayPlayers, maxCount = 6)
             val calibratedPrediction = PoissonPredictionEngine.calculatePrediction(
@@ -1454,10 +1457,19 @@ class FootballRepository {
         val events = parseCompetitionDetails(comp.optJSONArray("details"), homeTeam.id)
         val oddsArray = comp.optJSONArray("odds")
         val oddsDetails = oddsArray?.optJSONObject(0)?.optString("details").orEmpty()
-        val marketOdds = EspnMarketOddsParser.parse(odds = oddsArray, isAmericanFootball = false)
+        val marketOdds = EspnMarketOddsParser.parse(
+            odds = oddsArray,
+            isAmericanFootball = false,
+            homeAbbr = homeTeam.abbreviation,
+            awayAbbr = awayTeam.abbreviation,
+            homeName = homeTeam.shortName,
+            awayName = awayTeam.shortName
+        )
         val overUnderLine = marketOdds?.overUnderLine?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()
+        val spreadLine = marketOdds?.spreadDetails.orEmpty()
 
         val (stageLabel, isKnockoutStage) = extractKnockoutStage(ev = ev, comp = comp, header = null)
+        val broadcastChannels = EspnBroadcastParser.parse(comp)
         val (resolvedLeagueSlug, resolvedLeagueName) = resolveEventLeague(
             ev = ev,
             comp = comp,
@@ -1495,10 +1507,12 @@ class FootballRepository {
             events = events,
             prediction = pred,
             oddsDetails = oddsDetails,
+            spreadLine = spreadLine,
             overUnderLine = overUnderLine,
             marketOdds = marketOdds,
             stageLabel = stageLabel,
-            isKnockoutStage = isKnockoutStage
+            isKnockoutStage = isKnockoutStage,
+            broadcastChannels = broadcastChannels
         )
     }
 
@@ -1594,7 +1608,11 @@ class FootballRepository {
         val marketOdds = EspnMarketOddsParser.parse(
             pickcenter = root.optJSONArray("pickcenter"),
             odds = root.optJSONArray("odds") ?: comp.optJSONArray("odds"),
-            isAmericanFootball = false
+            isAmericanFootball = false,
+            homeAbbr = homeTeam.abbreviation,
+            awayAbbr = awayTeam.abbreviation,
+            homeName = homeTeam.shortName,
+            awayName = awayTeam.shortName
         )
         val summaryOddsDetails = marketOdds?.spreadDetails.orEmpty()
         val summaryOverUnder = marketOdds?.overUnderLine?.let { String.format(Locale.US, "%.1f", it) }.orEmpty()
@@ -1605,6 +1623,7 @@ class FootballRepository {
         val awayRow = combinedStandings.find { it.teamId == awayTeam.id || it.teamName.equals(awayTeam.name, true) }
 
         val (stageLabel, isKnockoutStage) = extractKnockoutStage(ev = null, comp = comp, header = header)
+        val broadcastChannels = EspnBroadcastParser.parse(comp, root)
 
         val pred = PoissonPredictionEngine.calculatePrediction(
             homeTeam = homeTeam,
@@ -1644,10 +1663,12 @@ class FootballRepository {
             espnHomeProjection = espnHome,
             espnAwayProjection = espnAway,
             oddsDetails = summaryOddsDetails,
+            spreadLine = summaryOddsDetails,
             overUnderLine = summaryOverUnder,
             marketOdds = marketOdds,
             stageLabel = stageLabel,
-            isKnockoutStage = isKnockoutStage
+            isKnockoutStage = isKnockoutStage,
+            broadcastChannels = broadcastChannels
         )
     }
 
@@ -3635,9 +3656,142 @@ class FootballRepository {
         currentEventId: String,
         homeTeam: TeamSummary,
         awayTeam: TeamSummary,
-        homeForm: TeamRecentFormSummary?
+        homeForm: TeamRecentFormSummary?,
+        awayForm: TeamRecentFormSummary? = null
     ): HeadToHeadSummary? {
         val meetings = linkedMapOf<String, HeadToHeadMatch>()
+
+        fun teamLabelForId(teamId: String, fallback: String): String = when (teamId) {
+            homeTeam.id -> homeTeam.shortName.ifBlank { homeTeam.name }
+            awayTeam.id -> awayTeam.shortName.ifBlank { awayTeam.name }
+            else -> fallback
+        }
+
+        fun isCompletedEvent(ev: JSONObject, compObj: JSONObject? = null): Boolean {
+            val statusType = compObj?.optJSONObject("status")?.optJSONObject("type")
+                ?: ev.optJSONObject("status")?.optJSONObject("type")
+            val state = statusType?.optString("state")?.lowercase().orEmpty()
+            if (state.isNotBlank() && state != "post") return false
+            if (statusType != null && statusType.has("completed") && !statusType.optBoolean("completed", true)) {
+                return false
+            }
+            return true
+        }
+
+        fun parseSeriesEventsArray(seriesArr: JSONArray?, defaultCompName: String = "") {
+            if (seriesArr == null) return
+            for (i in 0 until seriesArr.length()) {
+                val block = seriesArr.optJSONObject(i) ?: continue
+                val seriesTitle = block.optString("title")
+                    .ifBlank { block.optString("summary") }
+                    .ifBlank { defaultCompName }
+                val events = block.optJSONArray("events") ?: block.optJSONArray("games") ?: continue
+                for (j in 0 until events.length()) {
+                    val ev = events.optJSONObject(j) ?: continue
+                    val evId = ev.optString("id").ifBlank { "ss_${i}_$j" }
+                    if (evId == currentEventId || meetings.containsKey(evId)) continue
+
+                    val compObj = ev.optJSONArray("competitions")?.optJSONObject(0)
+                    if (!isCompletedEvent(ev, compObj)) continue
+
+                    val dateIso = ev.optString("date").ifBlank { ev.optString("gameDate") }
+                    val (_, dateDisp) = formatIsoToLocal(dateIso)
+                    val compName = ev.optString("leagueAbbreviation")
+                        .ifBlank { ev.optString("leagueName") }
+                        .ifBlank { compObj?.optString("leagueName").orEmpty() }
+                        .ifBlank { seriesTitle }
+
+                    val competitors = compObj?.optJSONArray("competitors") ?: ev.optJSONArray("competitors")
+                    if (competitors != null && competitors.length() >= 2) {
+                        var hComp: JSONObject? = null
+                        var aComp: JSONObject? = null
+                        for (k in 0 until competitors.length()) {
+                            val c = competitors.optJSONObject(k) ?: continue
+                            if (c.optString("homeAway") == "home") hComp = c else aComp = c
+                        }
+                        if (hComp == null) hComp = competitors.optJSONObject(0)
+                        if (aComp == null) aComp = competitors.optJSONObject(1)
+                        if (hComp != null && aComp != null) {
+                            val hTeamObj = hComp.optJSONObject("team")
+                            val aTeamObj = aComp.optJSONObject("team")
+                            val hId = hTeamObj?.optString("id")?.ifBlank { hComp.optString("id") }
+                                ?: hComp.optString("id")
+                            val aId = aTeamObj?.optString("id")?.ifBlank { aComp.optString("id") }
+                                ?: aComp.optString("id")
+                            val hScore = hComp.optString("score").toIntOrNull()
+                                ?: hComp.optJSONObject("score")?.optString("displayValue")?.toIntOrNull()
+                                ?: hComp.optJSONObject("score")?.optDouble("value", -1.0)?.takeIf { it >= 0 }?.roundToInt()
+                                ?: -1
+                            val aScore = aComp.optString("score").toIntOrNull()
+                                ?: aComp.optJSONObject("score")?.optString("displayValue")?.toIntOrNull()
+                                ?: aComp.optJSONObject("score")?.optDouble("value", -1.0)?.takeIf { it >= 0 }?.roundToInt()
+                                ?: -1
+                            if (hScore >= 0 && aScore >= 0) {
+                                val hName = teamLabelForId(
+                                    hId,
+                                    hTeamObj?.optString("shortDisplayName").orEmpty()
+                                        .ifBlank { hTeamObj?.optString("displayName").orEmpty() }
+                                        .ifBlank { "Local" }
+                                )
+                                val aName = teamLabelForId(
+                                    aId,
+                                    aTeamObj?.optString("shortDisplayName").orEmpty()
+                                        .ifBlank { aTeamObj?.optString("displayName").orEmpty() }
+                                        .ifBlank { "Visita" }
+                                )
+                                val winnerId = when {
+                                    hScore > aScore -> hId
+                                    aScore > hScore -> aId
+                                    else -> null
+                                }
+                                meetings[evId] = HeadToHeadMatch(
+                                    eventId = evId,
+                                    dateDisplay = dateDisp,
+                                    dateIso = dateIso,
+                                    competitionName = compName,
+                                    homeTeamId = hId,
+                                    homeTeamName = hName,
+                                    awayTeamId = aId,
+                                    awayTeamName = aName,
+                                    homeScore = hScore,
+                                    awayScore = aScore,
+                                    winnerTeamId = winnerId
+                                )
+                                continue
+                            }
+                        }
+                    }
+
+                    if (ev.has("homeTeamScore") && ev.has("awayTeamScore")) {
+                        val hId = ev.optString("homeTeamId")
+                        val aId = ev.optString("awayTeamId")
+                        val hScore = ev.optInt("homeTeamScore", -1)
+                        val aScore = ev.optInt("awayTeamScore", -1)
+                        if (hScore >= 0 && aScore >= 0) {
+                            val winnerId = when {
+                                hScore > aScore -> hId
+                                aScore > hScore -> aId
+                                else -> null
+                            }
+                            meetings[evId] = HeadToHeadMatch(
+                                eventId = evId,
+                                dateDisplay = dateDisp,
+                                dateIso = dateIso,
+                                competitionName = compName,
+                                homeTeamId = hId,
+                                homeTeamName = teamLabelForId(hId, "Local"),
+                                awayTeamId = aId,
+                                awayTeamName = teamLabelForId(aId, "Visita"),
+                                homeScore = hScore,
+                                awayScore = aScore,
+                                winnerTeamId = winnerId
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         val h2hArr = root.optJSONArray("headToHeadGames")
         if (h2hArr != null) {
             for (i in 0 until h2hArr.length()) {
@@ -3652,6 +3806,7 @@ class FootballRepository {
                     val ev = events.optJSONObject(j) ?: continue
                     val evId = ev.optString("id").ifBlank { "h2h_${i}_$j" }
                     if (evId == currentEventId || meetings.containsKey(evId)) continue
+                    if (!isCompletedEvent(ev)) continue
 
                     val dateIso = ev.optString("gameDate").ifBlank { ev.optString("date") }
                     val (_, dateDisp) = formatIsoToLocal(dateIso)
@@ -3672,16 +3827,11 @@ class FootballRepository {
                         hScore = ev.optInt("homeTeamScore", -1)
                         aScore = ev.optInt("awayTeamScore", -1)
                         if (hScore < 0 || aScore < 0) continue
-                        hName = when (hId) {
-                            homeTeam.id -> homeTeam.shortName
-                            awayTeam.id -> awayTeam.shortName
-                            else -> blockTeamName.ifBlank { "Local" }
-                        }
-                        aName = when (aId) {
-                            homeTeam.id -> homeTeam.shortName
-                            awayTeam.id -> awayTeam.shortName
-                            else -> ev.optJSONObject("opponent")?.optString("shortDisplayName").orEmpty().ifBlank { "Visitante" }
-                        }
+                        hName = teamLabelForId(hId, blockTeamName.ifBlank { "Local" })
+                        aName = teamLabelForId(
+                            aId,
+                            ev.optJSONObject("opponent")?.optString("shortDisplayName").orEmpty().ifBlank { "Visitante" }
+                        )
                     } else {
                         val scoreStr = ev.optString("score")
                         val parts = scoreStr.split("-").mapNotNull { it.trim().toIntOrNull() }
@@ -3743,43 +3893,58 @@ class FootballRepository {
             }
         }
 
-        // Supplement with direct meetings found in recent team schedule (including home/away history) if not already present
-        val extraCandidates = (homeForm?.matches.orEmpty() +
-            homeForm?.recentHomeMatches.orEmpty() +
-            homeForm?.recentAwayMatches.orEmpty())
-            .distinctBy { it.eventId }
-        extraCandidates.forEach { rm ->
-            if (rm.eventId.isNotBlank() &&
-                rm.eventId != currentEventId &&
-                !meetings.containsKey(rm.eventId) &&
-                (rm.opponentName.equals(awayTeam.shortName, true) || rm.opponentName.equals(awayTeam.name, true))
-            ) {
-                val hId = if (rm.isHome) homeTeam.id else awayTeam.id
-                val aId = if (rm.isHome) awayTeam.id else homeTeam.id
-                val hName = if (rm.isHome) homeTeam.shortName else awayTeam.shortName
-                val aName = if (rm.isHome) awayTeam.shortName else homeTeam.shortName
-                val hScore = if (rm.isHome) rm.teamGoals else rm.opponentGoals
-                val aScore = if (rm.isHome) rm.opponentGoals else rm.teamGoals
-                val winnerId = when {
-                    hScore > aScore -> hId
-                    aScore > hScore -> aId
-                    else -> null
+        // Also parse ESPN seasonseries / seasonSeries / headToHead structures
+        parseSeriesEventsArray(root.optJSONArray("seasonseries") ?: root.optJSONArray("seasonSeries"))
+        when (val rawH2h = root.opt("headToHead")) {
+            is JSONArray -> parseSeriesEventsArray(rawH2h)
+            is JSONObject -> parseSeriesEventsArray(JSONArray().put(rawH2h))
+        }
+
+        // Supplement with direct meetings found in recent team schedules (home & away)
+        fun addFromRecentForm(
+            form: TeamRecentFormSummary?,
+            team: TeamSummary,
+            opponent: TeamSummary
+        ) {
+            val candidates = (form?.matches.orEmpty() +
+                form?.recentHomeMatches.orEmpty() +
+                form?.recentAwayMatches.orEmpty())
+                .distinctBy { it.eventId }
+            candidates.forEach { rm ->
+                if (rm.eventId.isNotBlank() &&
+                    rm.eventId != currentEventId &&
+                    !meetings.containsKey(rm.eventId) &&
+                    (rm.opponentName.equals(opponent.shortName, true) || rm.opponentName.equals(opponent.name, true))
+                ) {
+                    val hId = if (rm.isHome) team.id else opponent.id
+                    val aId = if (rm.isHome) opponent.id else team.id
+                    val hName = if (rm.isHome) team.shortName else opponent.shortName
+                    val aName = if (rm.isHome) opponent.shortName else team.shortName
+                    val hScore = if (rm.isHome) rm.teamGoals else rm.opponentGoals
+                    val aScore = if (rm.isHome) rm.opponentGoals else rm.teamGoals
+                    val winnerId = when {
+                        hScore > aScore -> hId
+                        aScore > hScore -> aId
+                        else -> null
+                    }
+                    meetings[rm.eventId] = HeadToHeadMatch(
+                        eventId = rm.eventId,
+                        dateDisplay = rm.dateDisplay,
+                        dateIso = rm.dateIso.ifBlank { rm.dateDisplay },
+                        competitionName = rm.competitionName,
+                        homeTeamId = hId,
+                        homeTeamName = hName,
+                        awayTeamId = aId,
+                        awayTeamName = aName,
+                        homeScore = hScore,
+                        awayScore = aScore,
+                        winnerTeamId = winnerId
+                    )
                 }
-                meetings[rm.eventId] = HeadToHeadMatch(
-                    eventId = rm.eventId,
-                    dateDisplay = rm.dateDisplay,
-                    dateIso = rm.dateIso.ifBlank { rm.dateDisplay },
-                    competitionName = rm.competitionName,
-                    homeTeamId = hId,
-                    homeTeamName = hName,
-                    awayTeamId = aId,
-                    awayTeamName = aName,
-                    homeScore = hScore,
-                    awayScore = aScore,
-                    winnerTeamId = winnerId
-                )
             }
         }
+        addFromRecentForm(homeForm, homeTeam, awayTeam)
+        addFromRecentForm(awayForm, awayTeam, homeTeam)
 
         val sorted = meetings.values
             .sortedByDescending { it.dateIso }

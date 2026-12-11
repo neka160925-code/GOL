@@ -277,7 +277,8 @@ class AmericanFootballRepository {
             homeInjuries = existing.homeInjuries,
             awayInjuries = existing.awayInjuries,
             homeLineup = existing.homeLineup,
-            awayLineup = existing.awayLineup
+            awayLineup = existing.awayLineup,
+            broadcastChannels = parsed.broadcastChannels.ifEmpty { existing.broadcastChannels }
         )
     }
 
@@ -438,7 +439,7 @@ class AmericanFootballRepository {
 
             val homeInjuries = AmericanFootballParser.parseInjuries(root, homeWithRec.id, homeWithRec.shortName, true, homeInjDef.await())
             val awayInjuries = AmericanFootballParser.parseInjuries(root, awayWithRec.id, awayWithRec.shortName, false, awayInjDef.await())
-            val headToHead = AmericanFootballParser.parseHeadToHead(root, parsed.id, homeWithRec, awayWithRec, homeForm, ::formatIsoToLocal)
+            val headToHead = AmericanFootballParser.parseHeadToHead(root, parsed.id, homeWithRec, awayWithRec, homeForm, ::formatIsoToLocal, awayForm)
 
             val updatedPred = AmericanFootballPredictionEngine.calculatePrediction(
                 homeTeam = homeWithRec,

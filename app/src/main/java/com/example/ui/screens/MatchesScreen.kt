@@ -113,6 +113,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.DateFilterOption
 import com.example.data.FootballMatch
+import com.example.data.formatBroadcastLabel
 import com.example.data.formatVenueWithOwnership
 import com.example.data.LeagueCategory
 import com.example.data.LeagueInfo
@@ -2174,6 +2175,9 @@ private fun CompactSofascoreMatchRow(
     val rowVenueLabel = remember(match.venue, match.isNeutralSite, match.homeTeam.shortName) {
         match.formatVenueWithOwnership()
     }
+    val rowBroadcastLabel = remember(match.broadcastChannels) {
+        match.formatBroadcastLabel()
+    }
 
     Column(
         modifier = Modifier
@@ -2430,9 +2434,9 @@ private fun CompactSofascoreMatchRow(
             }
         }
 
-        // Full-Width Compact Footer: Latest Live Goal OR Team-Separated Scorers + Venue
+        // Full-Width Compact Footer: Latest Live Goal OR Team-Separated Scorers + Venue + Broadcast
         val hasHighlights = latestLiveGoal != null || (separatedHighlights?.hasAny == true)
-        if (hasHighlights || rowVenueLabel.isNotBlank()) {
+        if (hasHighlights || rowVenueLabel.isNotBlank() || rowBroadcastLabel.isNotBlank()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2507,22 +2511,54 @@ private fun CompactSofascoreMatchRow(
                     }
                 }
 
-                if (rowVenueLabel.isNotBlank()) {
-                    Text(
-                        text = rowVenueLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
-                            fontWeight = if (match.isNeutralSite) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = if (match.isNeutralSite) {
-                            AmberGold
+                if (rowVenueLabel.isNotBlank() || rowBroadcastLabel.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (rowVenueLabel.isNotBlank()) {
+                            Text(
+                                text = rowVenueLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (match.isNeutralSite) FontWeight.SemiBold else FontWeight.Normal
+                                ),
+                                color = if (match.isNeutralSite) {
+                                    AmberGold
+                                } else {
+                                    LoserSoftGray.copy(alpha = 0.85f)
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("match_venue_${match.id}")
+                            )
                         } else {
-                            LoserSoftGray.copy(alpha = 0.85f)
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("match_venue_${match.id}")
-                    )
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (rowBroadcastLabel.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = TacticalCyan.copy(alpha = 0.11f),
+                                border = BorderStroke(0.75.dp, TacticalCyan.copy(alpha = 0.35f)),
+                                modifier = Modifier.testTag("match_broadcast_${match.id}")
+                            ) {
+                                Text(
+                                    text = rowBroadcastLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = TacticalCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

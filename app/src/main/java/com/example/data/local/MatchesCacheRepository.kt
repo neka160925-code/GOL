@@ -13,6 +13,7 @@ import com.example.data.FootballMatch
 import com.example.data.GridironSituation
 import com.example.data.LocalDateWindowHelper
 import com.example.data.MatchEvent
+import com.example.data.MatchMarketOdds
 import com.example.data.MatchPrediction
 import com.example.data.MatchStatItem
 import com.example.data.MatchStatus
@@ -245,6 +246,10 @@ class MatchesCacheRepository(private val context: Context) {
         put("stageLabel", m.stageLabel)
         put("isKnockoutStage", m.isKnockoutStage)
         put("sport", m.sport.name)
+        if (m.broadcastChannels.isNotEmpty()) {
+            put("broadcastChannels", JSONArray(m.broadcastChannels))
+        }
+        m.marketOdds?.let { put("marketOdds", encodeMarketOdds(it)) }
         put("homeTeam", encodeTeam(m.homeTeam))
         put("awayTeam", encodeTeam(m.awayTeam))
         put("prediction", encodePrediction(m.prediction))
@@ -383,6 +388,13 @@ class MatchesCacheRepository(private val context: Context) {
             }
         } else emptyList()
 
+        val broadcastsArr = obj.optJSONArray("broadcastChannels")
+        val broadcastChannels = if (broadcastsArr != null) {
+            (0 until broadcastsArr.length()).mapNotNull { idx ->
+                broadcastsArr.optString(idx).trim().takeIf { it.isNotBlank() }
+            }
+        } else emptyList()
+
         return FootballMatch(
             id = id,
             leagueSlug = obj.optString("leagueSlug", "all"),
@@ -407,11 +419,58 @@ class MatchesCacheRepository(private val context: Context) {
             oddsDetails = obj.optString("oddsDetails"),
             spreadLine = obj.optString("spreadLine"),
             overUnderLine = obj.optString("overUnderLine"),
+            marketOdds = obj.optJSONObject("marketOdds")?.let(::decodeMarketOdds),
             stageLabel = obj.optString("stageLabel"),
             isKnockoutStage = obj.optBoolean("isKnockoutStage", false),
+            broadcastChannels = broadcastChannels,
             sport = sport,
             gridironSituation = situation
         )
+    }
+
+    private fun encodeMarketOdds(mo: MatchMarketOdds) = JSONObject().apply {
+        put("providerName", mo.providerName)
+        put("homeMoneyline", mo.homeMoneyline)
+        put("drawMoneyline", mo.drawMoneyline)
+        put("awayMoneyline", mo.awayMoneyline)
+        mo.homeImpliedProbPct?.let { put("homeImpliedProbPct", it) }
+        mo.drawImpliedProbPct?.let { put("drawImpliedProbPct", it) }
+        mo.awayImpliedProbPct?.let { put("awayImpliedProbPct", it) }
+        mo.overUnderLine?.let { put("overUnderLine", it) }
+        put("overOdds", mo.overOdds)
+        put("underOdds", mo.underOdds)
+        mo.overImpliedProbPct?.let { put("overImpliedProbPct", it) }
+        mo.underImpliedProbPct?.let { put("underImpliedProbPct", it) }
+        put("spreadDetails", mo.spreadDetails)
+        mo.spreadValue?.let { put("spreadValue", it) }
+        put("homeSpreadOdds", mo.homeSpreadOdds)
+        put("awaySpreadOdds", mo.awaySpreadOdds)
+        mo.homeSpreadImpliedProbPct?.let { put("homeSpreadImpliedProbPct", it) }
+        mo.awaySpreadImpliedProbPct?.let { put("awaySpreadImpliedProbPct", it) }
+    }
+
+    private fun decodeMarketOdds(obj: JSONObject): MatchMarketOdds? {
+        val mo = MatchMarketOdds(
+            providerName = obj.optString("providerName"),
+            homeMoneyline = obj.optString("homeMoneyline"),
+            drawMoneyline = obj.optString("drawMoneyline"),
+            awayMoneyline = obj.optString("awayMoneyline"),
+            homeImpliedProbPct = if (obj.has("homeImpliedProbPct") && !obj.isNull("homeImpliedProbPct")) obj.optInt("homeImpliedProbPct") else null,
+            drawImpliedProbPct = if (obj.has("drawImpliedProbPct") && !obj.isNull("drawImpliedProbPct")) obj.optInt("drawImpliedProbPct") else null,
+            awayImpliedProbPct = if (obj.has("awayImpliedProbPct") && !obj.isNull("awayImpliedProbPct")) obj.optInt("awayImpliedProbPct") else null,
+            overUnderLine = if (obj.has("overUnderLine") && !obj.isNull("overUnderLine")) obj.optDouble("overUnderLine") else null,
+            overOdds = obj.optString("overOdds"),
+            underOdds = obj.optString("underOdds"),
+            overImpliedProbPct = if (obj.has("overImpliedProbPct") && !obj.isNull("overImpliedProbPct")) obj.optInt("overImpliedProbPct") else null,
+            underImpliedProbPct = if (obj.has("underImpliedProbPct") && !obj.isNull("underImpliedProbPct")) obj.optInt("underImpliedProbPct") else null,
+            spreadDetails = obj.optString("spreadDetails"),
+            spreadValue = if (obj.has("spreadValue") && !obj.isNull("spreadValue")) obj.optDouble("spreadValue") else null,
+            homeSpreadOdds = obj.optString("homeSpreadOdds"),
+            awaySpreadOdds = obj.optString("awaySpreadOdds"),
+            homeSpreadImpliedProbPct = if (obj.has("homeSpreadImpliedProbPct") && !obj.isNull("homeSpreadImpliedProbPct")) obj.optInt("homeSpreadImpliedProbPct") else null,
+            awaySpreadImpliedProbPct = if (obj.has("awaySpreadImpliedProbPct") && !obj.isNull("awaySpreadImpliedProbPct")) obj.optInt("awaySpreadImpliedProbPct") else null
+        )
+        return mo.takeIf { it.hasAnyData }
     }
 
     private fun encodeTeam(t: TeamSummary) = JSONObject().apply {

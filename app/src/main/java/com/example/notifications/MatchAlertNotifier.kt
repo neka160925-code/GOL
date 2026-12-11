@@ -21,6 +21,7 @@ import com.example.data.EventKind
 import com.example.data.FootballMatch
 import com.example.data.MatchStatus
 import com.example.data.SportMode
+import com.example.data.hasConfirmedLineups
 import java.util.concurrent.ConcurrentHashMap
 
 class MatchAlertNotifier(context: Context) {
@@ -58,10 +59,16 @@ class MatchAlertNotifier(context: Context) {
     private val halftimeAlertsFired = ConcurrentHashMap.newKeySet<String>()
     private val fulltimeAlertsFired = ConcurrentHashMap.newKeySet<String>()
     private val preMatchAlertsFired = ConcurrentHashMap.newKeySet<String>()
+    private val lineupPrefs = appContext.getSharedPreferences("golmetrics_lineup_alerts_sent", Context.MODE_PRIVATE)
+    private val lineupAlertsFired = ConcurrentHashMap.newKeySet<String>().apply {
+        addAll(lineupPrefs.all.keys)
+    }
 
     init {
         ensureNotificationChannels()
     }
+
+    fun hasSentLineupAlert(matchId: String): Boolean = matchId in lineupAlertsFired
 
     fun hasNotificationPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -119,6 +126,11 @@ class MatchAlertNotifier(context: Context) {
 
             val canNotify = hasNotificationPermission() && (prefs.notificationsEnabled || isFavoriteTeamMatch)
             if (canNotify) {
+                evaluateLineupConfirmationAlert(
+                    match = match,
+                    isFavoriteTeamMatch = isFavoriteTeamMatch,
+                    isBellWatched = isBellWatched
+                )
                 if (prev != null && isWatched) {
                     // 1. Inicio del partido
                     if (prefs.notifyKickoff && prev.status == MatchStatus.PRE && match.status == MatchStatus.LIVE) {
@@ -208,6 +220,39 @@ class MatchAlertNotifier(context: Context) {
                 }
             }
         }
+    }
+
+    private fun evaluateLineupConfirmationAlert(
+        match: FootballMatch,
+        isFavoriteTeamMatch: Boolean,
+        isBellWatched: Boolean
+    ) {
+        if (match.status != MatchStatus.PRE) return
+        if (!isFavoriteTeamMatch && !isBellWatched) return
+        if (!match.hasConfirmedLineups()) return
+        if (!lineupAlertsFired.add(match.id)) return
+        lineupPrefs.edit().putLong(match.id, System.currentTimeMillis()).apply()
+
+        val home = match.homeTeam.shortName.ifBlank { match.homeTeam.name }
+        val away = match.awayTeam.shortName.ifBlank { match.awayTeam.name }
+        val homeForm = match.homeLineup?.formation?.takeIf { it.isNotBlank() && it != "Depth Chart" }
+        val awayForm = match.awayLineup?.formation?.takeIf { it.isNotBlank() && it != "Depth Chart" }
+        val formationsTag = if (homeForm != null && awayForm != null) {
+            " ($homeForm vs $awayForm)"
+        } else {
+            ""
+        }
+        val timeSuffix = match.localTimeDisplay.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+        val bodyText = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+            "$home vs $away$timeSuffix ya publicó sus titulares oficiales$formationsTag. Toca para ver el roster en TactiQ AI."
+        } else {
+            "$home vs $away$timeSuffix ya publicó su XI titular confirmado$formationsTag. Toca para ver la alineación en TactiQ AI."
+        }
+        postAlert(
+            notificationId = (match.id.hashCode() * 31) + 42,
+            title = "⭐ 📋 ¡Alineaciones Confirmadas! • ${match.leagueName}",
+            body = bodyText
+        )
     }
 
     private fun isMatchHalftime(match: FootballMatch): Boolean {

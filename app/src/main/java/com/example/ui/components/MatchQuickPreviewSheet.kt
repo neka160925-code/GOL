@@ -56,11 +56,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FootballMatch
 import com.example.data.computeRestInfo
+import com.example.data.formatBroadcastLabel
 import com.example.data.formatVenueWithOwnership
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.TeamRecentFormSummary
+import com.example.data.resolveMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.AmberGoldContainer
 import com.example.ui.theme.BorderSubtle
@@ -97,54 +99,64 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
     val awayName = match.awayTeam.shortName
     val oddsHint = match.oddsDetails.takeIf { it.isNotBlank() }
 
+    val mc = match.resolveMarketContext()
+
     if (isAmerican) {
         data class Candidate(val label: String, val sub: String, val pct: Int, val reasons: List<String>)
         val totalProj = pred.expectedHomeGoals + pred.expectedAwayGoals
         val candidates = mutableListOf<Candidate>()
 
-        val homeFavorite = pred.homeWinProb >= pred.awayWinProb
-        val mlLabel = if (homeFavorite) "Victoria $homeName (Moneyline)" else "Victoria $awayName (Moneyline)"
-        val mlProb = maxOf(pred.homeWinProb, pred.awayWinProb)
+        val homeFavorite = mc.homeWinProbPct >= mc.awayWinProbPct
+        val mlLabel = if (homeFavorite) "Victoria $homeName (ML ${mc.homeWinProbPct}%)" else "Victoria $awayName (ML ${mc.awayWinProbPct}%)"
+        val mlProb = maxOf(mc.homeWinProbPct, mc.awayWinProbPct)
         val mlReason1 = when {
             homeFavorite && hStand != null && aStand != null ->
                 "$homeName (${hStand.wins}-${hStand.losses}) tiene ventaja de localía frente a $awayName (${aStand.wins}-${aStand.losses})."
             !homeFavorite && hStand != null && aStand != null ->
                 "$awayName (${aStand.wins}-${aStand.losses}) llega con mejor marca general ante $homeName (${hStand.wins}-${hStand.losses})."
             else ->
-                "El modelo Gaussiano proyecta marcador de ${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} pts."
+                "El modelo proyecta marcador de ${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} pts ($homeName ${mc.homeWinProbPct}% vs $awayName ${mc.awayWinProbPct}%)."
         }
         val mlReason2 = oddsHint?.let {
-            "Los momios de referencia ($it) y el factor sede respaldan el dominio del favorito ($mlProb%)."
+            "Los momios de referencia ($it) y el factor sede respaldan al favorito con $mlProb% implícito."
         } ?: "El diferencial ofensivo/defensivo y la localía inclinan la balanza al $mlProb%."
-        candidates += Candidate(mlLabel, "Ganador directo", mlProb, listOf(mlReason1, mlReason2))
+        candidates += Candidate(mlLabel, "Ganador directo (ML)", mlProb, listOf(mlReason1, mlReason2))
 
-        val spreadHomeCover = em.nflSpreadHomePlus35Prob >= em.nflSpreadAwayPlus35Prob
-        val spreadProb = maxOf(em.nflSpreadHomePlus35Prob, em.nflSpreadAwayPlus35Prob)
-        val spreadTeam = if (spreadHomeCover) homeName else awayName
+        val favWinsSpread = mc.favoriteSpreadCoverProbPct >= mc.underdogSpreadCoverProbPct
+        val spreadProb = maxOf(mc.favoriteSpreadCoverProbPct, mc.underdogSpreadCoverProbPct)
+        val spreadTeam = if (favWinsSpread) mc.favoriteName else mc.underdogName
+        val spreadSigned = if (favWinsSpread) mc.favoriteSpreadFormatted else mc.underdogSpreadFormatted
+        val spreadRuleNote = if (mc.isPickEm) {
+            "$spreadTeam parte en línea PK (0) y solo necesita ganar el encuentro."
+        } else if (favWinsSpread) {
+            "$spreadTeam ($spreadSigned): necesita ganar por más de ${mc.spreadMagnitudeFormatted} puntos (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)} proy.)."
+        } else {
+            "$spreadTeam ($spreadSigned): gana o pierde por menos de ${mc.spreadMagnitudeFormatted} puntos (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)} proy.)."
+        }
         candidates += Candidate(
-            label = "Hándicap $spreadTeam +3.5 pts",
-            sub = "Cobertura estadística",
+            label = if (mc.isPickEm) "Hándicap $spreadTeam (PK 0)" else "Hándicap $spreadTeam $spreadSigned pts",
+            sub = "Spread real ESPN (${mc.spreadSummaryPair})",
             pct = spreadProb,
             reasons = listOf(
-                "$spreadTeam cubre el margen de +3.5 pts en duelos cerrados (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)} proy.).",
-                match.spreadLine.takeIf { it.isNotBlank() }?.let {
-                    "La línea actual ($it) y la forma reciente sostienen un respaldo del $spreadProb%."
-                } ?: "La consistencia anotadora reciente respalda esta cobertura con $spreadProb%."
+                spreadRuleNote,
+                "La línea dinámica (${mc.spreadSummaryPair}) sostiene una cobertura estimada del $spreadProb%."
             )
         )
 
-        val overPreferred = em.nflTotalOver415Prob >= em.nflTotalUnder445Prob
-        val totalLabel = if (overPreferred) "Más de 41.5 Puntos Totales" else "Menos de 44.5 Puntos Totales"
-        val totalPct = if (overPreferred) em.nflTotalOver415Prob else em.nflTotalUnder445Prob
+        val overPreferred = mc.overProbPct >= mc.underProbPct
+        val totalLabel = if (overPreferred) {
+            "Más de ${mc.overUnderLineFormatted} Puntos (Altas)"
+        } else {
+            "Menos de ${mc.overUnderLineFormatted} Puntos (Bajas)"
+        }
+        val totalPct = if (overPreferred) mc.overProbPct else mc.underProbPct
         candidates += Candidate(
             label = totalLabel,
-            sub = "Tendencia de totales",
+            sub = "Tendencia de totales (Línea ${mc.overUnderLineFormatted} pts)",
             pct = totalPct,
             reasons = listOf(
-                "La suma proyectada entre ambos ataques alcanza ${fmt1(totalProj)} puntos esperados.",
-                match.overUnderLine.takeIf { it.isNotBlank() }?.let {
-                    "La línea O/U ($it) y los promedios por cuarto coinciden con esta tendencia ($totalPct%)."
-                } ?: "El ritmo ofensivo combinado respalda la línea con $totalPct% de probabilidad."
+                "La suma proyectada entre ambos ataques alcanza ${fmt1(totalProj)} puntos esperados frente a la línea ${mc.overUnderLineFormatted}.",
+                "Probabilidad estimada: ${mc.overLabel} (${mc.overProbPct}%) vs ${mc.underLabel} (${mc.underProbPct}%)."
             )
         )
 
@@ -218,8 +230,10 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
         "${it.vedLetter} ${it.teamGoals}-${it.opponentGoals} vs ${it.opponentName} (${it.competitionName})"
     }
 
+    val baseDrawProb = mc.drawProbPct ?: pred.drawProb
+
     // 1. Double Chance 1X
-    val dc1xPct = (pred.doubleChance1X + dc1xBoost).coerceIn(45, 92)
+    val dc1xPct = ((mc.homeWinProbPct + baseDrawProb) + dc1xBoost).coerceIn(45, 92)
     candidates += SoccerCandidate(
         label = "Doble Oportunidad 1X ($homeName o Empate)",
         sub = "Respaldo de localía y forma reciente",
@@ -230,15 +244,15 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
             hStand != null && aStand != null ->
                 "$homeName (#${hStand.rank}, ${hStand.points} pts) parte con solidez en casa ante $awayName (#${aStand.rank})."
             else ->
-                "El factor localía da a $homeName ${pred.homeWinProb}% de triunfo y ${pred.drawProb}% de empate."
+                "El mercado y modelo dan a $homeName ${mc.homeWinProbPct}% de triunfo y $baseDrawProb% de empate."
         },
         r2 = oddsHint?.let {
             "Los momios ($it) y el xG proyectado (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)}) confirman protección 1X ($dc1xPct%)."
-        } ?: "La proyección Poisson calibrada (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} xG) respalda evitar la derrota local."
+        } ?: "La proyección calibrada (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} xG) respalda evitar la derrota local."
     )
 
     // 2. Double Chance X2
-    val dcx2Pct = (pred.doubleChanceX2 + dcx2Boost).coerceIn(45, 92)
+    val dcx2Pct = ((baseDrawProb + mc.awayWinProbPct) + dcx2Boost).coerceIn(45, 92)
     candidates += SoccerCandidate(
         label = "Doble Oportunidad X2 (Empate o $awayName)",
         sub = "Respaldo visitante en racha",
@@ -249,96 +263,119 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
             aStand != null && hStand != null ->
                 "$awayName (#${aStand.rank}, ${aStand.points} pts) supera en tabla a $homeName (#${hStand.rank})."
             else ->
-                "La proyección concede a $awayName ${pred.awayWinProb}% de victoria más ${pred.drawProb}% de empate."
+                "La proyección concede a $awayName ${mc.awayWinProbPct}% de victoria más $baseDrawProb% de empate."
         },
         r2 = oddsHint?.let {
             "Los momios ($it) y el xG (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)}) respaldan que $awayName sume puntos."
         } ?: "El equilibrio ofensivo visitante (${fmt1(pred.expectedAwayGoals)} xG) sostiene el X2 con $dcx2Pct%."
     )
 
-    // 3. Direct Home Win if strongly favored (>= 60%)
-    if (pred.homeWinProb >= 60) {
-        val hwPct = (pred.homeWinProb + (if (rankDiff >= 5) 2 else 0) + recentPtsEdge.coerceIn(-3, 4)).coerceIn(58, 90)
+    // 3. Direct Home Win if strongly favored (>= 58%)
+    if (mc.homeWinProbPct >= 58) {
+        val hwPct = (mc.homeWinProbPct + (if (rankDiff >= 5) 2 else 0) + recentPtsEdge.coerceIn(-3, 4)).coerceIn(58, 90)
         candidates += SoccerCandidate(
             label = "Victoria Directa: $homeName (1)",
-            sub = "Favorito estadístico claro",
+            sub = "Favorito estadístico claro (${mc.homeWinProbPct}%)",
             pct = hwPct,
             r1 = if (hForm != null && hForm.matches.isNotEmpty()) {
                 "$homeName suma ${hForm.recentPointsEarned}/${hForm.recentMaxPoints} pts recientes (${hForm.vedFormString}) con ${hForm.totalGoalsScored} GF en 5 juegos."
             } else if (hStand != null && aStand != null) {
                 "$homeName (#${hStand.rank}) suma ${hStand.points} pts y recibe a un rival en el puesto #${aStand.rank}."
             } else {
-                "$homeName domina el modelo con ${pred.homeWinProb}% de probabilidad de victoria en casa."
+                "$homeName domina el cruce con ${mc.homeWinProbPct}% de probabilidad implícita en casa."
             },
             r2 = "xG proyectado favorable (${fmt1(pred.expectedHomeGoals)} a ${fmt1(pred.expectedAwayGoals)})" +
                 (oddsHint?.let { " alineado con los momios ($it)." } ?: " con alta superioridad reciente.")
         )
     }
 
-    // 4. Direct Away Win if strongly favored (>= 60%)
-    if (pred.awayWinProb >= 60) {
-        val awPct = (pred.awayWinProb + (if (rankDiff <= -5) 2 else 0) - recentPtsEdge.coerceIn(-4, 3)).coerceIn(58, 90)
+    // 4. Direct Away Win if strongly favored (>= 58%)
+    if (mc.awayWinProbPct >= 58) {
+        val awPct = (mc.awayWinProbPct + (if (rankDiff <= -5) 2 else 0) - recentPtsEdge.coerceIn(-4, 3)).coerceIn(58, 90)
         candidates += SoccerCandidate(
             label = "Victoria Directa: $awayName (2)",
-            sub = "Favorito visitante claro",
+            sub = "Favorito visitante claro (${mc.awayWinProbPct}%)",
             pct = awPct,
             r1 = if (aForm != null && aForm.matches.isNotEmpty()) {
                 "$awayName acumula ${aForm.recentPointsEarned}/${aForm.recentMaxPoints} pts recientes (${aForm.vedFormString}) y ${fmt1(aForm.avgGoalsScored)} GF/p."
             } else if (hStand != null && aStand != null) {
                 "$awayName (#${aStand.rank}, ${aStand.points} pts) supera ampliamente en rendimiento a $homeName (#${hStand.rank})."
             } else {
-                "$awayName lidera la proyección como visitante con ${pred.awayWinProb}% de triunfo."
+                "$awayName lidera la proyección como visitante con ${mc.awayWinProbPct}% implícito."
             },
             r2 = "Expectativa de gol favorable (${fmt1(pred.expectedAwayGoals)} vs ${fmt1(pred.expectedHomeGoals)} xG)" +
                 (oddsHint?.let { " y respaldo en momios ($it)." } ?: " con ventaja clara en ataque.")
         )
     }
 
-    // 5. Over 1.5 Goals (high-probability safety trend)
-    val over15Pct = (em.over15Prob + over15Boost).coerceIn(45, 91)
-    candidates += SoccerCandidate(
-        label = "Más de 1.5 Goles Totales",
-        sub = "Tendencia de anotación constante",
-        pct = over15Pct,
-        r1 = if (hForm != null && aForm != null) {
-            "Entre ambos promedian ${fmt1(hForm.avgGoalsScored + aForm.avgGoalsScored)} goles/p recientes (${hForm.over25RatePct}% y ${aForm.over25RatePct}% en +2.5)."
+    // 5. Dynamic Asian Handicap / Spread if ESPN provides spread
+    if (mc.hasRealSpreadFromEspn && !mc.isPickEm) {
+        val favCovers = mc.favoriteSpreadCoverProbPct >= mc.underdogSpreadCoverProbPct
+        val ahProb = maxOf(mc.favoriteSpreadCoverProbPct, mc.underdogSpreadCoverProbPct)
+        val ahTeam = if (favCovers) mc.favoriteName else mc.underdogName
+        val ahSign = if (favCovers) mc.favoriteSpreadFormatted else mc.underdogSpreadFormatted
+        val ahDesc = if (favCovers) {
+            "$ahTeam ($ahSign): gana por más de ${mc.spreadMagnitudeFormatted} goles."
         } else {
-            "La suma esperada de goles es ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG entre ambos clubes."
-        },
-        r2 = "El modelo Poisson calibrado estima un $over15Pct% de ver al menos 2 tantos en el partido."
-    )
+            "$ahTeam ($ahSign): gana o pierde por menos de ${mc.spreadMagnitudeFormatted} goles."
+        }
+        candidates += SoccerCandidate(
+            label = "Hándicap $ahTeam $ahSign goles",
+            sub = "Línea ESPN (${mc.spreadSummaryPair})",
+            pct = ahProb,
+            r1 = ahDesc,
+            r2 = "Cobertura calculada frente al xG (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)}) con respaldo del $ahProb%."
+        )
+    }
 
-    // 6. Over 2.5 Goals if strong
-    val over25Pct = (pred.over25Prob + over25Boost).coerceIn(35, 88)
+    // 6. Dynamic Over Total Goals (uses real ESPN Over/Under line when available, else 2.5)
+    val isStandard25 = kotlin.math.abs(mc.overUnderLine - 2.5) < 0.05
+    val overTotalPct = (mc.overProbPct + (if (isStandard25) over25Boost else 0)).coerceIn(35, 88)
     candidates += SoccerCandidate(
-        label = "Más de 2.5 Goles (Altas)",
-        sub = "Ritmo ofensivo elevado",
-        pct = over25Pct,
+        label = "Más de ${mc.overUnderLineFormatted} Goles (Altas)",
+        sub = "Ritmo ofensivo frente a línea ${mc.overUnderLineFormatted}",
+        pct = overTotalPct,
         r1 = if (hForm != null && aForm != null) {
             "Ritmo reciente de ${fmt1(hForm.avgGoalsScored + aForm.avgGoalsScored)} GF/p combinados (${hForm.totalGoalsScored} GF y ${aForm.totalGoalsScored} GF en sus últimos 5)."
         } else {
             "Expectativa combinada de ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG con llegadas constantes."
         },
         r2 = match.headToHead?.takeIf { it.matches.isNotEmpty() }?.let { h2h ->
-            "El historial directo (H2H) promedia ${fmt1(h2h.avgTotalGoals)} goles con ${h2h.over25RatePct}% de Altas +2.5."
-        } ?: "El volumen ofensivo reciente respalda superar la línea de 2.5 goles ($over25Pct%)."
+            "El historial directo (H2H) promedia ${fmt1(h2h.avgTotalGoals)} goles (${mc.overLabel} en $overTotalPct%)."
+        } ?: "El volumen ofensivo respalda superar la línea de ${mc.overUnderLineFormatted} goles ($overTotalPct%)."
     )
 
-    // 7. Under 2.5 Goals if strong
-    val under25Pct = (em.under25Prob + under25Boost).coerceIn(35, 88)
+    // 7. Dynamic Under Total Goals
+    val underTotalPct = (mc.underProbPct + (if (isStandard25) under25Boost else 0)).coerceIn(35, 88)
     candidates += SoccerCandidate(
-        label = "Menos de 2.5 Goles (Bajas)",
-        sub = "Duelo cerrado y táctico",
-        pct = under25Pct,
+        label = "Menos de ${mc.overUnderLineFormatted} Goles (Bajas)",
+        sub = "Duelo cerrado bajo línea ${mc.overUnderLineFormatted}",
+        pct = underTotalPct,
         r1 = "Proyección contenida de ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} goles totales entre ambos equipos.",
         r2 = if (hForm != null && aForm != null) {
-            "Reciben apenas ${fmt1(hForm.avgGoalsConceded)} y ${fmt1(aForm.avgGoalsConceded)} GC/p en sus últimos 5 juegos ($under25Pct%)."
+            "Reciben apenas ${fmt1(hForm.avgGoalsConceded)} y ${fmt1(aForm.avgGoalsConceded)} GC/p en sus últimos 5 juegos ($underTotalPct%)."
         } else {
-            "El orden defensivo y la baja tasa reciente de +2.5 respaldan un marcador corto ($under25Pct%)."
+            "El orden defensivo respalda quedar por debajo de ${mc.overUnderLineFormatted} goles ($underTotalPct%)."
         }
     )
 
-    // 8. BTTS Yes if strong
+    // 8. Over 1.5 Goals safety trend (only if ESPN line is not already <= 1.5)
+    if (mc.overUnderLine > 1.7) {
+        val over15Pct = (em.over15Prob + over15Boost).coerceIn(45, 91)
+        candidates += SoccerCandidate(
+            label = "Más de 1.5 Goles Totales",
+            sub = "Tendencia de anotación constante",
+            pct = over15Pct,
+            r1 = if (hForm != null && aForm != null) {
+                "Entre ambos promedian ${fmt1(hForm.avgGoalsScored + aForm.avgGoalsScored)} goles/p recientes (${hForm.over25RatePct}% y ${aForm.over25RatePct}% en +2.5)."
+            } else {
+                "La suma esperada de goles es ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG entre ambos clubes."
+            },
+            r2 = "El modelo Poisson calibrado estima un $over15Pct% de ver al menos 2 tantos en el partido."
+        )
+    }
+
+    // 9. BTTS Yes if strong
     val bttsPct = (pred.bttsProb + bttsBoost).coerceIn(35, 88)
     candidates += SoccerCandidate(
         label = "Ambos Equipos Marcan: Sí",
@@ -375,12 +412,24 @@ fun MatchQuickPreviewBottomSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val marketContext = remember(
+        match.id,
+        match.marketOdds,
+        match.spreadLine,
+        match.overUnderLine,
+        match.prediction
+    ) {
+        match.resolveMarketContext()
+    }
     val trend = remember(
         match.id,
         match.homeTeam.score,
         match.awayTeam.score,
         match.homeRecentForm,
         match.awayRecentForm,
+        match.marketOdds,
+        match.spreadLine,
+        match.overUnderLine,
         match.prediction
     ) {
         computeStrongestStatisticalTrend(match)
@@ -703,7 +752,8 @@ fun MatchQuickPreviewBottomSheet(
                     }
 
                     val venueLabel = match.formatVenueWithOwnership()
-                    if (venueLabel.isNotBlank()) {
+                    val broadcastLabel = match.formatBroadcastLabel()
+                    if (venueLabel.isNotBlank() || broadcastLabel.isNotBlank()) {
                         HorizontalDivider(color = BorderSubtle.copy(alpha = 0.55f))
                         Row(
                             modifier = Modifier
@@ -713,16 +763,41 @@ fun MatchQuickPreviewBottomSheet(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = venueLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
+                            if (venueLabel.isNotBlank()) {
+                                Text(
+                                    text = venueLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = if (match.isNeutralSite) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                            if (venueLabel.isNotBlank() && broadcastLabel.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            if (broadcastLabel.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = TacticalCyan.copy(alpha = 0.12f),
+                                    border = BorderStroke(0.75.dp, TacticalCyan.copy(alpha = 0.38f)),
+                                    modifier = Modifier.testTag("quick_sheet_broadcast_badge")
+                                ) {
+                                    Text(
+                                        text = broadcastLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = TacticalCyan,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -730,14 +805,19 @@ fun MatchQuickPreviewBottomSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // Main Odds / Markets Strip (1X2 or Spread / Over-Under)
+            // Main Odds / Markets Strip (1X2 or ML + Dynamic Spread + Over/Under)
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = CarbonElevated,
                 border = BorderStroke(1.dp, BorderSubtle),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_sheet_main_odds_card")
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -745,7 +825,8 @@ fun MatchQuickPreviewBottomSheet(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Analytics,
@@ -754,80 +835,170 @@ fun MatchQuickPreviewBottomSheet(
                                 modifier = Modifier.size(15.dp)
                             )
                             Text(
-                                text = if (isAmerican) "MOMIOS Y LÍNEAS PRINCIPALES" else "MOMIOS Y PROBABILIDAD 1X2 / O-U",
+                                text = "MOMIOS Y LÍNEAS PRINCIPALES",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.6.sp
                                 ),
-                                color = TacticalCyan
-                            )
-                        }
-                        if (match.oddsDetails.isNotBlank()) {
-                            Text(
-                                text = match.oddsDetails,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = AmberGold,
+                                color = TacticalCyan,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    if (isAmerican) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        val sourceTag = match.marketOdds?.providerName?.takeIf { it.isNotBlank() }
+                            ?: if (marketContext.hasRealSpreadFromEspn || marketContext.hasRealMoneylineOdds) "ESPN" else "Modelo"
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = PitchObsidian,
+                            border = BorderStroke(0.75.dp, AmberGold.copy(alpha = 0.45f))
                         ) {
-                            OddsMetricPill(
-                                label = "ML ${match.homeTeam.abbreviation}",
-                                value = "${pred.homeWinProb}%",
-                                accent = TurfEmerald,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OddsMetricPill(
-                                label = "Spread",
-                                value = match.spreadLine.ifBlank { "Loc -3.5 (${em.nflSpreadHomeMinus35Prob}%)" },
-                                accent = AmberGold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OddsMetricPill(
-                                label = "Over / Under",
-                                value = match.overUnderLine.ifBlank { "44.5 (${em.nflTotalOver445Prob}%)" },
-                                accent = TacticalCyan,
-                                modifier = Modifier.weight(1f)
+                            Text(
+                                text = sourceTag,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                ),
+                                color = AmberGold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                    }
+
+                    // 1) Ganador Directo (1X2 / ML) showing BOTH teams (and Draw in soccer)
+                    Text(
+                        text = if (isAmerican) "Ganador Directo (ML)" else "Ganador Directo (1X2)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val homeMlSub = marketContext.homeMoneyline.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        val awayMlSub = marketContext.awayMoneyline.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        OddsMetricPill(
+                            label = if (isAmerican) match.homeTeam.abbreviation else "1 · ${match.homeTeam.abbreviation}",
+                            value = "${marketContext.homeWinProbPct}%$homeMlSub",
+                            accent = TurfEmerald,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!isAmerican && marketContext.drawProbPct != null) {
+                            val drawMlSub = marketContext.drawMoneyline.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                             OddsMetricPill(
-                                label = "1 (${match.homeTeam.abbreviation})",
-                                value = "${pred.homeWinProb}%",
-                                accent = TurfEmerald,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OddsMetricPill(
-                                label = "X (Empate)",
-                                value = "${pred.drawProb}%",
+                                label = "X · Empate",
+                                value = "${marketContext.drawProbPct}%$drawMlSub",
                                 accent = AmberGold,
                                 modifier = Modifier.weight(0.9f)
                             )
-                            OddsMetricPill(
-                                label = "2 (${match.awayTeam.abbreviation})",
-                                value = "${pred.awayWinProb}%",
-                                accent = TacticalCyan,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OddsMetricPill(
-                                label = "+2.5 Goles",
-                                value = "${pred.over25Prob}%",
-                                accent = TurfEmerald,
-                                modifier = Modifier.weight(1f)
-                            )
+                        }
+                        OddsMetricPill(
+                            label = if (isAmerican) match.awayTeam.abbreviation else "2 · ${match.awayTeam.abbreviation}",
+                            value = "${marketContext.awayWinProbPct}%$awayMlSub",
+                            accent = TacticalCyan,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // 2) Caja de Spread / Hándicap con ambos signos exactos y explicación clara
+                    if (isAmerican || marketContext.hasRealSpreadFromEspn) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = PitchObsidian.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.42f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("quick_sheet_spread_box")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (isAmerican) "Spread / Hándicap" else "Hándicap Asiático / Spread",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = AmberGold
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OddsMetricPill(
+                                        label = "${marketContext.favoriteAbbr} (Favorito)",
+                                        value = "${marketContext.favoriteSpreadFormatted} (${marketContext.favoriteSpreadCoverProbPct}%)",
+                                        accent = TurfEmerald,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OddsMetricPill(
+                                        label = "${marketContext.underdogAbbr} (No Fav.)",
+                                        value = "${marketContext.underdogSpreadFormatted} (${marketContext.underdogSpreadCoverProbPct}%)",
+                                        accent = TacticalCyan,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Text(
+                                    text = "${marketContext.favoriteSpreadRuleText}\n${marketContext.underdogSpreadRuleText}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        lineHeight = 14.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    // 3) Altas / Bajas (Total)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = PitchObsidian.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("quick_sheet_over_under_box")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Altas / Bajas (Total ${marketContext.overUnderLineFormatted} ${marketContext.unitLabelShort})",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val ouOddsPair = listOfNotNull(
+                                    marketContext.overOdds.takeIf { it.isNotBlank() }?.let { "O $it" },
+                                    marketContext.underOdds.takeIf { it.isNotBlank() }?.let { "U $it" }
+                                ).joinToString(" · ")
+                                if (ouOddsPair.isNotBlank()) {
+                                    Text(
+                                        text = ouOddsPair,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = TacticalCyan
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OddsMetricPill(
+                                    label = marketContext.overLabel,
+                                    value = "${marketContext.overProbPct}%",
+                                    accent = TurfEmerald,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OddsMetricPill(
+                                    label = marketContext.underLabel,
+                                    value = "${marketContext.underProbPct}%",
+                                    accent = TacticalCyan,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }

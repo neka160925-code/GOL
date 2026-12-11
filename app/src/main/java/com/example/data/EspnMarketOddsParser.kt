@@ -11,7 +11,11 @@ internal object EspnMarketOddsParser {
     fun parse(
         pickcenter: JSONArray? = null,
         odds: JSONArray? = null,
-        isAmericanFootball: Boolean = false
+        isAmericanFootball: Boolean = false,
+        homeAbbr: String = "",
+        awayAbbr: String = "",
+        homeName: String = "",
+        awayName: String = ""
     ): MatchMarketOdds? {
         val candidates = buildList {
             if (pickcenter != null) {
@@ -30,10 +34,18 @@ internal object EspnMarketOddsParser {
         var best: MatchMarketOdds? = null
         var bestScore = -1
         for (obj in candidates) {
-            val parsed = parseSingleObject(obj, isAmericanFootball) ?: continue
+            val parsed = parseSingleObject(
+                obj = obj,
+                isAmericanFootball = isAmericanFootball,
+                homeAbbr = homeAbbr,
+                awayAbbr = awayAbbr,
+                homeName = homeName,
+                awayName = awayName
+            ) ?: continue
             val richness = (if (parsed.has1X2Odds) 4 else 0) +
                 (if (parsed.drawImpliedProbPct != null) 2 else 0) +
                 (if (parsed.overUnderLine != null) 2 else 0) +
+                (if (parsed.spreadValue != null) 2 else 0) +
                 (if (parsed.spreadDetails.isNotBlank()) 1 else 0)
             if (richness > bestScore) {
                 best = parsed
@@ -45,7 +57,11 @@ internal object EspnMarketOddsParser {
 
     private fun parseSingleObject(
         obj: JSONObject,
-        isAmericanFootball: Boolean
+        isAmericanFootball: Boolean,
+        homeAbbr: String,
+        awayAbbr: String,
+        homeName: String,
+        awayName: String
     ): MatchMarketOdds? {
         val providerName = obj.optJSONObject("provider")?.optString("name").orEmpty().trim()
         val spreadDetails = obj.optString("details").orEmpty().trim()
@@ -95,6 +111,57 @@ internal object EspnMarketOddsParser {
             }
         }
 
+        val pointSpreadObj = obj.optJSONObject("pointSpread")
+        val homePointSpreadObj = pointSpreadObj?.optJSONObject("home")
+        val awayPointSpreadObj = pointSpreadObj?.optJSONObject("away")
+
+        val spreadFromHomePoint = extractSignedLineDouble(homePointSpreadObj)
+        val spreadFromAwayPoint = extractSignedLineDouble(awayPointSpreadObj)?.let { -it }
+        val spreadFromDetails = parseSpreadDetailsSignedHome(
+            details = spreadDetails,
+            homeAbbr = homeAbbr,
+            awayAbbr = awayAbbr,
+            homeName = homeName,
+            awayName = awayName
+        )
+        val rawEspnSpread = obj.optDouble("spread", Double.NaN).takeIf { !it.isNaN() }
+        val homeFavoriteFlag = if (homeTeamOdds?.has("favorite") == true) {
+            homeTeamOdds.optBoolean("favorite", false)
+        } else null
+        val awayFavoriteFlag = if (awayTeamOdds?.has("favorite") == true) {
+            awayTeamOdds.optBoolean("favorite", false)
+        } else null
+
+        val spreadValue = spreadFromHomePoint
+            ?: spreadFromAwayPoint
+            ?: spreadFromDetails
+            ?: rawEspnSpread?.let { raw ->
+                val mag = abs(raw)
+                when {
+                    mag < 0.05 -> 0.0
+                    homeFavoriteFlag == true && awayFavoriteFlag == false -> -mag
+                    awayFavoriteFlag == true && homeFavoriteFlag == false -> mag
+                    else -> raw
+                }
+            }
+
+        val homeSpreadOddsRaw = extractOddsValue(homePointSpreadObj)
+            .ifBlank { formatNumericOdds(homeTeamOdds?.opt("spreadOdds")) }
+        val awaySpreadOddsRaw = extractOddsValue(awayPointSpreadObj)
+            .ifBlank { formatNumericOdds(awayTeamOdds?.opt("spreadOdds")) }
+        val homeSpreadRawProb = oddsToRawImpliedProb(homeSpreadOddsRaw)
+        val awaySpreadRawProb = oddsToRawImpliedProb(awaySpreadOddsRaw)
+        var homeSpreadPct: Int? = null
+        var awaySpreadPct: Int? = null
+        if (homeSpreadRawProb != null && awaySpreadRawProb != null) {
+            val sum = homeSpreadRawProb + awaySpreadRawProb
+            if (sum > 0.0) {
+                val hSp = ((homeSpreadRawProb / sum) * 100.0).roundToInt().coerceIn(3, 97)
+                homeSpreadPct = hSp
+                awaySpreadPct = (100 - hSp).coerceIn(3, 97)
+            }
+        }
+
         val totalObj = obj.optJSONObject("total")
         val overUnderDirect = obj.optDouble("overUnder", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
         val overUnderFromTotal = extractLineDouble(totalObj?.optJSONObject("over"))
@@ -140,7 +207,12 @@ internal object EspnMarketOddsParser {
             underOdds = normalizeDisplayOdds(underOddsRaw),
             overImpliedProbPct = overPct,
             underImpliedProbPct = underPct,
-            spreadDetails = spreadDetails
+            spreadDetails = spreadDetails,
+            spreadValue = spreadValue,
+            homeSpreadOdds = normalizeDisplayOdds(homeSpreadOddsRaw),
+            awaySpreadOdds = normalizeDisplayOdds(awaySpreadOddsRaw),
+            homeSpreadImpliedProbPct = homeSpreadPct,
+            awaySpreadImpliedProbPct = awaySpreadPct
         )
         return result.takeIf { it.hasAnyData }
     }
@@ -184,6 +256,48 @@ internal object EspnMarketOddsParser {
         if (raw.isBlank()) return null
         val match = Regex("""(\d+(?:\.\d+)?)""").find(raw) ?: return null
         return match.groupValues.getOrNull(1)?.toDoubleOrNull()?.takeIf { it > 0.0 }
+    }
+
+    private fun extractSignedLineDouble(sideObj: JSONObject?): Double? {
+        if (sideObj == null) return null
+        val raw = sideObj.optJSONObject("close")?.optString("line").orEmpty()
+            .ifBlank { sideObj.optJSONObject("open")?.optString("line").orEmpty() }
+            .ifBlank { sideObj.optString("line").orEmpty() }
+            .trim()
+        if (raw.isBlank()) return null
+        if (raw.equals("PK", ignoreCase = true) || raw.equals("EVEN", ignoreCase = true) || raw.equals("EV", ignoreCase = true)) {
+            return 0.0
+        }
+        val match = Regex("""([+-]?\d+(?:\.\d+)?)""").find(raw) ?: return null
+        return match.groupValues.getOrNull(1)?.toDoubleOrNull()
+    }
+
+    private fun parseSpreadDetailsSignedHome(
+        details: String,
+        homeAbbr: String,
+        awayAbbr: String,
+        homeName: String,
+        awayName: String
+    ): Double? {
+        val clean = details.trim()
+        if (clean.isBlank()) return null
+        if (clean.equals("EVEN", ignoreCase = true) || clean.equals("EV", ignoreCase = true) || clean.startsWith("PK", ignoreCase = true)) {
+            return 0.0
+        }
+        val m = Regex("""([A-Za-z0-9.&'-]+)\s+([+-]?\d+(?:\.\d+)?)""").find(clean) ?: return null
+        val tok = m.groupValues.getOrNull(1)?.trim()?.lowercase(Locale.US).orEmpty()
+        val num = m.groupValues.getOrNull(2)?.toDoubleOrNull() ?: return null
+        val mag = abs(num)
+        if (mag < 0.05) return 0.0
+        val homeKeys = listOf(homeAbbr, homeName).map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }
+        val awayKeys = listOf(awayAbbr, awayName).map { it.trim().lowercase(Locale.US) }.filter { it.isNotBlank() }
+        val isHome = homeKeys.any { it == tok || it.contains(tok) || tok.contains(it) }
+        val isAway = awayKeys.any { it == tok || it.contains(tok) || tok.contains(it) }
+        return when {
+            isAway && !isHome -> if (num <= 0.0) mag else -mag
+            isHome && !isAway -> if (num <= 0.0) -mag else mag
+            else -> null
+        }
     }
 
     private fun formatNumericOdds(raw: Any?): String {
