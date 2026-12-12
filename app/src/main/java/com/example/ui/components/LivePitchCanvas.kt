@@ -93,6 +93,7 @@ import com.example.data.MatchEvent
 import com.example.data.MatchStatus
 import com.example.data.PlayByPlayTranslator
 import com.example.data.TeamLineup
+import com.example.data.unifiedPossessionPct
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -158,16 +159,22 @@ fun LiveGraphicalPitchScreen(
         mutableStateOf(match.status != MatchStatus.LIVE)
     }
 
-    val homePossession = match.stats.firstOrNull { it.key == "possessionPct" }?.homeValue ?: 50f
-    val awayPossession = match.stats.firstOrNull { it.key == "possessionPct" }?.awayValue ?: 50f
+    val (homePossPct, awayPossPct) = remember(match.stats) { match.unifiedPossessionPct() }
+    val homePossession = homePossPct.toFloat()
+    val awayPossession = awayPossPct.toFloat()
     val homeShots = match.stats.firstOrNull { it.key == "shotsOnTarget" }?.homeValue?.toInt() ?: 0
     val awayShots = match.stats.firstOrNull { it.key == "shotsOnTarget" }?.awayValue?.toInt() ?: 0
     val homeCorners = match.stats.firstOrNull { it.key == "wonCorners" }?.homeValue?.toInt() ?: 0
     val awayCorners = match.stats.firstOrNull { it.key == "wonCorners" }?.awayValue?.toInt() ?: 0
 
     val isLive = match.status == MatchStatus.LIVE
+    val isHalftime = remember(match.status, match.clockDisplay, match.statusDetail, events) {
+        isMatchInHalftime(match, events.firstOrNull())
+    }
+    val isActiveLiveMotion = isLive && !isHalftime
+
     val infiniteTransition = rememberInfiniteTransition(label = "livePitchEffects")
-    val pulseProgress by infiniteTransition.animateFloat(
+    val rawPulseProgress by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -176,7 +183,7 @@ fun LiveGraphicalPitchScreen(
         ),
         label = "pulseProgress"
     )
-    val dashPhase by infiniteTransition.animateFloat(
+    val rawDashPhase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = -36f,
         animationSpec = infiniteRepeatable(
@@ -194,7 +201,7 @@ fun LiveGraphicalPitchScreen(
         ),
         label = "liveAttackCycle"
     )
-    val ballSpinAngle by infiniteTransition.animateFloat(
+    val rawBallSpinAngle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -204,24 +211,31 @@ fun LiveGraphicalPitchScreen(
         label = "ballSpin"
     )
 
-    val isHomeAttacking = remember(activeEvent, homePossession, awayPossession) {
+    val pulseProgress = if (isActiveLiveMotion) rawPulseProgress else 0f
+    val dashPhase = if (isActiveLiveMotion) rawDashPhase else 0f
+    val ballSpinAngle = if (isActiveLiveMotion) rawBallSpinAngle else 0f
+
+    val isHomeAttacking = remember(activeEvent, homePossPct, awayPossPct) {
         when {
             activeEvent != null && activeEvent.teamId.isNotBlank() -> activeEvent.isHome
-            else -> homePossession >= awayPossession
+            else -> homePossPct >= awayPossPct
         }
     }
 
     val (baseTargetX, baseTargetY) = computePitchCoordinates(activeEvent, homePossession)
     val (originX, originY) = computeBuildUpOrigin(activeEvent, previousEvent, homePossession)
 
-    // When match is LIVE and viewing latest action (or no discrete event yet), dynamically glide the ball toward the rival area
-    val liveDynamicTarget = remember(isLive, selectedEventIndex, activeEvent, isHomeAttacking, liveAttackCycle, baseTargetX, baseTargetY) {
+    // When match is LIVE and NOT in Halftime (viewing latest action), smoothly glide the ball toward the rival area.
+    // During Halftime, pause the ball cleanly at center circle until the 2nd half starts.
+    val liveDynamicTarget = remember(isActiveLiveMotion, isHalftime, selectedEventIndex, activeEvent, isHomeAttacking, liveAttackCycle, baseTargetX, baseTargetY) {
         val isNeutralCardOrSub = activeEvent?.kind in setOf(
             EventKind.YELLOW_CARD,
             EventKind.RED_CARD,
             EventKind.SUBSTITUTION
         )
-        if (!isLive || selectedEventIndex > 0 || isNeutralCardOrSub) {
+        if (isHalftime && selectedEventIndex == 0) {
+            0.50f to 0.50f
+        } else if (!isActiveLiveMotion || selectedEventIndex > 0 || isNeutralCardOrSub) {
             baseTargetX to baseTargetY
         } else {
             val surgeX = when (activeEvent?.kind) {
@@ -254,17 +268,17 @@ fun LiveGraphicalPitchScreen(
         label = "ballY"
     )
     val animatedOriginX by animateFloatAsState(
-        targetValue = originX,
+        targetValue = if (isHalftime && selectedEventIndex == 0) 0.50f else originX,
         animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f),
         label = "originX"
     )
     val animatedOriginY by animateFloatAsState(
-        targetValue = originY,
+        targetValue = if (isHalftime && selectedEventIndex == 0) 0.50f else originY,
         animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = 0.8f),
         label = "originY"
     )
     val animatedPossRatio by animateFloatAsState(
-        targetValue = (homePossession / (homePossession + awayPossession).coerceAtLeast(1f)).coerceIn(0.22f, 0.78f),
+        targetValue = (homePossPct / 100f).coerceIn(0.22f, 0.78f),
         animationSpec = tween(550),
         label = "possRatio"
     )
@@ -318,9 +332,9 @@ fun LiveGraphicalPitchScreen(
         )
     }
 
-    val actionAccent = resolveEventColor(activeEvent)
-    val actionTitleBadge = resolveActionBadge(activeEvent, match)
-    val isEventDangerous = activeEvent != null && (
+    val actionAccent = if (isHalftime && selectedEventIndex == 0) AmberGold else resolveEventColor(activeEvent)
+    val actionTitleBadge = resolveActionBadge(activeEvent, match, isHalftime = isHalftime && selectedEventIndex == 0)
+    val isEventDangerous = !isHalftime && activeEvent != null && (
         activeEvent.kind in setOf(
             EventKind.GOAL,
             EventKind.PENALTY_GOAL,
@@ -328,13 +342,15 @@ fun LiveGraphicalPitchScreen(
             EventKind.CORNER
         ) || PlayByPlayTranslator.isSoccerDangerousAttack(activeEvent.detailText)
     )
-    val isDangerousAction = isEventDangerous ||
-        (isLive && ((isHomeAttacking && animatedBallX >= 0.64f) || (!isHomeAttacking && animatedBallX <= 0.36f)))
+    val isDangerousAction = !isHalftime && (
+        isEventDangerous ||
+            (isActiveLiveMotion && ((isHomeAttacking && animatedBallX >= 0.64f) || (!isHomeAttacking && animatedBallX <= 0.36f)))
+        )
 
-    val panelBorder = if (isLive) {
-        BorderStroke(1.dp, cyberPitchBorderBrush(0.75f))
-    } else {
-        BorderStroke(1.dp, cyberPitchBorderBrush(0.55f))
+    val panelBorder = when {
+        isHalftime -> BorderStroke(1.dp, AmberGold.copy(alpha = 0.65f))
+        isLive -> BorderStroke(1.dp, cyberPitchBorderBrush(0.75f))
+        else -> BorderStroke(1.dp, cyberPitchBorderBrush(0.55f))
     }
 
     Surface(
@@ -357,39 +373,57 @@ fun LiveGraphicalPitchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    val badgeColor = when (match.status) {
-                        MatchStatus.LIVE -> LiveCrimson
-                        MatchStatus.POST -> TurfEmerald
-                        MatchStatus.PRE -> TacticalCyan
-                    }
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isLive) {
-                            Box(
-                                modifier = Modifier
-                                    .size((10 + 8 * pulseProgress).dp)
-                                    .clip(CircleShape)
-                                    .background(LiveCrimson.copy(alpha = (1f - pulseProgress) * 0.48f))
+                    if (isHalftime) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = AmberGold.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.72f)),
+                            modifier = Modifier.testTag("pitch_halftime_badge")
+                        ) {
+                            Text(
+                                text = "⏸️ Medio Tiempo",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = AmberGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Default.FiberManualRecord,
-                            contentDescription = null,
-                            tint = badgeColor,
-                            modifier = Modifier.size(10.dp)
+                    } else {
+                        val badgeColor = when (match.status) {
+                            MatchStatus.LIVE -> LiveCrimson
+                            MatchStatus.POST -> TurfEmerald
+                            MatchStatus.PRE -> TacticalCyan
+                        }
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isActiveLiveMotion) {
+                                Box(
+                                    modifier = Modifier
+                                        .size((10 + 8 * pulseProgress).dp)
+                                        .clip(CircleShape)
+                                        .background(LiveCrimson.copy(alpha = (1f - pulseProgress) * 0.48f))
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.FiberManualRecord,
+                                contentDescription = null,
+                                tint = badgeColor,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = when (match.status) {
+                                MatchStatus.LIVE -> "RADAR EN VIVO"
+                                MatchStatus.POST -> "RADAR • FINAL"
+                                MatchStatus.PRE -> "RADAR • PREVIA"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = when (match.status) {
-                            MatchStatus.LIVE -> "RADAR EN VIVO"
-                            MatchStatus.POST -> "RADAR • FINAL"
-                            MatchStatus.PRE -> "RADAR • PREVIA"
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
 
                 Row(
@@ -478,19 +512,27 @@ fun LiveGraphicalPitchScreen(
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = "${match.homeTeam.abbreviation} $homeFormationLabel • ${homePossession.toInt()}%",
+                        text = "${match.homeTeam.abbreviation} $homeFormationLabel • $homePossPct%",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = TurfEmerald
                     )
                 }
                 Text(
-                    text = if (isHomeAttacking) "▶ Ataque" else "Ataque ◀",
+                    text = when {
+                        isHalftime -> "⏸️ Descanso"
+                        isHomeAttacking -> "▶ Ataque"
+                        else -> "Ataque ◀"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (isHomeAttacking) TurfEmerald else TacticalCyan
+                    color = when {
+                        isHalftime -> AmberGold
+                        isHomeAttacking -> TurfEmerald
+                        else -> TacticalCyan
+                    }
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "${awayPossession.toInt()}% • $awayFormationLabel ${match.awayTeam.abbreviation}",
+                        text = "$awayPossPct% • $awayFormationLabel ${match.awayTeam.abbreviation}",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = TacticalCyan
                     )
@@ -522,7 +564,7 @@ fun LiveGraphicalPitchScreen(
                     }
                     .toList()
             }
-            val precomputedKeyPins = remember(events, homePossession) {
+            val precomputedKeyPins = remember(events, homePossPct) {
                 val majorKinds = setOf(
                     EventKind.GOAL,
                     EventKind.PENALTY_GOAL,
@@ -533,19 +575,27 @@ fun LiveGraphicalPitchScreen(
                     EventKind.CORNER
                 )
                 val last5KeyEvents = events
-                    .filter { it.isKeyEvent }
+                    .filter { it.isKeyEvent && it.kind != EventKind.KICKOFF_OR_STATUS }
                     .ifEmpty { events.filter { it.kind in majorKinds } }
                     .take(5)
                 last5KeyEvents.mapIndexed { idx, ev ->
                     val (ex, ey) = computePitchCoordinates(ev, homePossession)
-                    val laneNudgeY = ((idx % 3) - 1) * 0.08f
-                    val safeY = (ey + laneNudgeY).coerceIn(0.18f, 0.82f)
+                    val laneNudgeY = ((idx % 3) - 1) * 0.09f
+                    val safeY = (ey + laneNudgeY).coerceIn(0.20f, 0.78f)
                     val minTxt = ev.minuteDisplay.ifBlank { "${ev.minuteValue}'" }
-                    val shortPlayer = extractHorizontalShortSurname(ev.playerName).ifBlank {
+                    val kindIcon = when (ev.kind) {
+                        EventKind.GOAL, EventKind.PENALTY_GOAL -> "⚽ "
+                        EventKind.OWN_GOAL -> "🔴 "
+                        EventKind.RED_CARD -> "🟥 "
+                        EventKind.YELLOW_CARD -> "🟨 "
+                        EventKind.CORNER -> "🚩 "
+                        else -> ""
+                    }
+                    val shortPlayer = extractHorizontalShortSurname(ev.playerName, maxLength = 13).ifBlank {
                         when (ev.kind) {
                             EventKind.GOAL, EventKind.PENALTY_GOAL -> "Gol"
                             EventKind.RED_CARD -> "Roja"
-                            EventKind.YELLOW_CARD -> "Amar."
+                            EventKind.YELLOW_CARD -> "Amarilla"
                             EventKind.SHOT -> "Tiro"
                             EventKind.CORNER -> "Córner"
                             else -> "Acción"
@@ -556,7 +606,7 @@ fun LiveGraphicalPitchScreen(
                         normY = safeY,
                         kind = ev.kind,
                         isHome = ev.isHome,
-                        label = "$minTxt $shortPlayer"
+                        label = "$kindIcon$minTxt $shortPlayer"
                     )
                 }
             }
@@ -613,43 +663,88 @@ fun LiveGraphicalPitchScreen(
                                 )
                                 center to brush
                             }
-                            val placedLabels = mutableListOf<Offset>()
+
+                            // Non-overlapping vertical collision solver for event pins and #D90A0E14 pills
+                            val placedBoxes = mutableListOf<PillBox>()
+                            val placedPinCenters = mutableListOf<Offset>()
+                            val safeMinY = cPadY + 26f
+                            val safeMaxYBase = cPadY + cFieldH - 32f
+                            val eventPillBg = Color(0xD90A0E14)
                             val cachedPins = precomputedKeyPins.map { pin ->
-                                val pinPos = Offset(cPadX + cFieldW * pin.normX, cPadY + cFieldH * pin.normY)
+                                var pinX = (cPadX + cFieldW * pin.normX).coerceIn(cPadX + 12f, cPadX + cFieldW - 12f)
+                                var pinY = (cPadY + cFieldH * pin.normY).coerceIn(safeMinY + 6f, safeMaxYBase - 14f)
+                                // Separate nearby pin markers vertically so icons never stack directly on top of each other
+                                for (step in 1..6) {
+                                    val pinCollides = placedPinCenters.any { prev ->
+                                        abs(prev.x - pinX) < 18f && abs(prev.y - pinY) < 16f
+                                    }
+                                    if (!pinCollides) break
+                                    val dir = if (step % 2 == 1) 1f else -1f
+                                    pinY = (pinY + dir * (14f * ((step + 1) / 2))).coerceIn(safeMinY + 6f, safeMaxYBase - 14f)
+                                }
+                                val pinPos = Offset(pinX, pinY)
+                                placedPinCenters += pinPos
+
                                 val pinColor = when (pin.kind) {
                                     EventKind.OWN_GOAL, EventKind.RED_CARD -> LiveCrimson
                                     EventKind.YELLOW_CARD -> AmberGold
                                     else -> if (pin.isHome) TurfEmerald else TacticalCyan
                                 }
-                                val measured = textMeasurer.measure(pin.label, keyEventLabelStyle.copy(color = pinColor))
-                                val pillW = measured.size.width + 10f
-                                val pillH = measured.size.height + 4f
-                                val pillX = (pinPos.x - pillW / 2f).coerceIn(cPadX + 4f, cPadX + cFieldW - pillW - 4f)
-                                var pillY = (pinPos.y + 9f).coerceIn(cPadY + 14f, cPadY + cFieldH - pillH - 14f)
-                                for (attempt in 0..3) {
-                                    val collides = placedLabels.any { prev ->
-                                        abs(prev.x - pillX) < pillW * 0.85f && abs(prev.y - pillY) < pillH + 3f
+                                val measured = textMeasurer.measure(
+                                    text = pin.label,
+                                    style = keyEventLabelStyle.copy(color = Color.White)
+                                )
+                                val padH = 7f
+                                val padV = 3f
+                                val pillW = measured.size.width + padH * 2f
+                                val pillH = measured.size.height + padV * 2f
+                                val pillX = (pinPos.x - pillW / 2f).coerceIn(cPadX + 5f, cPadX + cFieldW - pillW - 5f)
+                                val maxY = (safeMaxYBase - pillH).coerceAtLeast(safeMinY)
+
+                                val verticalGap = 6f
+                                val stepY = pillH + verticalGap
+                                val baseBelowY = (pinPos.y + 10f).coerceIn(safeMinY, maxY)
+                                val baseAboveY = (pinPos.y - pillH - 10f).coerceIn(safeMinY, maxY)
+
+                                val candidateYs = buildList {
+                                    add(baseBelowY)
+                                    add(baseAboveY)
+                                    for (k in 1..6) {
+                                        add((baseBelowY + k * stepY).coerceIn(safeMinY, maxY))
+                                        add((baseAboveY - k * stepY).coerceIn(safeMinY, maxY))
                                     }
-                                    if (!collides) break
-                                    pillY = if (attempt % 2 == 0) {
-                                        (pinPos.y - pillH - 9f - attempt * 6f).coerceIn(cPadY + 14f, cPadY + cFieldH - pillH - 14f)
-                                    } else {
-                                        (pillY + pillH + 4f).coerceIn(cPadY + 14f, cPadY + cFieldH - pillH - 14f)
+                                }.distinct()
+
+                                fun overlaps(y: Float): Boolean {
+                                    val l = pillX - 4f
+                                    val r = pillX + pillW + 4f
+                                    val t = y - 3f
+                                    val b = y + pillH + 3f
+                                    return placedBoxes.any { box ->
+                                        l < box.right && r > box.left && t < box.bottom && b > box.top
                                     }
                                 }
-                                placedLabels += Offset(pillX, pillY)
+
+                                val chosenY = candidateYs.firstOrNull { !overlaps(it) } ?: candidateYs.minByOrNull { y ->
+                                    placedBoxes.count { box ->
+                                        (pillX - 4f) < box.right && (pillX + pillW + 4f) > box.left &&
+                                            (y - 3f) < box.bottom && (y + pillH + 3f) > box.top
+                                    }
+                                } ?: baseBelowY
+
+                                placedBoxes += PillBox(pillX, chosenY, pillX + pillW, chosenY + pillH)
                                 CachedPitchPinLayout(
                                     pinPos = pinPos,
                                     kind = pin.kind,
                                     pinColor = pinColor,
                                     measured = measured,
-                                    pillTopLeft = Offset(pillX, pillY),
+                                    pillTopLeft = Offset(pillX, chosenY),
                                     pillSize = Size(pillW, pillH)
                                 )
                             }
                             val stripeW = cFieldW / 10f
-                            val pillBorderStroke = Stroke(width = 1.1f)
-                            val pillCorner = CornerRadius(6f, 6f)
+                            val pillBorderStroke = Stroke(width = 1.15f)
+                            val pillCorner = CornerRadius(7f, 7f)
 
                             onDrawBehind {
                                 drawRect(color = Color(0xFF06110E), topLeft = Offset.Zero, size = size)
@@ -671,6 +766,22 @@ fun LiveGraphicalPitchScreen(
                                 drawPitchMarkings(cPadX, cPadY, cFieldW, cFieldH)
 
                                 cachedPins.forEach { cp ->
+                                    // Subtle connector line when vertical anti-overlap shifts the pill away from the pin
+                                    val pillCenterX = cp.pillTopLeft.x + cp.pillSize.width / 2f
+                                    val pillAnchorY = if (cp.pillTopLeft.y >= cp.pinPos.y) {
+                                        cp.pillTopLeft.y
+                                    } else {
+                                        cp.pillTopLeft.y + cp.pillSize.height
+                                    }
+                                    if (abs(pillAnchorY - cp.pinPos.y) > 12f) {
+                                        drawLine(
+                                            color = cp.pinColor.copy(alpha = 0.45f),
+                                            start = cp.pinPos,
+                                            end = Offset(pillCenterX, pillAnchorY),
+                                            strokeWidth = 1.1f
+                                        )
+                                    }
+
                                     when (cp.kind) {
                                         EventKind.YELLOW_CARD, EventKind.RED_CARD -> {
                                             drawRoundRect(
@@ -697,13 +808,13 @@ fun LiveGraphicalPitchScreen(
                                         }
                                     }
                                     drawRoundRect(
-                                        color = PitchObsidian.copy(alpha = 0.88f),
+                                        color = eventPillBg,
                                         topLeft = cp.pillTopLeft,
                                         size = cp.pillSize,
                                         cornerRadius = pillCorner
                                     )
                                     drawRoundRect(
-                                        color = cp.pinColor.copy(alpha = 0.70f),
+                                        color = cp.pinColor.copy(alpha = 0.65f),
                                         topLeft = cp.pillTopLeft,
                                         size = cp.pillSize,
                                         cornerRadius = pillCorner,
@@ -711,7 +822,7 @@ fun LiveGraphicalPitchScreen(
                                     )
                                     drawText(
                                         textLayoutResult = cp.measured,
-                                        topLeft = Offset(cp.pillTopLeft.x + 5f, cp.pillTopLeft.y + 2f)
+                                        topLeft = Offset(cp.pillTopLeft.x + 7f, cp.pillTopLeft.y + 3f)
                                     )
                                 }
                             }
@@ -745,7 +856,7 @@ fun LiveGraphicalPitchScreen(
                         ballPos = activeOffset,
                         isHomeAttacking = isHomeAttacking,
                         pulseProgress = pulseProgress,
-                        isLive = isLive || events.isNotEmpty()
+                        isLive = isActiveLiveMotion || (!isHalftime && events.isNotEmpty())
                     )
 
                     if (isDangerousAction) {
@@ -766,20 +877,22 @@ fun LiveGraphicalPitchScreen(
                         )
                     }
 
-                    drawAttackFlowArrows(
-                        padX = cPadX,
-                        padY = cPadY,
-                        fieldW = cFieldW,
-                        fieldH = cFieldH,
-                        isHomeAttacking = isHomeAttacking,
-                        ballY = animatedBallY,
-                        pulseProgress = pulseProgress,
-                        isLive = isLive || activeEvent != null,
-                        reusablePath = reusableChevronPath
-                    )
+                    if (!isHalftime) {
+                        drawAttackFlowArrows(
+                            padX = cPadX,
+                            padY = cPadY,
+                            fieldW = cFieldW,
+                            fieldH = cFieldH,
+                            isHomeAttacking = isHomeAttacking,
+                            ballY = animatedBallY,
+                            pulseProgress = pulseProgress,
+                            isLive = isActiveLiveMotion || activeEvent != null,
+                            reusablePath = reusableChevronPath
+                        )
+                    }
 
                     drawActiveEventOverlay(
-                        activeEvent = activeEvent,
+                        activeEvent = if (isHalftime && selectedEventIndex == 0) null else activeEvent,
                         originOffset = originOffset,
                         activeOffset = activeOffset,
                         padX = cPadX,
@@ -790,7 +903,7 @@ fun LiveGraphicalPitchScreen(
                         pulseProgress = pulseProgress,
                         dashPhase = dashPhase,
                         ballSpinAngle = ballSpinAngle,
-                        isLive = isLive,
+                        isLive = isActiveLiveMotion,
                         isHomeAttacking = isHomeAttacking,
                         isDangerousAction = isDangerousAction,
                         reusableCurvePath = reusableActivePath,
@@ -801,13 +914,13 @@ fun LiveGraphicalPitchScreen(
                 }
 
                 // 9. Player chips overlay:
-                // - 'Jugada en Vivo' (!showFormations): ONLY the active ball-carrier chip moving with the ball
+                // - 'Jugada en Vivo' (!showFormations): ONLY the active ball-carrier chip moving with the ball (paused at Halftime)
                 // - 'Formaciones' (showFormations): all 22 players positioned by formation in their own half
-                val chipContainerWidth = 48.dp
-                val chipContainerHeight = 38.dp
+                val chipContainerWidth = 62.dp
+                val chipContainerHeight = 40.dp
 
                 if (showFormations) {
-                    val ballShift = ((animatedBallX - 0.5f) * 0.04f).coerceIn(-0.025f, 0.025f)
+                    val ballShift = if (isHalftime) 0f else ((animatedBallX - 0.5f) * 0.04f).coerceIn(-0.025f, 0.025f)
                     playerNodes.forEach { node ->
                         val dynamicX = when {
                             node.isGoalkeeper -> node.baseX
@@ -818,7 +931,8 @@ fun LiveGraphicalPitchScreen(
                         val cy = (padY + fieldH * node.baseY).roundToInt()
                         val isChipSelected = selectedPlayerChip?.player?.name == node.player.name &&
                             selectedPlayerChip?.isHome == node.isHome
-                        val isTeamAttacking = (isLive || activeEvent != null) && (node.isHome == isHomeAttacking)
+                        val isTeamAttacking = (isActiveLiveMotion || (!isHalftime && activeEvent != null)) &&
+                            (node.isHome == isHomeAttacking)
 
                         Box(
                             modifier = Modifier
@@ -843,7 +957,7 @@ fun LiveGraphicalPitchScreen(
                             )
                         }
                     }
-                } else {
+                } else if (!isHalftime || selectedEventIndex > 0) {
                     ballCarrierNode?.let { carrier ->
                         val carrierOffsetX = if (isHomeAttacking) -0.075f else 0.075f
                         val carrierX = (animatedBallX + carrierOffsetX).coerceIn(0.10f, 0.90f)
@@ -873,7 +987,7 @@ fun LiveGraphicalPitchScreen(
                                 node = carrier,
                                 isSelected = isChipSelected,
                                 isHighlighted = true,
-                                isCarrierFocus = true,
+                                isCarrierFocus = isActiveLiveMotion,
                                 pulseProgress = pulseProgress
                             )
                         }
@@ -887,16 +1001,25 @@ fun LiveGraphicalPitchScreen(
                         .padding(top = 5.dp, start = 6.dp)
                         .testTag("pitch_live_score_pill"),
                     shape = RoundedCornerShape(999.dp),
-                    color = PitchObsidian.copy(alpha = 0.92f),
+                    color = Color(0xD90A0E14),
                     border = BorderStroke(
                         1.dp,
-                        if (isLive) LiveCrimson.copy(alpha = 0.65f) else BorderSubtle
+                        when {
+                            isHalftime -> AmberGold.copy(alpha = 0.72f)
+                            isLive -> LiveCrimson.copy(alpha = 0.65f)
+                            else -> BorderSubtle
+                        }
                     )
                 ) {
                     val scoreText = if (match.status == MatchStatus.PRE) {
                         "${match.homeTeam.abbreviation} vs ${match.awayTeam.abbreviation} • ${match.localTimeDisplay}"
                     } else {
-                        val clockPart = match.clockDisplay.ifBlank { if (isLive) "EN VIVO" else "FIN" }
+                        val clockPart = when {
+                            isHalftime -> "MT"
+                            match.clockDisplay.isNotBlank() -> match.clockDisplay
+                            isLive -> "EN VIVO"
+                            else -> "FIN"
+                        }
                         "${match.homeTeam.abbreviation} ${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0} ${match.awayTeam.abbreviation} • $clockPart"
                     }
                     Text(
@@ -1026,7 +1149,7 @@ fun LiveGraphicalPitchScreen(
             ) {
                 LiveRadarMiniStatPill(
                     label = "Posesión",
-                    valueText = "${homePossession.toInt()}% - ${awayPossession.toInt()}%",
+                    valueText = "$homePossPct% - $awayPossPct%",
                     accent = TurfEmerald,
                     modifier = Modifier.weight(1f)
                 )
@@ -1365,12 +1488,12 @@ private fun VisorTacticalPlayerChip(
         else -> node.accent
     }
     val surname = remember(node.player.name) {
-        extractHorizontalShortSurname(node.player.name)
+        extractHorizontalShortSurname(node.player.name, maxLength = 12)
     }
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.widthIn(max = 48.dp)
+        modifier = Modifier.widthIn(max = 62.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (isCarrierFocus) {
@@ -1394,7 +1517,7 @@ private fun VisorTacticalPlayerChip(
                 modifier = Modifier
                     .size(24.dp)
                     .clip(CircleShape)
-                    .background(PitchObsidian.copy(alpha = 0.95f))
+                    .background(Color(0xD90A0E14))
                     .border(
                         width = if (isSelected || isCarrierFocus || isHighlighted) 2.dp else 1.4.dp,
                         color = ringColor,
@@ -1431,28 +1554,28 @@ private fun VisorTacticalPlayerChip(
             }
         }
 
-        // Short surname pill below the 24dp circle
+        // High-contrast dark semi-transparent surname pill (#D90A0E14) below the 24dp circle
         Surface(
-            shape = RoundedCornerShape(4.dp),
-            color = PitchObsidian.copy(alpha = 0.88f),
+            shape = RoundedCornerShape(6.dp),
+            color = Color(0xD90A0E14),
             border = BorderStroke(
-                width = 0.5.dp,
-                color = ringColor.copy(alpha = if (isSelected) 0.9f else 0.45f)
+                width = 0.85.dp,
+                color = ringColor.copy(alpha = if (isSelected) 0.95f else 0.58f)
             )
         ) {
             Text(
                 text = surname,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 7.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 9.sp
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 10.sp
                 ),
-                color = if (isSelected) AmberGold else node.accent,
+                color = if (isSelected) AmberGold else Color.White,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.5.dp)
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
             )
         }
     }
@@ -1587,6 +1710,13 @@ private data class CachedPitchPinLayout(
     val measured: androidx.compose.ui.text.TextLayoutResult,
     val pillTopLeft: Offset,
     val pillSize: Size
+)
+
+private data class PillBox(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
 )
 
 private val PITCH_EIGHT_RAY_COS = FloatArray(8) { cos(it * PI / 4.0).toFloat() }
@@ -2238,16 +2368,15 @@ private fun horizontalRoleTier(rawPos: String): Int {
     }
 }
 
-private fun extractHorizontalShortSurname(fullName: String): String {
+private fun extractHorizontalShortSurname(fullName: String, maxLength: Int = 12): String {
     val parts = fullName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     if (parts.isEmpty()) return ""
-    if (parts.size == 1) return parts.first().take(8)
-    val last = parts.last()
-    return if (last.length <= 2 && parts.size >= 2) {
-        parts[parts.size - 2].take(8)
-    } else {
-        last.take(8)
+    val candidate = when {
+        parts.size == 1 -> parts.first()
+        parts.last().length <= 2 && parts.size >= 2 -> parts[parts.size - 2]
+        else -> parts.last()
     }
+    return if (candidate.length <= maxLength) candidate else candidate.take(maxLength)
 }
 
 private fun buildHorizontalTeamNodes(
@@ -2613,7 +2742,43 @@ private fun resolveEventColor(event: MatchEvent?): Color = when (event?.kind) {
     }
 }
 
-private fun resolveActionBadge(event: MatchEvent?, match: FootballMatch): String? {
+private fun isMatchInHalftime(match: FootballMatch, latestEvent: MatchEvent?): Boolean {
+    if (match.status != MatchStatus.LIVE) return false
+    val combinedStatus = "${match.clockDisplay} ${match.statusDetail}".lowercase(Locale.ROOT)
+    val statusSaysHt =
+        combinedStatus.contains("medio tiempo") ||
+        combinedStatus.contains("entretiempo") ||
+        combinedStatus.contains("descanso") ||
+        combinedStatus.contains("halftime") ||
+        combinedStatus.contains("half time") ||
+        combinedStatus.contains("finaliza el 1") ||
+        combinedStatus.contains("fin del 1") ||
+        combinedStatus.contains("fin 1t") ||
+        Regex("\\b(ht|mt)\\b").containsMatchIn(combinedStatus)
+    if (statusSaysHt) return true
+
+    if (latestEvent != null && latestEvent.kind == EventKind.KICKOFF_OR_STATUS) {
+        val evText = latestEvent.detailText.lowercase(Locale.ROOT)
+        val evSaysHt =
+            evText.contains("medio tiempo") ||
+            evText.contains("entretiempo") ||
+            evText.contains("descanso") ||
+            evText.contains("halftime") ||
+            evText.contains("finaliza el 1") ||
+            evText.contains("fin del 1") ||
+            evText.contains("termina el primer tiempo") ||
+            evText.contains("final del primer tiempo") ||
+            evText.contains("first half ends") ||
+            evText.contains("half ends")
+        if (evSaysHt) return true
+    }
+    return false
+}
+
+private fun resolveActionBadge(event: MatchEvent?, match: FootballMatch, isHalftime: Boolean = false): String? {
+    if (isHalftime) {
+        return "⏸️ Medio Tiempo • Esperando inicio del 2.º tiempo"
+    }
     if (event == null) {
         return if (match.status == MatchStatus.LIVE) "⚡ Siguiendo ataque en vivo (${match.clockDisplay})" else null
     }

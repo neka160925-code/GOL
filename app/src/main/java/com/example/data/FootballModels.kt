@@ -1918,6 +1918,7 @@ object LiveMomentumCalculator {
             awayPush >= 64 || (awayPush >= 59 && (-sotDiff >= 2f || -recentDiff >= 2))
             )
 
+        val (unifiedHomePoss, unifiedAwayPoss) = match.unifiedPossessionPct()
         return LiveMomentumMetrics(
             homePushPct = homePush,
             awayPushPct = awayPush,
@@ -1925,8 +1926,8 @@ object LiveMomentumCalculator {
             isAwayHighPressure = awayHigh,
             dominantAbbr = if (homePush >= awayPush) match.homeTeam.abbreviation else match.awayTeam.abbreviation,
             dominantShortName = if (homePush >= awayPush) homeDisplay else awayDisplay,
-            homePossessionPct = kotlin.math.round(hPoss).toInt().coerceIn(0, 100),
-            awayPossessionPct = kotlin.math.round(aPoss).toInt().coerceIn(0, 100),
+            homePossessionPct = unifiedHomePoss,
+            awayPossessionPct = unifiedAwayPoss,
             homeShotsOnTarget = hSot.toInt(),
             awayShotsOnTarget = aSot.toInt(),
             homeCorners = hCorners.toInt(),
@@ -1937,6 +1938,21 @@ object LiveMomentumCalculator {
             hasLiveTelemetry = hasTelemetry
         )
     }
+}
+
+/**
+ * Fuente única de verdad para el porcentaje de posesión (enteros que siempre suman 100%)
+ * compartida por RADAR EN VIVO, barra de MOMENTUM y tarjetas en vivo.
+ */
+fun FootballMatch.unifiedPossessionPct(): Pair<Int, Int> {
+    val possStat = stats.firstOrNull { it.key == "possessionPct" }
+    val rawHome = possStat?.homeValue ?: 50f
+    val rawAway = possStat?.awayValue ?: 50f
+    val total = rawHome + rawAway
+    if (total <= 0f) return 50 to 50
+    val homePct = kotlin.math.round((rawHome / total) * 100f).toInt().coerceIn(0, 100)
+    val awayPct = (100 - homePct).coerceIn(0, 100)
+    return homePct to awayPct
 }
 
 object EspnBroadcastParser {

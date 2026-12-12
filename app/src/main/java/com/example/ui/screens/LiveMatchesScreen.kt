@@ -63,6 +63,7 @@ import com.example.data.separatedCardHighlights
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
+import com.example.data.unifiedPossessionPct
 import com.example.ui.components.AmericanFootballLinesRow
 import com.example.ui.components.AmericanFootballLiveSituationStrip
 import com.example.ui.components.AmericanFootballQuarterTable
@@ -672,9 +673,10 @@ private fun LiveMatchCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         poss?.let {
+                            val (hPossPct, aPossPct) = match.unifiedPossessionPct()
                             MetricPill(
                                 label = "Posesión",
-                                value = "${it.homeDisplay}-${it.awayDisplay}",
+                                value = "$hPossPct%-$aPossPct%",
                                 accent = TurfEmerald,
                                 modifier = Modifier.weight(1f)
                             )

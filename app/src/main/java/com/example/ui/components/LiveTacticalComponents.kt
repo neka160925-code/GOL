@@ -199,22 +199,6 @@ fun LiveMomentumThermometerBar(
                         .background(PitchObsidian.copy(alpha = 0.85f))
                 )
             }
-
-            if (momentum.hasLiveTelemetry) {
-                Spacer(Modifier.height(5.dp))
-                val telemetryCaption = if (momentum.isAmericanFootball) {
-                    "Dominio: Yardas ${momentum.homeTotalYards}-${momentum.awayTotalYards} • 1stD ${momentum.homeFirstDowns}-${momentum.awayFirstDowns} • Pos. ${momentum.homePossessionPct}%-${momentum.awayPossessionPct}%"
-                } else {
-                    "Posesión ${momentum.homePossessionPct}%-${momentum.awayPossessionPct}% • Al arco ${momentum.homeShotsOnTarget}-${momentum.awayShotsOnTarget} • Córners ${momentum.homeCorners}-${momentum.awayCorners}"
-                }
-                Text(
-                    text = telemetryCaption,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
     }
 }
