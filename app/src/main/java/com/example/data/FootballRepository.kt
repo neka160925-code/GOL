@@ -1453,8 +1453,15 @@ class FootballRepository {
         val homeTeam = parseCompetitor(homeComp, status != MatchStatus.PRE)
         val awayTeam = parseCompetitor(awayComp, status != MatchStatus.PRE)
 
-        val stats = parseCompetitorStats(homeComp, awayComp)
-        val events = parseCompetitionDetails(comp.optJSONArray("details"), homeTeam.id)
+        val compDetails = comp.optJSONArray("details")
+        val stats = parseCompetitorStats(
+            home = homeComp,
+            away = awayComp,
+            competitionDetails = compDetails,
+            homeId = homeTeam.id,
+            awayId = awayTeam.id
+        )
+        val events = parseCompetitionDetails(compDetails, homeTeam.id)
         val oddsArray = comp.optJSONArray("odds")
         val oddsDetails = oddsArray?.optJSONObject(0)?.optString("details").orEmpty()
         val marketOdds = EspnMarketOddsParser.parse(
@@ -1577,9 +1584,10 @@ class FootballRepository {
             awayShortName = awayTeam.shortName
         )
 
-        // Multi-source stats: boxscore.teams + header.competitors.statistics + rosters player totals + events
+        // Multi-source stats: boxscore.teams + header.competitors.statistics + rosters player totals + official events
         val stats = parseMergedSummaryStats(
             root = root,
+            headerComp = comp,
             homeComp = homeComp,
             awayComp = awayComp,
             homeId = homeTeam.id,
@@ -1846,24 +1854,218 @@ class FootballRepository {
         )
     }
 
-    private fun parseCompetitorStats(home: JSONObject, away: JSONObject): List<MatchStatItem> {
-        val hArr = home.optJSONArray("statistics") ?: return emptyList()
-        val aArr = away.optJSONArray("statistics") ?: return emptyList()
+    private fun canonicalStatKey(rawName: String): String = when (rawName.trim()) {
+        "passCompletionPct", "passingAccuracy", "passAccuracy", "accuratePassPct" -> "passPct"
+        else -> rawName.trim()
+    }
+
+    private fun normalizeStatDisplayValue(key: String, rawDisplay: String, rawNumeric: Double = Double.NaN): String {
+        val cleaned = rawDisplay.trim()
+        val effective = if (cleaned.isNotBlank()) cleaned else if (!rawNumeric.isNaN()) rawNumeric.toString() else ""
+        if (effective.isBlank()) return ""
+        if (key == "passPct" || key.contains("Pct")) {
+            val (formatted, _) = formatPercentageStat(effective, rawNumeric, key)
+            return formatted
+        }
+        return effective
+    }
+
+    /**
+     * Normaliza estadísticas en porcentaje (especialmente `passPct` / `passCompletionPct`).
+     * Si ESPN entrega un decimal <= 1.0 (ej. 0.90, 0.85 o 1.0), lo multiplica por 100
+     * para representarlo en escala real de 0% a 100% (90%, 85%, 100%).
+     */
+    private fun formatPercentageStat(
+        rawDisplay: String,
+        rawNumeric: Double = Double.NaN,
+        key: String
+    ): Pair<String, Float> {
+        val parsed = rawDisplay
+            .replace("%", "")
+            .replace(",", ".")
+            .trim()
+            .toFloatOrNull()
+        val base = when {
+            parsed != null -> parsed
+            !rawNumeric.isNaN() -> rawNumeric.toFloat()
+            else -> 0f
+        }
+        val scaled = if (base > 0f && base <= 1.0f) {
+            base * 100f
+        } else {
+            base
+        }.coerceIn(0f, 100f)
+
+        val formatted = if (key == "passPct" || scaled == scaled.roundToInt().toFloat()) {
+            "${scaled.roundToInt()}%"
+        } else {
+            String.format(Locale.US, "%.1f%%", scaled)
+        }
+        return formatted to scaled
+    }
+
+    /**
+     * Identifica únicamente eventos oficiales de tiro de esquina ejecutado,
+     * descartando remates a esquinas de la portería ("bottom right corner")
+     * o jugadas derivadas ("following a corner").
+     */
+    private fun isOfficialCornerAction(
+        typeText: String,
+        rawText: String = "",
+        isScoringPlay: Boolean = false
+    ): Boolean {
+        if (isScoringPlay) return false
+        val typeLower = typeText.trim().lowercase(Locale.US)
+        val textLower = rawText.trim().lowercase(Locale.US)
+
+        val nonCornerKeywords = listOf(
+            "bottom left corner", "bottom right corner", "top left corner", "top right corner",
+            "bottom corner", "top corner", "near corner", "far corner", "left corner", "right corner",
+            "following a corner", "from a corner", "after a corner",
+            "attempt", "shot", "saved", "missed", "blocked", "goal", "header",
+            "remate", "disparo", "atajad", "desviad", "gol", "cabezazo",
+            "yellow card", "red card", "substitution", "foul", "offside", "penalty"
+        )
+
+        if (typeLower.isNotBlank()) {
+            if (nonCornerKeywords.any { it in typeLower }) return false
+            return typeLower == "corner" ||
+                typeLower == "corner kick" ||
+                typeLower == "tiro de esquina" ||
+                typeLower == "saque de esquina" ||
+                typeLower.startsWith("corner") ||
+                "corner kick" in typeLower ||
+                "tiro de esquina" in typeLower ||
+                "saque de esquina" in typeLower
+        }
+
+        if (textLower.isBlank()) return false
+        if (nonCornerKeywords.any { it in textLower }) return false
+        return textLower.startsWith("corner,") ||
+            textLower.startsWith("corner kick") ||
+            textLower.startsWith("tiro de esquina") ||
+            textLower.startsWith("saque de esquina")
+    }
+
+    /**
+     * Cuenta los tiros de esquina oficiales ejecutados por equipo (`team.id`) a partir de
+     * `keyEvents` y `details` (deduplicando por id o reloj/equipo).
+     * Retorna null si ESPN no publicó acciones de córner en esos arreglos para este encuentro.
+     */
+    private fun countOfficialCornersFromJson(
+        keyEvents: JSONArray?,
+        details: JSONArray?,
+        homeId: String,
+        awayId: String
+    ): Pair<Int, Int>? {
+        if (homeId.isBlank() && awayId.isBlank()) return null
+        val seenIds = mutableSetOf<String>()
+        val seenSlots = mutableSetOf<String>()
+        var homeCorners = 0
+        var awayCorners = 0
+
+        fun extractStoppage(display: String): Int =
+            Regex("\\+\\s*(\\d+)").find(display)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+
+        fun processArray(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val isScoring = obj.optBoolean("scoringPlay", false)
+                val isCard = obj.optBoolean("yellowCard", false) || obj.optBoolean("redCard", false)
+                if (isScoring || isCard) continue
+
+                val typeText = obj.optJSONObject("type")?.optString("text").orEmpty()
+                val rawText = obj.optString("text")
+                if (!isOfficialCornerAction(typeText, rawText, isScoring)) continue
+
+                val teamId = obj.optJSONObject("team")?.optString("id").orEmpty()
+                    .ifBlank { obj.optString("teamId") }
+                if (teamId.isBlank()) continue
+                val isHome = when {
+                    homeId.isNotBlank() && teamId == homeId -> true
+                    awayId.isNotBlank() && teamId == awayId -> false
+                    else -> continue
+                }
+
+                val eventId = obj.optString("id").trim()
+                if (eventId.isNotBlank() && !seenIds.add(eventId)) continue
+
+                val clock = obj.optJSONObject("clock")
+                val clockDisp = clock?.optString("displayValue").orEmpty().trim()
+                val clockSec = clock?.optDouble("value", Double.NaN) ?: Double.NaN
+                val minVal = extractMinute(clockDisp, if (clockSec.isNaN()) 0.0 else clockSec)
+                val stoppage = extractStoppage(clockDisp)
+                val secBucket = if (!clockSec.isNaN() && clockSec > 0.0) clockSec.roundToInt() else -1
+                val slotKey = if (secBucket > 0) {
+                    "${teamId}_${secBucket}"
+                } else {
+                    "${teamId}_${minVal}_${stoppage}_${i}"
+                }
+                val crossSourceKey = "${teamId}_${minVal}_${stoppage}"
+                // Avoid double-counting the exact same corner when ESPN lists it in both keyEvents and details
+                if (arr === details && crossSourceKey in seenSlots) continue
+                seenSlots.add(crossSourceKey)
+                if (!seenSlots.add(slotKey) && secBucket > 0) continue
+
+                if (isHome) homeCorners++ else awayCorners++
+            }
+        }
+
+        processArray(keyEvents)
+        processArray(details)
+
+        return if (homeCorners + awayCorners > 0) homeCorners to awayCorners else null
+    }
+
+    private fun parseCompetitorStats(
+        home: JSONObject,
+        away: JSONObject,
+        competitionDetails: JSONArray? = null,
+        homeId: String = "",
+        awayId: String = ""
+    ): List<MatchStatItem> {
+        val hArr = home.optJSONArray("statistics")
+        val aArr = away.optJSONArray("statistics")
         val hMap = mutableMapOf<String, String>()
         val aMap = mutableMapOf<String, String>()
-        for (i in 0 until hArr.length()) {
-            val s = hArr.optJSONObject(i) ?: continue
-            hMap[s.optString("name")] = s.optString("displayValue")
+
+        if (hArr != null) {
+            for (i in 0 until hArr.length()) {
+                val s = hArr.optJSONObject(i) ?: continue
+                val key = canonicalStatKey(s.optString("name"))
+                val value = normalizeStatDisplayValue(key, s.optString("displayValue"), s.optDouble("value", Double.NaN))
+                if (key.isNotBlank() && value.isNotBlank()) hMap[key] = value
+            }
         }
-        for (i in 0 until aArr.length()) {
-            val s = aArr.optJSONObject(i) ?: continue
-            aMap[s.optString("name")] = s.optString("displayValue")
+        if (aArr != null) {
+            for (i in 0 until aArr.length()) {
+                val s = aArr.optJSONObject(i) ?: continue
+                val key = canonicalStatKey(s.optString("name"))
+                val value = normalizeStatDisplayValue(key, s.optString("displayValue"), s.optDouble("value", Double.NaN))
+                if (key.isNotBlank() && value.isNotBlank()) aMap[key] = value
+            }
         }
+
+        // Prioritize official executed corner kicks from details[] over raw wonCorners when available
+        val officialCorners = countOfficialCornersFromJson(
+            keyEvents = null,
+            details = competitionDetails,
+            homeId = homeId,
+            awayId = awayId
+        )
+        if (officialCorners != null) {
+            hMap["wonCorners"] = officialCorners.first.toString()
+            aMap["wonCorners"] = officialCorners.second.toString()
+        }
+
+        if (hMap.isEmpty() && aMap.isEmpty()) return emptyList()
         return buildOrderedStatItems(hMap, aMap)
     }
 
     private fun parseMergedSummaryStats(
         root: JSONObject,
+        headerComp: JSONObject,
         homeComp: JSONObject,
         awayComp: JSONObject,
         homeId: String,
@@ -1875,10 +2077,12 @@ class FootballRepository {
         val hMap = mutableMapOf<String, String>()
         val aMap = mutableMapOf<String, String>()
 
-        fun mergePair(key: String, newVal: String, map: MutableMap<String, String>) {
+        fun mergePair(rawKey: String, rawDisplay: String, map: MutableMap<String, String>, rawNumeric: Double = Double.NaN) {
+            val key = canonicalStatKey(rawKey)
+            val newVal = normalizeStatDisplayValue(key, rawDisplay, rawNumeric)
             if (key.isBlank() || newVal.isBlank()) return
-            val existingNum = map[key]?.replace("%", "")?.trim()?.toFloatOrNull() ?: -1f
-            val newNum = newVal.replace("%", "").trim().toFloatOrNull() ?: 0f
+            val existingNum = map[key]?.replace("%", "")?.replace(",", ".")?.trim()?.toFloatOrNull() ?: -1f
+            val newNum = newVal.replace("%", "").replace(",", ".").trim().toFloatOrNull() ?: 0f
             if (key !in map || (existingNum <= 0f && newNum > 0f) || (newNum > existingNum && existingNum >= 0f)) {
                 map[key] = newVal
             }
@@ -1894,7 +2098,7 @@ class FootballRepository {
                 val targetMap = if (tId == homeId || (i == 0 && tId != awayId)) hMap else aMap
                 for (j in 0 until statsArr.length()) {
                     val st = statsArr.optJSONObject(j) ?: continue
-                    mergePair(st.optString("name"), st.optString("displayValue"), targetMap)
+                    mergePair(st.optString("name"), st.optString("displayValue"), targetMap, st.optDouble("value", Double.NaN))
                 }
             }
         }
@@ -1903,13 +2107,13 @@ class FootballRepository {
         homeComp.optJSONArray("statistics")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val st = arr.optJSONObject(i) ?: continue
-                mergePair(st.optString("name"), st.optString("displayValue"), hMap)
+                mergePair(st.optString("name"), st.optString("displayValue"), hMap, st.optDouble("value", Double.NaN))
             }
         }
         awayComp.optJSONArray("statistics")?.let { arr ->
             for (i in 0 until arr.length()) {
                 val st = arr.optJSONObject(i) ?: continue
-                mergePair(st.optString("name"), st.optString("displayValue"), aMap)
+                mergePair(st.optString("name"), st.optString("displayValue"), aMap, st.optDouble("value", Double.NaN))
             }
         }
 
@@ -1947,8 +2151,21 @@ class FootballRepository {
             }
         }
 
-        // 4. Derive live counts from parsedEvents (or goals) when boxscore returns 0s
+        // 4. Prioritize official executed corner kicks from keyEvents[] / details[] over raw wonCorners
+        val officialCorners = countOfficialCornersFromJson(
+            keyEvents = root.optJSONArray("keyEvents"),
+            details = headerComp.optJSONArray("details"),
+            homeId = homeId,
+            awayId = awayId
+        )
+        if (officialCorners != null) {
+            hMap["wonCorners"] = officialCorners.first.toString()
+            aMap["wonCorners"] = officialCorners.second.toString()
+        }
+
+        // 5. Derive missing live counts from parsedEvents (or goals) when boxscore returns 0s
         if (events.isNotEmpty() || homeScore > 0 || awayScore > 0) {
+            val boxscoreHasCorners = ((hMap["wonCorners"]?.toIntOrNull() ?: 0) + (aMap["wonCorners"]?.toIntOrNull() ?: 0)) > 0
             fun applyEventCounts(isHomeSide: Boolean, map: MutableMap<String, String>, goalsCount: Int) {
                 val sideEvents = events.filter { it.isHome == isHomeSide }
                 val shots = sideEvents.count {
@@ -1961,7 +2178,10 @@ class FootballRepository {
                 val reds = sideEvents.count { it.kind == EventKind.RED_CARD }
                 if (shots > 0) mergePair("totalShots", shots.toString(), map)
                 if (goalsCount > 0) mergePair("shotsOnTarget", goalsCount.toString(), map)
-                if (corners > 0) mergePair("wonCorners", corners.toString(), map)
+                // Never inflate official or boxscore corners with commentary counts; use only as last-resort fallback when 0-0
+                if (officialCorners == null && !boxscoreHasCorners && corners > 0) {
+                    mergePair("wonCorners", corners.toString(), map)
+                }
                 if (fouls > 0) mergePair("foulsCommitted", fouls.toString(), map)
                 if (offsides > 0) mergePair("offsides", offsides.toString(), map)
                 if (yellows > 0) mergePair("yellowCards", yellows.toString(), map)
@@ -1970,6 +2190,20 @@ class FootballRepository {
             applyEventCounts(true, hMap, homeScore)
             applyEventCounts(false, aMap, awayScore)
         }
+
+        // 6. Derive passPct from accuratePasses / totalPasses if passPct wasn't reported directly
+        fun derivePassPctIfMissing(map: MutableMap<String, String>) {
+            val existing = map["passPct"]?.replace("%", "")?.trim()?.toFloatOrNull() ?: 0f
+            if (existing > 0f) return
+            val acc = map["accuratePasses"]?.toFloatOrNull() ?: 0f
+            val tot = map["totalPasses"]?.toFloatOrNull() ?: 0f
+            if (acc > 0f && tot >= acc) {
+                val pct = ((acc / tot) * 100f).roundToInt().coerceIn(0, 100)
+                map["passPct"] = "$pct%"
+            }
+        }
+        derivePassPctIfMissing(hMap)
+        derivePassPctIfMissing(aMap)
 
         // Ensure symmetric keys when one side has a roster/event-derived stat and the other is absent
         val allKeys = (hMap.keys + aMap.keys).toList()
@@ -2014,11 +2248,15 @@ class FootballRepository {
             val hv = hMap[key]
             val av = aMap[key]
             if (hv != null && av != null) {
-                val hNum = hv.replace("%", "").trim().toFloatOrNull() ?: 0f
-                val aNum = av.replace("%", "").trim().toFloatOrNull() ?: 0f
-                val displayH = if (key.contains("Pct") && !hv.contains("%")) "$hv%" else hv
-                val displayA = if (key.contains("Pct") && !av.contains("%")) "$av%" else av
-                result.add(MatchStatItem(key, label, displayH, displayA, hNum, aNum))
+                if (key.contains("Pct")) {
+                    val (displayH, hNum) = formatPercentageStat(hv, Double.NaN, key)
+                    val (displayA, aNum) = formatPercentageStat(av, Double.NaN, key)
+                    result.add(MatchStatItem(key, label, displayH, displayA, hNum, aNum))
+                } else {
+                    val hNum = hv.replace("%", "").replace(",", ".").trim().toFloatOrNull() ?: 0f
+                    val aNum = av.replace("%", "").replace(",", ".").trim().toFloatOrNull() ?: 0f
+                    result.add(MatchStatItem(key, label, hv, av, hNum, aNum))
+                }
             }
         }
 
@@ -2724,6 +2962,7 @@ class FootballRepository {
         var mySot: Int? = null
         var oppSot: Int? = null
         var myCorners: Int? = null
+        var oppTeamId = ""
 
         for (i in 0 until teams.length()) {
             val tObj = teams.optJSONObject(i) ?: continue
@@ -2746,7 +2985,20 @@ class FootballRepository {
                 myCorners = corners
             } else if (tId.isNotBlank()) {
                 oppSot = sot
+                oppTeamId = tId
             }
+        }
+
+        // Prioritize official executed corner kicks from keyEvents / details for this teamId when available
+        val headerComp = root.optJSONObject("header")?.optJSONArray("competitions")?.optJSONObject(0)
+        val officialCorners = countOfficialCornersFromJson(
+            keyEvents = root.optJSONArray("keyEvents"),
+            details = headerComp?.optJSONArray("details"),
+            homeId = teamId,
+            awayId = oppTeamId
+        )
+        if (officialCorners != null) {
+            myCorners = officialCorners.first
         }
 
         // Fallback: aggregate shotsOnTarget from rosters[] if team boxscore omitted them

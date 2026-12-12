@@ -375,14 +375,28 @@ internal object PlayByPlayTranslator {
 
     fun classifySoccerEventText(text: String): EventKind {
         val lower = text.lowercase()
+        val isGoalFrameOrPostCorner =
+            "bottom left corner" in lower ||
+            "bottom right corner" in lower ||
+            "top left corner" in lower ||
+            "top right corner" in lower ||
+            "bottom corner" in lower ||
+            "top corner" in lower ||
+            "near corner" in lower ||
+            "far corner" in lower ||
+            "left corner" in lower ||
+            "right corner" in lower ||
+            "following a corner" in lower ||
+            "from a corner" in lower ||
+            "after a corner" in lower
         return when {
             "own goal" in lower || "autogol" in lower -> EventKind.OWN_GOAL
             "penalty" in lower && ("goal" in lower || "scored" in lower || "converts" in lower) -> EventKind.PENALTY_GOAL
             "goal!" in lower || ("goal" in lower && "goal kick" !in lower && "no goal" !in lower && "of the goal" !in lower) || "gol" in lower -> EventKind.GOAL
             "red card" in lower || "expulsi" in lower -> EventKind.RED_CARD
             "yellow card" in lower || "amarilla" in lower -> EventKind.YELLOW_CARD
-            "corner" in lower || "esquina" in lower -> EventKind.CORNER
             "attempt" in lower || "shot" in lower || "remate" in lower || "saved" in lower || "missed" in lower || "hits the" in lower -> EventKind.SHOT
+            !isGoalFrameOrPostCorner && ("corner" in lower || "esquina" in lower) -> EventKind.CORNER
             "substitution" in lower || "cambio" in lower || "replaces" in lower -> EventKind.SUBSTITUTION
             "offside" in lower || "fuera de juego" in lower -> EventKind.OFFSIDE
             "foul" in lower || "falta" in lower || "hand ball" in lower -> EventKind.FOUL
