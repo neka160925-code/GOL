@@ -62,6 +62,7 @@ import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.TeamRecentFormSummary
+import com.example.data.local.SavedPreMatchTrend
 import com.example.data.resolveMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.AmberGoldContainer
@@ -247,8 +248,8 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
                 "El mercado y modelo dan a $homeName ${mc.homeWinProbPct}% de triunfo y $baseDrawProb% de empate."
         },
         r2 = oddsHint?.let {
-            "Los momios ($it) y el xG proyectado (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)}) confirman protección 1X ($dc1xPct%)."
-        } ?: "La proyección calibrada (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} xG) respalda evitar la derrota local."
+            "Los momios ($it) y los promedios recientes (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)} goles proy.) confirman protección 1X ($dc1xPct%)."
+        } ?: "La proyección calibrada (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} goles) respalda evitar la derrota local."
     )
 
     // 2. Double Chance X2
@@ -266,8 +267,8 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
                 "La proyección concede a $awayName ${mc.awayWinProbPct}% de victoria más $baseDrawProb% de empate."
         },
         r2 = oddsHint?.let {
-            "Los momios ($it) y el xG (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)}) respaldan que $awayName sume puntos."
-        } ?: "El equilibrio ofensivo visitante (${fmt1(pred.expectedAwayGoals)} xG) sostiene el X2 con $dcx2Pct%."
+            "Los momios ($it) y la proyección ofensiva (${fmt1(pred.expectedHomeGoals)} vs ${fmt1(pred.expectedAwayGoals)} goles) respaldan que $awayName sume puntos."
+        } ?: "El equilibrio ofensivo visitante (${fmt1(pred.expectedAwayGoals)} goles proy.) sostiene el X2 con $dcx2Pct%."
     )
 
     // 3. Direct Home Win if strongly favored (>= 58%)
@@ -284,7 +285,7 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
             } else {
                 "$homeName domina el cruce con ${mc.homeWinProbPct}% de probabilidad implícita en casa."
             },
-            r2 = "xG proyectado favorable (${fmt1(pred.expectedHomeGoals)} a ${fmt1(pred.expectedAwayGoals)})" +
+            r2 = "Proyección ofensiva favorable (${fmt1(pred.expectedHomeGoals)} a ${fmt1(pred.expectedAwayGoals)} goles)" +
                 (oddsHint?.let { " alineado con los momios ($it)." } ?: " con alta superioridad reciente.")
         )
     }
@@ -303,7 +304,7 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
             } else {
                 "$awayName lidera la proyección como visitante con ${mc.awayWinProbPct}% implícito."
             },
-            r2 = "Expectativa de gol favorable (${fmt1(pred.expectedAwayGoals)} vs ${fmt1(pred.expectedHomeGoals)} xG)" +
+            r2 = "Proyección de gol favorable (${fmt1(pred.expectedAwayGoals)} vs ${fmt1(pred.expectedHomeGoals)} goles)" +
                 (oddsHint?.let { " y respaldo en momios ($it)." } ?: " con ventaja clara en ataque.")
         )
     }
@@ -324,7 +325,7 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
             sub = "Línea ESPN (${mc.spreadSummaryPair})",
             pct = ahProb,
             r1 = ahDesc,
-            r2 = "Cobertura calculada frente al xG (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)}) con respaldo del $ahProb%."
+            r2 = "Cobertura calculada frente a la proyección (${fmt1(pred.expectedHomeGoals)} - ${fmt1(pred.expectedAwayGoals)} goles) con respaldo del $ahProb%."
         )
     }
 
@@ -338,7 +339,7 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
         r1 = if (hForm != null && aForm != null) {
             "Ritmo reciente de ${fmt1(hForm.avgGoalsScored + aForm.avgGoalsScored)} GF/p combinados (${hForm.totalGoalsScored} GF y ${aForm.totalGoalsScored} GF en sus últimos 5)."
         } else {
-            "Expectativa combinada de ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG con llegadas constantes."
+            "Proyección combinada de ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} goles totales con llegadas constantes."
         },
         r2 = match.headToHead?.takeIf { it.matches.isNotEmpty() }?.let { h2h ->
             "El historial directo (H2H) promedia ${fmt1(h2h.avgTotalGoals)} goles (${mc.overLabel} en $overTotalPct%)."
@@ -369,9 +370,9 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
             r1 = if (hForm != null && aForm != null) {
                 "Entre ambos promedian ${fmt1(hForm.avgGoalsScored + aForm.avgGoalsScored)} goles/p recientes (${hForm.over25RatePct}% y ${aForm.over25RatePct}% en +2.5)."
             } else {
-                "La suma esperada de goles es ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} xG entre ambos clubes."
+                "La suma proyectada alcanza ${fmt1(pred.expectedHomeGoals + pred.expectedAwayGoals)} goles totales entre ambos clubes."
             },
-            r2 = "El modelo Poisson calibrado estima un $over15Pct% de ver al menos 2 tantos en el partido."
+            r2 = "El modelo calibrado estima un $over15Pct% de ver al menos 2 tantos en el partido."
         )
     }
 
@@ -381,7 +382,7 @@ fun computeStrongestStatisticalTrend(match: FootballMatch): StrongestStatistical
         label = "Ambos Equipos Marcan: Sí",
         sub = "Producción ofensiva bilateral",
         pct = bttsPct,
-        r1 = "Tanto $homeName (${fmt1(pred.expectedHomeGoals)} xG) como $awayName (${fmt1(pred.expectedAwayGoals)} xG) generan peligro constante.",
+        r1 = "Tanto $homeName (${fmt1(pred.expectedHomeGoals)} goles proy.) como $awayName (${fmt1(pred.expectedAwayGoals)} goles proy.) generan peligro constante.",
         r2 = if (hForm != null && aForm != null) {
             "Sus últimos 5 juegos muestran Ambos Marcan en ${hForm.bttsRatePct}% ($homeName) y ${aForm.bttsRatePct}% ($awayName)."
         } else match.headToHead?.takeIf { it.matches.isNotEmpty() }?.let { h2h ->
@@ -406,6 +407,7 @@ fun MatchQuickPreviewBottomSheet(
     favoriteTeamIds: Set<String> = emptySet(),
     isReminderScheduled: Boolean,
     isLoadingRecentForm: Boolean = false,
+    savedPreMatchTrend: SavedPreMatchTrend? = null,
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     onBellClick: () -> Unit,
     onEnterMatch: () -> Unit,
@@ -420,19 +422,6 @@ fun MatchQuickPreviewBottomSheet(
         match.prediction
     ) {
         match.resolveMarketContext()
-    }
-    val trend = remember(
-        match.id,
-        match.homeTeam.score,
-        match.awayTeam.score,
-        match.homeRecentForm,
-        match.awayRecentForm,
-        match.marketOdds,
-        match.spreadLine,
-        match.overUnderLine,
-        match.prediction
-    ) {
-        computeStrongestStatisticalTrend(match)
     }
     val isLive = match.status == MatchStatus.LIVE
     val isPost = match.status == MatchStatus.POST
@@ -1006,111 +995,12 @@ fun MatchQuickPreviewBottomSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            // Highlighted Card: '📊 Tendencia Estadística Más Sólida'
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = TurfEmeraldContainer.copy(alpha = 0.42f),
-                border = BorderStroke(1.2.dp, TurfEmerald.copy(alpha = 0.72f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("quick_sheet_strongest_trend_card")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    TurfEmerald.copy(alpha = 0.14f),
-                                    CarbonElevated.copy(alpha = 0.90f),
-                                    TacticalCyan.copy(alpha = 0.10f)
-                                )
-                            )
-                        )
-                        .padding(14.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.BarChart,
-                                    contentDescription = null,
-                                    tint = TurfEmerald,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "📊 Tendencia Estadística Más Sólida",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = TurfEmerald,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = TurfEmerald,
-                                modifier = Modifier.testTag("quick_sheet_trend_pct")
-                            ) {
-                                Text(
-                                    text = "${trend.confidencePct}% est.",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = PitchObsidian,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.height(8.dp))
-
-                        Text(
-                            text = trend.pickLabel,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = trend.subtitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TacticalCyan
-                        )
-
-                        Spacer(Modifier.height(8.dp))
-                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
-                        Spacer(Modifier.height(8.dp))
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            trend.reasons.forEach { reason ->
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = TurfEmerald,
-                                        modifier = Modifier
-                                            .padding(top = 2.dp)
-                                            .size(14.dp)
-                                    )
-                                    Text(
-                                        text = reason,
-                                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.92f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            // Highlighted Green Card: 'Top 5 Tendencias Estadísticas del Partido'
+            TopStatisticalTrendsCard(
+                match = match,
+                savedPreMatchTrend = savedPreMatchTrend,
+                modifier = Modifier.testTag("quick_sheet_strongest_trend_card")
+            )
 
             Spacer(Modifier.height(10.dp))
 

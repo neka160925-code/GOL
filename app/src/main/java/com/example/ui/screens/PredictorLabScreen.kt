@@ -20,20 +20,26 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -55,22 +61,31 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.FootballMatch
 import com.example.data.LeagueCategory
+import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
+import com.example.data.local.SavedPreMatchTrend
 import com.example.data.resolveMarketContext
 import com.example.ui.components.AiAnalysisShimmerSkeleton
 import com.example.ui.components.AiPredictionSection
+import com.example.ui.components.DailyRadarTrendItem
 import com.example.ui.components.ExpandedMarketsCard
 import com.example.ui.components.HomeAwayMarketTrendsSection
+import com.example.ui.components.PostMatchTrendVerificationBadge
 import com.example.ui.components.TeamCrest
-import com.example.ui.components.ValueBetCalculatorCard
+import com.example.ui.components.TopStatisticalTrendsCard
+import com.example.ui.components.evaluateSavedPreMatchTrend
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.PitchObsidian
+import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
@@ -87,6 +102,8 @@ fun PredictorLabScreen(
     onSwapTeams: () -> Unit,
     onAnalyzeWithAi: () -> Unit,
     onOpenAccuracyHistory: () -> Unit = {},
+    onMatchClick: (FootballMatch) -> Unit = {},
+    onRefreshDailyRadar: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
@@ -132,7 +149,7 @@ fun PredictorLabScreen(
                         border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.5f))
                     ) {
                         Text(
-                            text = "SIMULADOR & PREDICTOR IA",
+                            text = "RADAR DIARIO & SIMULADOR IA",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = TurfEmerald,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -140,12 +157,12 @@ fun PredictorLabScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Comparador Táctico",
+                        text = "Radar y Predictor Táctico",
                         style = MaterialTheme.typography.headlineMedium,
                         color = Color.White
                     )
                     Text(
-                        text = "Enfrenta cualquier par de clubes con datos reales de su liga.",
+                        text = "Detecta las mejores tendencias de hoy y simula enfrentamientos con datos reales.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -171,7 +188,7 @@ fun PredictorLabScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(
                             imageVector = Icons.Default.FactCheck,
                             contentDescription = null,
@@ -181,7 +198,7 @@ fun PredictorLabScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = "Historial de Aciertos (Poisson vs. IA)",
+                                text = "Historial de Aciertos (Tendencias vs. IA)",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -196,6 +213,181 @@ fun PredictorLabScreen(
                         imageVector = Icons.Default.ChevronRight,
                         contentDescription = null,
                         tint = TacticalCyan
+                    )
+                }
+            }
+        }
+
+        // Daily Radar Header: Mejores Tendencias de Hoy
+        item(key = "daily_radar_header", contentType = "daily_radar_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(TurfEmerald.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.TrendingUp,
+                            contentDescription = null,
+                            tint = TurfEmerald,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "Mejores Tendencias de Hoy",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
+                                "Top 5 en Ganador (ML), Spread y Totales · Toca para abrir"
+                            } else {
+                                "Top 5 en Resultado, Doble Op., Goles y Córners · Toca para abrir"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefreshDailyRadar()
+                    },
+                    enabled = !uiState.isLoadingDailyRadar,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("daily_radar_refresh_button")
+                ) {
+                    if (uiState.isLoadingDailyRadar) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = TurfEmerald
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Actualizar radar de mejores tendencias de hoy",
+                            tint = TurfEmerald
+                        )
+                    }
+                }
+            }
+        }
+
+        if (uiState.isLoadingDailyRadar && uiState.dailyRadarTrends.isEmpty()) {
+            item(key = "daily_radar_loading", contentType = "daily_radar_loading") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    shape = MaterialTheme.shapes.large,
+                    color = CarbonSurface,
+                    border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.42f))
+                ) {
+                    AiAnalysisShimmerSkeleton(
+                        accentColor = TurfEmerald,
+                        statusLabel = "Escaneando partidos de hoy para detectar las 5 tendencias más sólidas...",
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else if (uiState.dailyRadarTrends.isEmpty()) {
+            item(key = "daily_radar_empty", contentType = "daily_radar_empty") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("daily_radar_empty_card"),
+                    shape = MaterialTheme.shapes.large,
+                    color = CarbonSurface,
+                    border = BorderStroke(1.dp, BorderSubtle)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Sin partidos evaluables hoy todavía",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Cuando haya encuentros programados para hoy en ESPN, el radar mostrará aquí automáticamente las 5 tendencias estadísticas con mayor porcentaje estimado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = onRefreshDailyRadar,
+                            border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TurfEmerald),
+                            modifier = Modifier.testTag("daily_radar_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Actualizar radar")
+                        }
+                    }
+                }
+            }
+        } else {
+            items(
+                items = uiState.dailyRadarTrends,
+                key = { "radar_${it.match.id}" },
+                contentType = { "daily_radar_card" }
+            ) { radarItem ->
+                DailyRadarTrendCard(
+                    item = radarItem,
+                    savedPreMatchTrend = uiState.savedPreMatchTrends[radarItem.match.id],
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onMatchClick(radarItem.match)
+                    },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+        }
+
+        // Section Divider before Manual Club Comparator
+        item(key = "manual_comparator_header", contentType = "manual_comparator_header") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.7f))
+                Column {
+                    Text(
+                        text = "Comparador Manual de Clubes",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Elige cualquier liga y enfrenta dos equipos para simular su duelo.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -360,9 +552,9 @@ fun PredictorLabScreen(
                         ExpandedMarketsCard(match = simMatch)
                     }
                 }
-                item(key = "sim_value_bet", contentType = "sim_value_bet") {
+                item(key = "sim_top_trends", contentType = "sim_top_trends") {
                     Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        ValueBetCalculatorCard(match = simMatch)
+                        TopStatisticalTrendsCard(match = simMatch)
                     }
                 }
                 item(key = "sim_home_away_trends", contentType = "sim_home_away_trends") {
@@ -498,3 +690,264 @@ private fun TeamSelectorBox(
         }
     }
 }
+
+@Composable
+private fun DailyRadarTrendCard(
+    item: DailyRadarTrendItem,
+    savedPreMatchTrend: SavedPreMatchTrend?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val match = item.match
+    val trend = item.trend
+    val isTopPick = item.rank == 1
+    val accentColor = if (isTopPick) TurfEmerald else TacticalCyan
+    val verification = remember(
+        match.id,
+        match.status,
+        match.homeTeam.score,
+        match.awayTeam.score,
+        match.stats,
+        match.events,
+        savedPreMatchTrend
+    ) {
+        if (match.status == MatchStatus.POST && savedPreMatchTrend != null) {
+            evaluateSavedPreMatchTrend(match, savedPreMatchTrend)
+        } else {
+            null
+        }
+    }
+
+    val statusText = when (match.status) {
+        MatchStatus.LIVE -> "EN VIVO · ${match.clockDisplay.ifBlank { match.statusDetail }}"
+        MatchStatus.POST -> "FINAL"
+        MatchStatus.PRE -> match.localTimeDisplay.ifBlank { match.statusDetail }
+    }
+    val statusColor = when (match.status) {
+        MatchStatus.LIVE -> LiveCrimson
+        MatchStatus.POST -> MaterialTheme.colorScheme.onSurfaceVariant
+        MatchStatus.PRE -> TacticalCyan
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag("daily_radar_card_${match.id}"),
+        shape = RoundedCornerShape(16.dp),
+        color = CarbonSurface,
+        border = BorderStroke(
+            width = if (isTopPick) 1.25.dp else 0.9.dp,
+            color = if (isTopPick) TurfEmerald.copy(alpha = 0.65f) else BorderSubtle.copy(alpha = 0.9f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.horizontalGradient(
+                        colors = listOf(
+                            accentColor.copy(alpha = if (isTopPick) 0.11f else 0.05f),
+                            CarbonSurface
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Row 1: Rank badge + League & Time + Estimated % pill
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(if (isTopPick) TurfEmerald else accentColor.copy(alpha = 0.22f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "#${item.rank}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.sp
+                            ),
+                            color = if (isTopPick) PitchObsidian else accentColor
+                        )
+                    }
+                    Text(
+                        text = match.leagueName,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "• $statusText",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = statusColor,
+                        maxLines = 1
+                    )
+                }
+
+                Spacer(Modifier.width(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isTopPick) TurfEmerald else accentColor.copy(alpha = 0.20f),
+                    border = if (isTopPick) null else BorderStroke(0.75.dp, accentColor.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = "${trend.estimatedPct}% est.",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = if (isTopPick) PitchObsidian else accentColor,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Row 2: Matchup (Crests + Names + Score or VS)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    TeamCrest(
+                        logoUrl = match.homeTeam.logoUrl,
+                        abbreviation = match.homeTeam.abbreviation,
+                        size = 24.dp,
+                        accentColor = TurfEmerald
+                    )
+                    Text(
+                        text = match.homeTeam.shortName,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = CarbonElevated,
+                    border = BorderStroke(0.75.dp, BorderSubtle)
+                ) {
+                    val centerScore = if (match.status != MatchStatus.PRE &&
+                        match.homeTeam.score != null &&
+                        match.awayTeam.score != null
+                    ) {
+                        "${match.homeTeam.score} - ${match.awayTeam.score}"
+                    } else {
+                        "VS"
+                    }
+                    Text(
+                        text = centerScore,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFeatureSettings = TabularNumFeature
+                        ),
+                        color = if (match.status == MatchStatus.LIVE) LiveCrimson else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = match.awayTeam.shortName,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TeamCrest(
+                        logoUrl = match.awayTeam.logoUrl,
+                        abbreviation = match.awayTeam.abbreviation,
+                        size = 24.dp,
+                        accentColor = TacticalCyan
+                    )
+                }
+            }
+
+            // Row 3: Highlighted Trend Box + Chevron
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = CarbonElevated.copy(alpha = 0.88f),
+                border = BorderStroke(0.75.dp, accentColor.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "${trend.categoryTag.uppercase()} · ${trend.marketName}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                lineHeight = 16.sp
+                            ),
+                            color = accentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = trend.supportingStat,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Abrir sala del partido",
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (verification != null) {
+                PostMatchTrendVerificationBadge(
+                    result = verification,
+                    compact = true
+                )
+            }
+        }
+    }
+}
+

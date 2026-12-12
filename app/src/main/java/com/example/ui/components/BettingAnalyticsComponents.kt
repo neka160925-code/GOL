@@ -5,8 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,23 +13,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddCircleOutline
-import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.QueryStats
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -46,26 +37,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.data.BettingMarketOption
 import com.example.data.FootballMatch
 import com.example.data.SportMode
 import com.example.data.VenueSplitStats
-import com.example.data.probabilityFor
 import com.example.data.resolveMarketContext
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
-import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import java.util.Locale
-import kotlin.math.roundToInt
 
 @Composable
 fun ExpandedMarketsCard(
@@ -417,321 +403,6 @@ private fun MarketProbRow(
             color = accent,
             trackColor = CarbonElevated
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun ValueBetCalculatorCard(
-    match: FootballMatch,
-    onAddToParlay: ((BettingMarketOption, Double) -> Unit)? = null,
-    modifier: Modifier = Modifier
-) {
-    val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
-    val quickMarkets = remember(match.sport) {
-        if (isAmerican) {
-            BettingMarketOption.optionsForSport(SportMode.AMERICAN_FOOTBALL)
-        } else {
-            listOf(
-                BettingMarketOption.HOME_WIN,
-                BettingMarketOption.DRAW,
-                BettingMarketOption.AWAY_WIN,
-                BettingMarketOption.DOUBLE_1X,
-                BettingMarketOption.DOUBLE_X2,
-                BettingMarketOption.DNB_HOME,
-                BettingMarketOption.DNB_AWAY,
-                BettingMarketOption.OVER_15,
-                BettingMarketOption.OVER_25,
-                BettingMarketOption.UNDER_25,
-                BettingMarketOption.BTTS_YES,
-                BettingMarketOption.HT_OVER_05,
-                BettingMarketOption.CORNERS_OVER_85,
-                BettingMarketOption.CORNERS_OVER_95
-            )
-        }
-    }
-
-    var selectedMarket by remember(match.id) { mutableStateOf(BettingMarketOption.HOME_WIN) }
-    val modelProbPct = match.prediction.probabilityFor(selectedMarket).coerceIn(1, 99)
-    val p = modelProbPct / 100.0
-    val fairOdd = 1.0 / p
-
-    var oddInput by remember(match.id, selectedMarket) {
-        mutableStateOf(String.format(Locale.US, "%.2f", fairOdd * 1.06))
-    }
-    var bankrollInput by remember { mutableStateOf("1000") }
-    var kellyMultiplierIdx by remember { mutableIntStateOf(1) } // 0=1/4, 1=1/2, 2=Full
-    val kellyMultipliers = listOf(0.25 to "1/4 Kelly", 0.50 to "1/2 Kelly", 1.0 to "Kelly 1x")
-
-    val parsedOdd = oddInput.replace(',', '.').toDoubleOrNull()?.coerceIn(1.01, 100.0) ?: 0.0
-    val impliedProbPct = if (parsedOdd > 1.0) ((1.0 / parsedOdd) * 100.0).roundToInt() else 0
-    val evPct = if (parsedOdd > 1.0) ((p * parsedOdd - 1.0) * 100.0) else 0.0
-    val rawKelly = if (parsedOdd > 1.0) {
-        val b = parsedOdd - 1.0
-        val q = 1.0 - p
-        ((b * p - q) / b).coerceAtLeast(0.0)
-    } else 0.0
-    val adjustedKellyPct = (rawKelly * kellyMultipliers[kellyMultiplierIdx].first * 100.0).coerceIn(0.0, 10.0)
-    val stakeUnits = ((adjustedKellyPct / 1.0).coerceIn(0.0, 10.0) * 10).roundToInt() / 10.0
-    val bankroll = bankrollInput.replace(',', '.').toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
-    val suggestedAmount = bankroll * (adjustedKellyPct / 100.0)
-
-    val evColor = when {
-        parsedOdd <= 1.0 -> MaterialTheme.colorScheme.onSurfaceVariant
-        evPct >= 2.0 -> TurfEmerald
-        evPct > -2.0 -> AmberGold
-        else -> LiveCrimson
-    }
-    val evVerdict = when {
-        parsedOdd <= 1.0 -> "Ingresa una cuota válida (> 1.01)"
-        evPct >= 5.0 -> "EXCELENTE VALOR (+EV)"
-        evPct > 0.0 -> "APUESTA CON VALOR (+EV)"
-        evPct > -3.0 -> "CUOTA JUSTA / NEUTRA"
-        else -> "SIN VALOR (-EV) • RIESGO ALTO"
-    }
-
-    var addedBanner by remember(match.id, selectedMarket) { mutableStateOf(false) }
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("value_bet_calculator_card"),
-        shape = MaterialTheme.shapes.large,
-        color = CarbonSurface,
-        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.50f))
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Calculate,
-                    contentDescription = null,
-                    tint = AmberGold,
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text(
-                        text = "Calculadora de Valor (+EV) y Kelly",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (isAmerican) {
-                            "Compara la cuota contra el modelo cuantitativo NFL/NCAA"
-                        } else {
-                            "Compara la cuota de tu casa de apuestas contra Poisson"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                quickMarkets.forEach { market ->
-                    val selected = selectedMarket == market
-                    FilterChip(
-                        selected = selected,
-                        onClick = {
-                            selectedMarket = market
-                            addedBanner = false
-                        },
-                        label = {
-                            Text(
-                                text = "${market.shortLabel} (${match.prediction.probabilityFor(market)}%)",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = AmberGold.copy(alpha = 0.22f),
-                            selectedLabelColor = AmberGold,
-                            containerColor = CarbonElevated,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = oddInput,
-                    onValueChange = {
-                        oddInput = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
-                        addedBanner = false
-                    },
-                    label = { Text("Cuota decimal") },
-                    placeholder = { Text("2.10") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = CarbonElevated,
-                        unfocusedContainerColor = CarbonElevated,
-                        focusedBorderColor = AmberGold,
-                        unfocusedBorderColor = BorderSubtle
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("ev_odd_input")
-                )
-                OutlinedTextField(
-                    value = bankrollInput,
-                    onValueChange = { bankrollInput = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
-                    label = { Text("Bankroll ref.") },
-                    placeholder = { Text("1000") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = CarbonElevated,
-                        unfocusedContainerColor = CarbonElevated,
-                        focusedBorderColor = TacticalCyan,
-                        unfocusedBorderColor = BorderSubtle
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("ev_bankroll_input")
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                kellyMultipliers.forEachIndexed { idx, (_, title) ->
-                    FilterChip(
-                        selected = kellyMultiplierIdx == idx,
-                        onClick = { kellyMultiplierIdx = idx },
-                        label = { Text(title, style = MaterialTheme.typography.labelSmall) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TurfEmeraldContainer,
-                            selectedLabelColor = TurfEmerald,
-                            containerColor = CarbonElevated,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = evColor.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, evColor.copy(alpha = 0.55f))
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = evVerdict,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = evColor
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%+.1f%% EV", evPct),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = evColor
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        MetricPill(
-                            label = "Prob. Modelo",
-                            value = "$modelProbPct%",
-                            accent = TurfEmerald,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricPill(
-                            label = "Prob. Cuota",
-                            value = "$impliedProbPct%",
-                            accent = TacticalCyan,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricPill(
-                            label = "Cuota Justa",
-                            value = String.format(Locale.US, "%.2f", fairOdd),
-                            accent = AmberGold,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        MetricPill(
-                            label = "Kelly Sugerido",
-                            value = "${String.format(Locale.US, "%.1f", adjustedKellyPct)}%",
-                            accent = evColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricPill(
-                            label = "Stake (1-10)",
-                            value = if (evPct > 0.0) "$stakeUnits / 10" else "0 / 10",
-                            accent = evColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (bankroll > 0) {
-                            MetricPill(
-                                label = "Monto Ref.",
-                                value = "$${String.format(Locale.US, "%.0f", suggestedAmount)}",
-                                accent = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (onAddToParlay != null && parsedOdd > 1.0) {
-                Spacer(Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        onAddToParlay(selectedMarket, parsedOdd)
-                        addedBanner = true
-                    },
-                    border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.6f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TurfEmerald),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("add_pick_to_parlay_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AddCircleOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (addedBanner) {
-                            "Agregado a Combinada (${selectedMarket.shortLabel} @${String.format(Locale.US, "%.2f", parsedOdd)})"
-                        } else {
-                            "Agregar a Combinada (@${String.format(Locale.US, "%.2f", parsedOdd)})"
-                        },
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-            }
-        }
     }
 }
 

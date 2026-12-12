@@ -44,6 +44,7 @@ import com.example.data.Top3MatchupBuilder
 import com.example.data.hasConfirmedLineups
 import com.example.data.hasConfirmedStarters
 import com.example.data.isInPreMatchLineupWindow
+import com.example.data.normalizeSearchText
 import com.example.data.probabilityFor
 import com.example.data.local.AiPredictionCacheRepository
 import com.example.data.local.AppUpdatePreferencesRepository
@@ -51,8 +52,13 @@ import com.example.data.local.AppUpdatePrefs
 import com.example.data.local.FavoritesPreferencesRepository
 import com.example.data.local.GolMetricsDatabase
 import com.example.data.local.MatchesCacheRepository
+import com.example.data.local.PreMatchTrendPreferencesRepository
 import com.example.data.local.PredictionHistoryRepository
 import com.example.data.local.PredictionRecordEntity
+import com.example.data.local.SavedPreMatchTrend
+import com.example.ui.components.DailyRadarTrendItem
+import com.example.ui.components.buildPreMatchTopTrendSnapshot
+import com.example.ui.components.computeDailyRadarTrends
 import com.example.notifications.LiveAlertMonitorService
 import com.example.notifications.MatchAlertNotifier
 import com.example.notifications.MatchReminderScheduler
@@ -195,7 +201,8 @@ data class MatchesUiState(
     val lastUpdatedText: String = "",
     val isShowingCachedData: Boolean = false,
     val cachedDataTimestampText: String = "",
-    val loadingQuickPreviewMatchId: String? = null
+    val loadingQuickPreviewMatchId: String? = null,
+    val savedPreMatchTrends: Map<String, SavedPreMatchTrend> = emptyMap()
 ) {
     private fun isFavoriteMatch(match: FootballMatch): Boolean =
         match.homeTeam.id in favoriteTeamIds ||
@@ -214,18 +221,19 @@ data class MatchesUiState(
     fun errorFor(dateOption: DateFilterOption): String? =
         errorByDate[dateOption] ?: if (dateOption == selectedDateOption) errorMessage else null
 
-    private fun matchesGlobalQuery(match: FootballMatch, q: String): Boolean {
+    private fun matchesGlobalQueryNormalized(match: FootballMatch, normQ: String): Boolean {
+        if (normQ.isEmpty()) return true
         val leagueInfo = SupportedLeagues.bySlug(match.leagueSlug)
-        return match.homeTeam.name.contains(q, ignoreCase = true) ||
-            match.homeTeam.shortName.contains(q, ignoreCase = true) ||
-            match.homeTeam.abbreviation.contains(q, ignoreCase = true) ||
-            match.awayTeam.name.contains(q, ignoreCase = true) ||
-            match.awayTeam.shortName.contains(q, ignoreCase = true) ||
-            match.awayTeam.abbreviation.contains(q, ignoreCase = true) ||
-            match.leagueName.contains(q, ignoreCase = true) ||
-            leagueInfo.name.contains(q, ignoreCase = true) ||
-            leagueInfo.shortName.contains(q, ignoreCase = true) ||
-            match.stageLabel.contains(q, ignoreCase = true)
+        return normalizeSearchText(match.homeTeam.name).contains(normQ) ||
+            normalizeSearchText(match.homeTeam.shortName).contains(normQ) ||
+            normalizeSearchText(match.homeTeam.abbreviation).contains(normQ) ||
+            normalizeSearchText(match.awayTeam.name).contains(normQ) ||
+            normalizeSearchText(match.awayTeam.shortName).contains(normQ) ||
+            normalizeSearchText(match.awayTeam.abbreviation).contains(normQ) ||
+            normalizeSearchText(match.leagueName).contains(normQ) ||
+            normalizeSearchText(leagueInfo.name).contains(normQ) ||
+            normalizeSearchText(leagueInfo.shortName).contains(normQ) ||
+            normalizeSearchText(match.stageLabel).contains(normQ)
     }
 
     private fun sortMatchesForDay(
@@ -274,8 +282,12 @@ data class MatchesUiState(
         }
     }
 
-    fun filteredMatchesFor(dateOption: DateFilterOption): List<FootballMatch> {
+    fun filteredMatchesFor(
+        dateOption: DateFilterOption,
+        queryOverride: String = searchQuery
+    ): List<FootballMatch> {
         val source = rawMatchesFor(dateOption)
+        val normQ = normalizeSearchText(queryOverride)
         val filtered = source.filter { match ->
             val isAllSlug = selectedLeagueSlug == "all" || selectedLeagueSlug == "all_american"
             val matchesCategory = if (
@@ -295,16 +307,17 @@ data class MatchesUiState(
                 MatchStatusFilter.UPCOMING -> match.status == MatchStatus.PRE
                 MatchStatusFilter.FINISHED -> match.status == MatchStatus.POST
             }
-            val q = searchQuery.trim()
-            val matchesQuery = q.isEmpty() || matchesGlobalQuery(match, q)
+            val matchesQuery = normQ.isEmpty() || matchesGlobalQueryNormalized(match, normQ)
             matchesCategory && matchesStatus && matchesQuery
         }
         return sortMatchesForDay(filtered, dateOption)
     }
 
-    fun globalSearchSections(): List<Pair<DateFilterOption, List<FootballMatch>>> {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) return emptyList()
+    fun globalSearchSections(
+        queryOverride: String = searchQuery
+    ): List<Pair<DateFilterOption, List<FootballMatch>>> {
+        val normQ = normalizeSearchText(queryOverride)
+        if (normQ.isEmpty()) return emptyList()
         val quickDaysOrder = listOf(
             DateFilterOption.TODAY,
             DateFilterOption.TOMORROW,
@@ -317,7 +330,7 @@ data class MatchesUiState(
             val pool = (globalSearchMatchesByDate[dayOpt].orEmpty() + rawMatchesFor(dayOpt))
                 .distinctBy { it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" } }
             val matched = sortMatchesForDay(
-                pool.filter { matchesGlobalQuery(it, q) },
+                pool.filter { matchesGlobalQueryNormalized(it, normQ) },
                 dayOpt
             )
             if (matched.isNotEmpty()) {
@@ -326,9 +339,9 @@ data class MatchesUiState(
             }
         }
 
-        if (q.length >= 2) {
+        if (normQ.length >= 2) {
             val extra = upcomingSearchMatches
-                .filter { it.id !in seenIds && matchesGlobalQuery(it, q) }
+                .filter { it.id !in seenIds && matchesGlobalQueryNormalized(it, normQ) }
                 .distinctBy { it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" } }
             if (extra.isNotEmpty()) {
                 sections.add(DateFilterOption.NEXT_DAYS to sortMatchesForDay(extra, DateFilterOption.NEXT_DAYS))
@@ -342,11 +355,11 @@ data class MatchesUiState(
 
     val extraSearchUpcomingMatches: List<FootballMatch>
         get() {
-            val q = searchQuery.trim()
-            if (q.length < 2) return emptyList()
+            val normQ = normalizeSearchText(searchQuery)
+            if (normQ.length < 2) return emptyList()
             val shownIds = filteredMatches.map { it.id }.toSet()
             return upcomingSearchMatches.filter { match ->
-                match.id !in shownIds && matchesGlobalQuery(match, q)
+                match.id !in shownIds && matchesGlobalQueryNormalized(match, normQ)
             }
         }
 
@@ -377,7 +390,8 @@ data class MatchDetailUiState(
     val whatIfState: WhatIfUiState = WhatIfUiState.Idle,
     val activeWhatIfScenario: String = "",
     val liveTacticalState: LiveTacticalUiState = LiveTacticalUiState.Idle,
-    val preMatchScenariosState: PreMatchScenariosUiState = PreMatchScenariosUiState.Idle
+    val preMatchScenariosState: PreMatchScenariosUiState = PreMatchScenariosUiState.Idle,
+    val savedPreMatchTrend: SavedPreMatchTrend? = null
 )
 
 data class LiveMatchesUiState(
@@ -411,7 +425,10 @@ data class PredictorLabUiState(
     val simulatedMatch: FootballMatch? = null,
     val isLoadingTeams: Boolean = false,
     val errorMessage: String? = null,
-    val aiState: AiAnalysisUiState = AiAnalysisUiState.Idle
+    val aiState: AiAnalysisUiState = AiAnalysisUiState.Idle,
+    val dailyRadarTrends: List<DailyRadarTrendItem> = emptyList(),
+    val isLoadingDailyRadar: Boolean = false,
+    val savedPreMatchTrends: Map<String, SavedPreMatchTrend> = emptyMap()
 )
 
 enum class PlayerPositionFilter(val label: String) {
@@ -486,6 +503,7 @@ class FootballViewModel(
     private val americanRepository: AmericanFootballRepository = AmericanFootballRepository()
     private val aiRepository: MatchAiRepository = MatchAiRepository()
     private val favoritesRepository = FavoritesPreferencesRepository(application)
+    private val preMatchTrendRepository = PreMatchTrendPreferencesRepository(application)
     private val matchesCacheRepository = MatchesCacheRepository(application)
     private val aiCacheRepository = AiPredictionCacheRepository(application)
     private val appUpdateRepository = GitHubUpdateRepository()
@@ -593,8 +611,11 @@ class FootballViewModel(
     private var livePrefetchJob: Job? = null
     private var adjacentDaysPreloadJob: Job? = null
     private var preMatchScenariosJob: Job? = null
+    private var dailyRadarJob: Job? = null
     private val prefetchedLiveDetails = ConcurrentHashMap<String, Pair<Long, FootballMatch>>()
     private val lastLineupProbeAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var latestSavedPreMatchTrends: Map<String, SavedPreMatchTrend> = emptyMap()
 
     private data class DayMatchesMemoryEntry(
         val matches: List<FootballMatch>,
@@ -638,6 +659,69 @@ class FootballViewModel(
         return result
     }
 
+    private fun recordPreMatchTrends(matches: List<FootballMatch>) {
+        val snapshots = matches.mapNotNull { it.buildPreMatchTopTrendSnapshot() }
+        if (snapshots.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO + safeCoroutineHandler) {
+            runCatching { preMatchTrendRepository.savePreMatchTrendsBatch(snapshots) }
+        }
+    }
+
+    private fun collectTodayMatchesPool(sport: SportMode): List<FootballMatch> {
+        val allSlug = SupportedLeagues.allChipFor(sport).slug
+        val fromAllToday = inMemoryDayCache[dayCacheKey(sport, allSlug, DateFilterOption.TODAY)]?.matches.orEmpty()
+        val fromCurrentState = if (_matchesState.value.selectedSport == sport) {
+            _matchesState.value.matchesByDate[DateFilterOption.TODAY].orEmpty()
+        } else {
+            emptyList()
+        }
+        return (fromAllToday + fromCurrentState).distinctBy { it.id }
+    }
+
+    private fun refreshDailyRadarFromTodayPool(sport: SportMode) {
+        if (_selectedSport.value != sport) return
+        val pool = collectTodayMatchesPool(sport)
+        val radar = computeDailyRadarTrends(pool, maxItems = 5)
+        _predictorState.update {
+            it.copy(
+                dailyRadarTrends = radar,
+                isLoadingDailyRadar = if (radar.isNotEmpty()) false else it.isLoadingDailyRadar
+            )
+        }
+    }
+
+    fun refreshDailyRadar(forceRefresh: Boolean = false) {
+        val sport = _selectedSport.value
+        val existingPool = collectTodayMatchesPool(sport)
+        if (!forceRefresh && existingPool.isNotEmpty()) {
+            refreshDailyRadarFromTodayPool(sport)
+            return
+        }
+        if (dailyRadarJob?.isActive == true && !forceRefresh) return
+        dailyRadarJob?.cancel()
+        dailyRadarJob = viewModelScope.launch(Dispatchers.IO + safeCoroutineHandler) {
+            _predictorState.update { it.copy(isLoadingDailyRadar = true) }
+            try {
+                val allSlug = SupportedLeagues.allChipFor(sport).slug
+                val fetched = if (sport == SportMode.AMERICAN_FOOTBALL) {
+                    americanRepository.fetchMatches(allSlug, DateFilterOption.TODAY)
+                } else {
+                    repository.fetchMatches(allSlug, DateFilterOption.TODAY)
+                }
+                if (fetched.isNotEmpty()) {
+                    storeDayInMemory(sport, allSlug, DateFilterOption.TODAY, fetched, nowTimeString())
+                }
+                refreshDailyRadarFromTodayPool(sport)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Daily radar refresh skipped: ${e.message}")
+            } finally {
+                _predictorState.update { it.copy(isLoadingDailyRadar = false) }
+            }
+        }
+    }
+
     private fun storeDayInMemory(
         sport: SportMode,
         leagueSlug: String,
@@ -650,6 +734,7 @@ class FootballViewModel(
             fetchedAtMs = System.currentTimeMillis(),
             updatedText = updatedText
         )
+        recordPreMatchTrends(matches)
         if (_selectedSport.value == sport) {
             _matchesState.update { state ->
                 val isSameLeague = state.selectedLeagueSlug == leagueSlug
@@ -671,6 +756,9 @@ class FootballViewModel(
                     loadingDates = if (isSameLeague) state.loadingDates - dateOption else state.loadingDates,
                     errorByDate = if (isSameLeague) state.errorByDate - dateOption else state.errorByDate
                 )
+            }
+            if (dateOption == DateFilterOption.TODAY) {
+                refreshDailyRadarFromTodayPool(sport)
             }
         }
     }
@@ -720,6 +808,17 @@ class FootballViewModel(
                 }
                 syncBackgroundAlertService(prefs)
                 evaluatePollingState()
+            }
+        }
+        launchSafe {
+            preMatchTrendRepository.savedTrendsFlow.collect { savedMap ->
+                latestSavedPreMatchTrends = savedMap
+                _matchesState.update { it.copy(savedPreMatchTrends = savedMap) }
+                _predictorState.update { it.copy(savedPreMatchTrends = savedMap) }
+                _detailState.update { state ->
+                    val mid = state.match?.id
+                    if (mid != null) state.copy(savedPreMatchTrend = savedMap[mid]) else state
+                }
             }
         }
         launchSafe {
@@ -995,6 +1094,7 @@ class FootballViewModel(
                 }
             }
             ROUTE_PREDICTOR -> {
+                refreshDailyRadar(forceRefresh = false)
                 if ((_predictorState.value.selectedSport != activeSport || _predictorState.value.teams.isEmpty()) &&
                     predictorJob?.isActive != true
                 ) {
@@ -1146,6 +1246,7 @@ class FootballViewModel(
                 errorMessage = null
             )
         }
+        val radarForSport = computeDailyRadarTrends(collectTodayMatchesPool(sport), maxItems = 5)
         _predictorState.update {
             it.copy(
                 selectedSport = sport,
@@ -1153,6 +1254,8 @@ class FootballViewModel(
                 selectedLeagueSlug = defaultLeagueSlug,
                 teams = emptyList(),
                 homeTeam = null,
+                dailyRadarTrends = radarForSport,
+                isLoadingDailyRadar = false,
                 awayTeam = null,
                 simulatedMatch = null,
                 aiState = AiAnalysisUiState.Idle,
@@ -2472,6 +2575,7 @@ class FootballViewModel(
             match
         }
 
+        recordPreMatchTrends(listOf(initialMatch))
         _detailState.value = MatchDetailUiState(
             match = initialMatch,
             isLoading = !hasFreshPrefetch,
@@ -2486,7 +2590,8 @@ class FootballViewModel(
             whatIfState = WhatIfUiState.Idle,
             activeWhatIfScenario = "",
             liveTacticalState = LiveTacticalUiState.Idle,
-            preMatchScenariosState = PreMatchScenariosUiState.Idle
+            preMatchScenariosState = PreMatchScenariosUiState.Idle,
+            savedPreMatchTrend = latestSavedPreMatchTrends[initialMatch.id]
         )
         launchSafe {
             val cachedAi = aiCacheRepository.loadFreshAiAnalysis(match.id)
@@ -2692,6 +2797,7 @@ class FootballViewModel(
     }
 
     private fun syncSingleMatchAcrossLists(updated: FootballMatch) {
+        recordPreMatchTrends(listOf(updated))
         _matchesState.update { state ->
             val inMain = state.matches.any { it.id == updated.id }
             val inSearch = state.upcomingSearchMatches.any { it.id == updated.id }

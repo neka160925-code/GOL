@@ -128,7 +128,7 @@ fun MatchAiQuickAssistantCard(
                 )
                 MatchStatus.POST -> listOf(
                     "¿Cuál fue la clave táctica?",
-                    "¿Se cumplió el xG esperado?",
+                    "¿Se cumplieron las tendencias estadísticas?",
                     "¿Quién fue el jugador decisivo?"
                 )
                 MatchStatus.PRE -> listOf(
@@ -1107,7 +1107,7 @@ private fun WhatIfSimulationResultView(
 
             Text(
                 text = buildString {
-                    append(if (isAmerican) "Puntos esperados: " else "xG recalculado: ")
+                    append(if (isAmerican) "Puntos esperados: " else "Goles proyectados: ")
                     append(String.format(Locale.US, "%.2f", result.expectedHomeScore))
                     append(" - ")
                     append(String.format(Locale.US, "%.2f", result.expectedAwayScore))

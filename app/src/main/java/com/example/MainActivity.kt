@@ -467,6 +467,13 @@ fun GolMetricsApp(
                                 onAnalyzeWithAi = viewModel::analyzeSimulatedMatchWithAi,
                                 onOpenAccuracyHistory = {
                                     navController.navigate(ROUTE_ACCURACY)
+                                },
+                                onMatchClick = { match ->
+                                    viewModel.openMatchDetail(match)
+                                    navController.navigate(ROUTE_MATCH_DETAIL)
+                                },
+                                onRefreshDailyRadar = {
+                                    viewModel.refreshDailyRadar(forceRefresh = true)
                                 }
                             )
                         }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -85,6 +86,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -123,12 +125,16 @@ import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.SupportedLeagues
 import com.example.data.latestLiveGoalHighlight
+import com.example.data.local.SavedPreMatchTrend
+import com.example.data.normalizeSearchText
 import com.example.data.separatedCardHighlights
 import com.example.notifications.ReminderActionResult
 import com.example.ui.components.MatchQuickPreviewBottomSheet
 import com.example.ui.components.MatchesListShimmerSkeleton
+import com.example.ui.components.PostMatchTrendVerificationBadge
 import com.example.ui.components.ShimmerBlock
 import com.example.ui.components.TeamCrest
+import com.example.ui.components.evaluateSavedPreMatchTrend
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
@@ -144,6 +150,8 @@ import com.example.ui.theme.glassCardBorderBrush
 import com.example.ui.theme.glassSurfaceBrush
 import com.example.viewmodel.MatchStatusFilter
 import com.example.viewmodel.MatchesUiState
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -160,7 +168,7 @@ private data class LeagueMatchGroup(
     val matches: List<FootballMatch>
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun MatchesScreen(
     uiState: MatchesUiState,
@@ -219,7 +227,35 @@ fun MatchesScreen(
 
     var pendingBellMatch by remember { mutableStateOf<FootballMatch?>(null) }
     var isSearchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchInput by rememberSaveable { mutableStateOf(uiState.searchQuery) }
+    var debouncedQuery by rememberSaveable { mutableStateOf(uiState.searchQuery) }
     var quickPreviewMatchId by remember { mutableStateOf<String?>(null) }
+    val latestOnSearchChange by rememberUpdatedState(onSearchChange)
+
+    // Separa el texto inmediato (searchInput) del filtrado real (debouncedQuery) con debounce de 250ms
+    LaunchedEffect(Unit) {
+        snapshotFlow { searchInput }
+            .debounce(250L)
+            .distinctUntilChanged()
+            .collect { settled ->
+                debouncedQuery = settled
+                latestOnSearchChange(settled)
+            }
+    }
+
+    // Si el ViewModel limpia la búsqueda al cambiar de deporte/liga, sincroniza el campo local
+    LaunchedEffect(uiState.searchQuery) {
+        if (uiState.searchQuery.isEmpty() && debouncedQuery.isNotEmpty() && searchInput == debouncedQuery) {
+            searchInput = ""
+            debouncedQuery = ""
+        }
+    }
+
+    fun clearSearchImmediately() {
+        searchInput = ""
+        debouncedQuery = ""
+        onSearchChange("")
+    }
 
     fun executeBellToggle(match: FootballMatch) {
         val result = onToggleMatchPreAlert(match)
@@ -393,8 +429,8 @@ fun MatchesScreen(
                     IconButton(
                         onClick = {
                             isSearchExpanded = !isSearchExpanded
-                            if (!isSearchExpanded && uiState.searchQuery.isNotEmpty()) {
-                                onSearchChange("")
+                            if (!isSearchExpanded && (searchInput.isNotEmpty() || uiState.searchQuery.isNotEmpty())) {
+                                clearSearchImmediately()
                             }
                         },
                         modifier = Modifier
@@ -402,13 +438,13 @@ fun MatchesScreen(
                             .testTag("matches_toggle_search_btn")
                     ) {
                         Icon(
-                            imageVector = if (isSearchExpanded || uiState.searchQuery.isNotEmpty()) {
+                            imageVector = if (isSearchExpanded || searchInput.isNotEmpty()) {
                                 Icons.Default.Close
                             } else {
                                 Icons.Default.Search
                             },
                             contentDescription = "Buscar equipo o liga",
-                            tint = if (isSearchExpanded || uiState.searchQuery.isNotEmpty()) {
+                            tint = if (isSearchExpanded || searchInput.isNotEmpty()) {
                                 TurfEmerald
                             } else {
                                 TacticalCyan
@@ -547,9 +583,9 @@ fun MatchesScreen(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
 
-            // Global Instant SearchBar (filters Ayer, Hoy y Mañana across all competitions)
+            // Global Instant SearchBar (zero-lag local searchInput + 250ms debounced filtering)
             val focusManager = LocalFocusManager.current
-            AnimatedVisibility(visible = isSearchExpanded || uiState.searchQuery.isNotEmpty()) {
+            AnimatedVisibility(visible = isSearchExpanded || searchInput.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -557,8 +593,8 @@ fun MatchesScreen(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     OutlinedTextField(
-                        value = uiState.searchQuery,
-                        onValueChange = onSearchChange,
+                        value = searchInput,
+                        onValueChange = { searchInput = it },
                         placeholder = {
                             Text(
                                 text = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
@@ -579,9 +615,9 @@ fun MatchesScreen(
                             )
                         },
                         trailingIcon = {
-                            if (uiState.searchQuery.isNotEmpty()) {
+                            if (searchInput.isNotEmpty()) {
                                 IconButton(
-                                    onClick = { onSearchChange("") },
+                                    onClick = { clearSearchImmediately() },
                                     modifier = Modifier.testTag("matches_clear_search_btn")
                                 ) {
                                     Icon(
@@ -659,10 +695,14 @@ fun MatchesScreen(
             }
 
             val isUsingQuickDayPager = uiState.selectedDateOption in PAGER_QUICK_DAYS
+            val isDebouncedSearchActive by remember {
+                derivedStateOf { normalizeSearchText(debouncedQuery).isNotEmpty() }
+            }
 
-            if (uiState.isGlobalSearchActive) {
+            if (isDebouncedSearchActive) {
                 GlobalSearchResultsContent(
                     uiState = uiState,
+                    debouncedQuery = debouncedQuery,
                     onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
                     onToggleMatchFavorite = ::toggleMatchFavoriteDiscreet,
                     onTogglePinLeague = ::togglePinLeagueWithFeedback,
@@ -672,7 +712,7 @@ fun MatchesScreen(
                         onOpenQuickPreview(match)
                     },
                     onClearSearch = {
-                        onSearchChange("")
+                        clearSearchImmediately()
                         isSearchExpanded = false
                     },
                     modifier = Modifier
@@ -693,6 +733,7 @@ fun MatchesScreen(
                     MatchesDayPageContent(
                         uiState = uiState,
                         pageDate = pageDate,
+                        debouncedQuery = debouncedQuery,
                         onRefresh = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onRefresh()
@@ -716,6 +757,7 @@ fun MatchesScreen(
                     MatchesDayPageContent(
                         uiState = uiState,
                         pageDate = uiState.selectedDateOption,
+                        debouncedQuery = debouncedQuery,
                         onRefresh = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onRefresh()
@@ -740,6 +782,7 @@ fun MatchesScreen(
                 favoriteTeamIds = uiState.favoriteTeamIds,
                 isReminderScheduled = quickPreviewMatch.id in uiState.scheduledAlertMatchIds,
                 isLoadingRecentForm = uiState.loadingQuickPreviewMatchId == quickPreviewMatch.id,
+                savedPreMatchTrend = uiState.savedPreMatchTrends[quickPreviewMatch.id],
                 onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
                 onBellClick = { handleBellClick(quickPreviewMatch) },
                 onEnterMatch = {
@@ -765,6 +808,7 @@ fun MatchesScreen(
 private fun MatchesDayPageContent(
     uiState: MatchesUiState,
     pageDate: DateFilterOption,
+    debouncedQuery: String,
     onRefresh: () -> Unit,
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
     onToggleMatchFavorite: (FootballMatch) -> Unit,
@@ -776,76 +820,84 @@ private fun MatchesDayPageContent(
     val isPageLoading = uiState.isDateLoading(pageDate)
     val pageError = uiState.errorFor(pageDate)
     val pageRawMatches = uiState.rawMatchesFor(pageDate)
-    val pageFilteredMatches = remember(
-        pageRawMatches,
-        pageDate,
-        uiState.selectedSport,
-        uiState.selectedLeagueCategory,
-        uiState.selectedLeagueSlug,
-        uiState.selectedStatusFilter,
-        uiState.searchQuery,
-        uiState.favoriteTeamIds,
-        uiState.favoriteLeagueSlugs
-    ) {
-        uiState.filteredMatchesFor(pageDate)
+    val currentUiState by rememberUpdatedState(uiState)
+    val currentDebouncedQuery by rememberUpdatedState(debouncedQuery)
+
+    val pageFilteredMatches by remember(pageDate) {
+        derivedStateOf {
+            currentUiState.filteredMatchesFor(pageDate, queryOverride = currentDebouncedQuery)
+        }
     }
 
-    val isSearchActive = uiState.searchQuery.trim().length >= 2
+    val isSearchActive by remember {
+        derivedStateOf { normalizeSearchText(currentDebouncedQuery).length >= 2 }
+    }
     val hasSearchExtras = isSearchActive && pageDate == uiState.selectedDateOption && (
         uiState.searchMatchedTeams.isNotEmpty() ||
             uiState.extraSearchUpcomingMatches.isNotEmpty() ||
             uiState.isSearchingMatchesAndTeams
         )
 
-    val favoriteMatchesForDay = remember(pageFilteredMatches, uiState.favoriteTeamIds) {
-        if (uiState.favoriteTeamIds.isEmpty()) emptyList()
-        else pageFilteredMatches
-            .filter { it.homeTeam.id in uiState.favoriteTeamIds || it.awayTeam.id in uiState.favoriteTeamIds }
-            .distinctBy {
-                it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
-            }
-            .sortedWith(
-                compareBy<FootballMatch>(
-                    {
-                        when (it.status) {
-                            MatchStatus.LIVE -> 0
-                            MatchStatus.PRE -> 1
-                            MatchStatus.POST -> 2
-                        }
-                    },
-                    { it.dateEpochMs },
-                    { it.homeTeam.shortName }
+    val favoriteMatchesForDay by remember(pageDate) {
+        derivedStateOf {
+            val favTeams = currentUiState.favoriteTeamIds
+            if (favTeams.isEmpty()) emptyList()
+            else pageFilteredMatches
+                .filter { it.homeTeam.id in favTeams || it.awayTeam.id in favTeams }
+                .distinctBy {
+                    it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
+                }
+                .sortedWith(
+                    compareBy<FootballMatch>(
+                        {
+                            when (it.status) {
+                                MatchStatus.LIVE -> 0
+                                MatchStatus.PRE -> 1
+                                MatchStatus.POST -> 2
+                            }
+                        },
+                        { it.dateEpochMs },
+                        { it.homeTeam.shortName }
+                    )
                 )
-            )
+        }
     }
 
     val isTodayPriorityMode = pageDate == DateFilterOption.TODAY
-    val activeAndUpcomingMatches = remember(pageFilteredMatches, isTodayPriorityMode) {
-        if (isTodayPriorityMode) {
-            pageFilteredMatches.filter { it.status != MatchStatus.POST }
-        } else {
-            pageFilteredMatches
+    val activeAndUpcomingMatches by remember(isTodayPriorityMode) {
+        derivedStateOf {
+            if (isTodayPriorityMode) {
+                pageFilteredMatches.filter { it.status != MatchStatus.POST }
+            } else {
+                pageFilteredMatches
+            }
         }
     }
-    val finishedTodayMatches = remember(pageFilteredMatches, isTodayPriorityMode) {
-        if (isTodayPriorityMode) {
-            pageFilteredMatches.filter { it.status == MatchStatus.POST }
-        } else {
-            emptyList()
+    val finishedTodayMatches by remember(isTodayPriorityMode) {
+        derivedStateOf {
+            if (isTodayPriorityMode) {
+                pageFilteredMatches.filter { it.status == MatchStatus.POST }
+            } else {
+                emptyList()
+            }
         }
     }
 
-    val groupedLeagues = remember(activeAndUpcomingMatches, uiState.favoriteLeagueSlugs) {
-        buildLeagueGroups(
-            matches = activeAndUpcomingMatches,
-            favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
-        )
+    val groupedLeagues by remember(pageDate) {
+        derivedStateOf {
+            buildLeagueGroups(
+                matches = activeAndUpcomingMatches,
+                favoriteLeagueSlugs = currentUiState.favoriteLeagueSlugs
+            )
+        }
     }
-    val finishedTodayGroups = remember(finishedTodayMatches, uiState.favoriteLeagueSlugs) {
-        buildLeagueGroups(
-            matches = finishedTodayMatches,
-            favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
-        )
+    val finishedTodayGroups by remember(pageDate) {
+        derivedStateOf {
+            buildLeagueGroups(
+                matches = finishedTodayMatches,
+                favoriteLeagueSlugs = currentUiState.favoriteLeagueSlugs
+            )
+        }
     }
 
     val emptySportIcon = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
@@ -953,40 +1005,46 @@ private fun MatchesDayPageContent(
                         .fillMaxSize()
                         .testTag("matches_league_list_${pageDate.name}"),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
+                    val emittedMatchIds = mutableSetOf<String>()
+
                     if (isSearchActive && (uiState.isSearchingMatchesAndTeams || uiState.searchMatchedTeams.isNotEmpty())) {
                         item(key = "search_clubs_strip", contentType = "search_clubs_strip") {
-                            SearchClubsFavoriteStrip(
-                                query = uiState.searchQuery.trim(),
-                                clubs = uiState.searchMatchedTeams,
-                                favoriteTeamIds = uiState.favoriteTeamIds,
-                                isSearching = uiState.isSearchingMatchesAndTeams,
-                                onToggleFavoriteTeam = onToggleFavoriteTeam
-                            )
+                            Box(modifier = Modifier.padding(bottom = 10.dp)) {
+                                SearchClubsFavoriteStrip(
+                                    query = debouncedQuery.trim(),
+                                    clubs = uiState.searchMatchedTeams,
+                                    favoriteTeamIds = uiState.favoriteTeamIds,
+                                    isSearching = uiState.isSearchingMatchesAndTeams,
+                                    onToggleFavoriteTeam = onToggleFavoriteTeam
+                                )
+                            }
                         }
                     }
 
                     if (favoriteMatchesForDay.isNotEmpty()) {
                         item(key = "my_teams_today_card_${pageDate.name}", contentType = "my_teams_today_card") {
-                            FavoriteTeamsTodayCard(
-                                dayLabel = pageDate.label,
-                                matches = favoriteMatchesForDay,
-                                favoriteTeamIds = uiState.favoriteTeamIds,
-                                onToggleMatchFavorite = onToggleMatchFavorite,
-                                onMatchRowClick = onMatchRowClick
-                            )
+                            Box(modifier = Modifier.padding(bottom = 10.dp)) {
+                                FavoriteTeamsTodayCard(
+                                    dayLabel = pageDate.label,
+                                    matches = favoriteMatchesForDay,
+                                    favoriteTeamIds = uiState.favoriteTeamIds,
+                                    savedPreMatchTrends = uiState.savedPreMatchTrends,
+                                    onToggleMatchFavorite = onToggleMatchFavorite,
+                                    onMatchRowClick = onMatchRowClick
+                                )
+                            }
                         }
                     }
 
-                    items(
-                        items = groupedLeagues,
-                        key = { "league_group_${pageDate.name}_${it.leagueSlug}" },
-                        contentType = { "league_group_card" }
-                    ) { group ->
-                        LeagueGroupCard(
+                    groupedLeagues.forEach { group ->
+                        leagueGroupMatchItems(
                             group = group,
+                            headerKey = "league_hdr_${pageDate.name}_${group.leagueSlug}",
+                            emittedMatchIds = emittedMatchIds,
                             favoriteTeamIds = uiState.favoriteTeamIds,
+                            savedPreMatchTrends = uiState.savedPreMatchTrends,
                             onToggleMatchFavorite = onToggleMatchFavorite,
                             onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
                             onMatchRowClick = onMatchRowClick
@@ -998,16 +1056,17 @@ private fun MatchesDayPageContent(
                             key = "finished_matches_section_header_${pageDate.name}",
                             contentType = "finished_matches_header"
                         ) {
-                            FinishedMatchesSectionHeader(count = finishedTodayMatches.size)
+                            Box(modifier = Modifier.padding(bottom = 8.dp)) {
+                                FinishedMatchesSectionHeader(count = finishedTodayMatches.size)
+                            }
                         }
-                        items(
-                            items = finishedTodayGroups,
-                            key = { "league_group_finished_${pageDate.name}_${it.leagueSlug}" },
-                            contentType = { "league_group_card" }
-                        ) { group ->
-                            LeagueGroupCard(
+                        finishedTodayGroups.forEach { group ->
+                            leagueGroupMatchItems(
                                 group = group,
+                                headerKey = "league_hdr_fin_${pageDate.name}_${group.leagueSlug}",
+                                emittedMatchIds = emittedMatchIds,
                                 favoriteTeamIds = uiState.favoriteTeamIds,
+                                savedPreMatchTrends = uiState.savedPreMatchTrends,
                                 onToggleMatchFavorite = onToggleMatchFavorite,
                                 onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
                                 onMatchRowClick = onMatchRowClick
@@ -1020,14 +1079,13 @@ private fun MatchesDayPageContent(
                             matches = uiState.extraSearchUpcomingMatches,
                             favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
                         )
-                        items(
-                            items = searchUpcomingGroups,
-                            key = { "search_upcoming_${it.leagueSlug}" },
-                            contentType = { "league_group_card" }
-                        ) { group ->
-                            LeagueGroupCard(
+                        searchUpcomingGroups.forEach { group ->
+                            leagueGroupMatchItems(
                                 group = group,
+                                headerKey = "search_upcoming_hdr_${group.leagueSlug}",
+                                emittedMatchIds = emittedMatchIds,
                                 favoriteTeamIds = uiState.favoriteTeamIds,
+                                savedPreMatchTrends = uiState.savedPreMatchTrends,
                                 onToggleMatchFavorite = onToggleMatchFavorite,
                                 onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
                                 onMatchRowClick = onMatchRowClick,
@@ -1044,6 +1102,7 @@ private fun MatchesDayPageContent(
 @Composable
 private fun GlobalSearchResultsContent(
     uiState: MatchesUiState,
+    debouncedQuery: String,
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
     onToggleMatchFavorite: (FootballMatch) -> Unit,
     onTogglePinLeague: (String) -> Unit,
@@ -1051,20 +1110,17 @@ private fun GlobalSearchResultsContent(
     onClearSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val query = uiState.searchQuery.trim()
-    val daySections = remember(
-        query,
-        uiState.globalSearchMatchesByDate,
-        uiState.matchesByDate,
-        uiState.matches,
-        uiState.upcomingSearchMatches,
-        uiState.favoriteTeamIds,
-        uiState.favoriteLeagueSlugs
-    ) {
-        uiState.globalSearchSections()
+    val currentUiState by rememberUpdatedState(uiState)
+    val currentDebouncedQuery by rememberUpdatedState(debouncedQuery)
+    val query = debouncedQuery.trim()
+
+    val daySections by remember {
+        derivedStateOf {
+            currentUiState.globalSearchSections(queryOverride = currentDebouncedQuery)
+        }
     }
-    val totalMatchesCount = remember(daySections) {
-        daySections.sumOf { it.second.size }
+    val totalMatchesCount by remember {
+        derivedStateOf { daySections.sumOf { it.second.size } }
     }
 
     if (daySections.isEmpty() && !uiState.isLoadingGlobalSearchDays && !uiState.isSearchingMatchesAndTeams && uiState.searchMatchedTeams.isEmpty()) {
@@ -1113,14 +1169,18 @@ private fun GlobalSearchResultsContent(
             .fillMaxSize()
             .testTag("global_search_results_list"),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
+        val emittedMatchIds = mutableSetOf<String>()
+
         item(key = "global_search_summary_banner", contentType = "global_search_summary") {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = CarbonElevated.copy(alpha = 0.85f),
                 border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -1163,13 +1223,15 @@ private fun GlobalSearchResultsContent(
 
         if (query.length >= 2 && (uiState.isSearchingMatchesAndTeams || uiState.searchMatchedTeams.isNotEmpty())) {
             item(key = "global_search_clubs_strip", contentType = "search_clubs_strip") {
-                SearchClubsFavoriteStrip(
-                    query = query,
-                    clubs = uiState.searchMatchedTeams,
-                    favoriteTeamIds = uiState.favoriteTeamIds,
-                    isSearching = uiState.isSearchingMatchesAndTeams,
-                    onToggleFavoriteTeam = onToggleFavoriteTeam
-                )
+                Box(modifier = Modifier.padding(bottom = 10.dp)) {
+                    SearchClubsFavoriteStrip(
+                        query = query,
+                        clubs = uiState.searchMatchedTeams,
+                        favoriteTeamIds = uiState.favoriteTeamIds,
+                        isSearching = uiState.isSearchingMatchesAndTeams,
+                        onToggleFavoriteTeam = onToggleFavoriteTeam
+                    )
+                }
             }
         }
 
@@ -1191,7 +1253,7 @@ private fun GlobalSearchResultsContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp, bottom = 2.dp, start = 4.dp, end = 4.dp),
+                        .padding(top = 4.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -1222,14 +1284,13 @@ private fun GlobalSearchResultsContent(
                 matches = dayMatches,
                 favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
             )
-            items(
-                items = leagueGroups,
-                key = { "global_${dayOption.name}_${it.leagueSlug}" },
-                contentType = { "league_group_card" }
-            ) { group ->
-                LeagueGroupCard(
+            leagueGroups.forEach { group ->
+                leagueGroupMatchItems(
                     group = group,
+                    headerKey = "global_hdr_${dayOption.name}_${group.leagueSlug}",
+                    emittedMatchIds = emittedMatchIds,
                     favoriteTeamIds = uiState.favoriteTeamIds,
+                    savedPreMatchTrends = uiState.savedPreMatchTrends,
                     onToggleMatchFavorite = onToggleMatchFavorite,
                     onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
                     onMatchRowClick = onMatchRowClick,
@@ -1755,6 +1816,7 @@ private fun FavoriteTeamsTodayCard(
     dayLabel: String,
     matches: List<FootballMatch>,
     favoriteTeamIds: Set<String>,
+    savedPreMatchTrends: Map<String, SavedPreMatchTrend>,
     onToggleMatchFavorite: (FootballMatch) -> Unit,
     onMatchRowClick: (FootballMatch) -> Unit
 ) {
@@ -1844,6 +1906,7 @@ private fun FavoriteTeamsTodayCard(
                 CompactSofascoreMatchRow(
                     match = match,
                     favoriteTeamIds = favoriteTeamIds,
+                    savedPreMatchTrend = savedPreMatchTrends[match.id],
                     showLeagueBadge = true,
                     onToggleMatchFavorite = { onToggleMatchFavorite(match) },
                     onClick = { onMatchRowClick(match) }
@@ -1943,13 +2006,99 @@ private fun InlineFinishedSubheader(modifier: Modifier = Modifier) {
     }
 }
 
-@Composable
-private fun LeagueGroupCard(
+/**
+ * Emite una liga en LazyColumn con su encabezado y cada encuentro como item individual
+ * con clave única estable `key = { match.id }` para eliminar lag y recomposiciones pesadas.
+ */
+private fun LazyListScope.leagueGroupMatchItems(
     group: LeagueMatchGroup,
+    headerKey: String,
+    emittedMatchIds: MutableSet<String>,
     favoriteTeamIds: Set<String>,
+    savedPreMatchTrends: Map<String, SavedPreMatchTrend>,
     onToggleMatchFavorite: (FootballMatch) -> Unit,
     onTogglePinLeague: () -> Unit,
     onMatchRowClick: (FootballMatch) -> Unit,
+    subtitleOverride: String? = null
+) {
+    val uniqueMatches = group.matches.filter { m ->
+        val stableId = m.id.ifBlank { "${m.leagueSlug}_${m.homeTeam.id}_${m.awayTeam.id}_${m.dateEpochMs}" }
+        emittedMatchIds.add(stableId)
+    }
+    if (uniqueMatches.isEmpty()) return
+
+    val hasLive = uniqueMatches.any { it.status == MatchStatus.LIVE }
+    val cardAccent = when {
+        group.isPinned -> AmberGold
+        hasLive -> LiveCrimson
+        else -> TacticalCyan
+    }
+    val borderAlpha = if (group.isPinned) 0.55f else if (hasLive) 0.45f else 0.28f
+    val hasActiveOrUpcoming = uniqueMatches.any { it.status != MatchStatus.POST }
+
+    item(key = headerKey, contentType = "league_group_header") {
+        LeagueGroupHeaderBar(
+            group = group,
+            matchCount = uniqueMatches.size,
+            cardAccent = cardAccent,
+            borderAlpha = borderAlpha,
+            onTogglePinLeague = onTogglePinLeague,
+            subtitleOverride = subtitleOverride
+        )
+    }
+
+    itemsIndexed(
+        items = uniqueMatches,
+        key = { _, match ->
+            match.id.ifBlank { "${match.leagueSlug}_${match.homeTeam.id}_${match.awayTeam.id}_${match.dateEpochMs}" }
+        },
+        contentType = { _, _ -> "compact_match_row" }
+    ) { index, match ->
+        val isLast = index == uniqueMatches.lastIndex
+        val prevMatch = uniqueMatches.getOrNull(index - 1)
+        val showInlineFinished = hasActiveOrUpcoming &&
+            match.status == MatchStatus.POST &&
+            (prevMatch == null || prevMatch.status != MatchStatus.POST)
+        val rowShape = if (isLast) {
+            RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
+        } else {
+            RoundedCornerShape(0.dp)
+        }
+        Surface(
+            shape = rowShape,
+            color = GlassSurface,
+            border = BorderStroke(
+                width = 0.75.dp,
+                color = cardAccent.copy(alpha = borderAlpha * 0.72f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = if (isLast) 10.dp else 0.dp)
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (showInlineFinished) {
+                    InlineFinishedSubheader(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+                CompactSofascoreMatchRow(
+                    match = match,
+                    favoriteTeamIds = favoriteTeamIds,
+                    savedPreMatchTrend = savedPreMatchTrends[match.id],
+                    showLeagueBadge = false,
+                    onToggleMatchFavorite = { onToggleMatchFavorite(match) },
+                    onClick = { onMatchRowClick(match) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeagueGroupHeaderBar(
+    group: LeagueMatchGroup,
+    matchCount: Int,
+    cardAccent: Color,
+    borderAlpha: Float,
+    onTogglePinLeague: () -> Unit,
     subtitleOverride: String? = null
 ) {
     val leagueIcon = when {
@@ -1958,147 +2107,104 @@ private fun LeagueGroupCard(
         group.leagueInfo.category == LeagueCategory.NATIONAL_TEAMS -> Icons.Default.Public
         else -> Icons.Default.SportsSoccer
     }
-    val hasLive = group.matches.any { it.status == MatchStatus.LIVE }
-    val cardAccent = when {
-        group.isPinned -> AmberGold
-        hasLive -> LiveCrimson
-        else -> TacticalCyan
-    }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = GlassSurface,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        color = CarbonElevated.copy(alpha = 0.88f),
         border = BorderStroke(
             width = 1.dp,
-            brush = glassCardBorderBrush(
-                accent = cardAccent,
-                alpha = if (group.isPinned) 0.55f else if (hasLive) 0.45f else 0.28f
-            )
+            brush = glassCardBorderBrush(accent = cardAccent, alpha = borderAlpha)
         ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("league_group_card_${group.leagueSlug}")
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(glassSurfaceBrush(topHighlightAlpha = 0.05f))
+                .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Competition Header
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(CarbonElevated.copy(alpha = 0.72f))
-                    .padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = PitchObsidian.copy(alpha = 0.85f),
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (group.isPinned) AmberGold.copy(alpha = 0.55f) else TacticalCyan.copy(alpha = 0.36f)
+                    ),
+                    modifier = Modifier.size(30.dp)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = PitchObsidian.copy(alpha = 0.85f),
-                        border = BorderStroke(
-                            0.75.dp,
-                            if (group.isPinned) AmberGold.copy(alpha = 0.55f) else TacticalCyan.copy(alpha = 0.36f)
-                        ),
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = leagueIcon,
-                                contentDescription = null,
-                                tint = if (group.isPinned) AmberGold else TacticalCyan,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
-                    }
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = group.leagueInfo.name,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val regionText = subtitleOverride
-                            ?: group.leagueInfo.region.ifBlank { "Competición" }
-                        Text(
-                            text = "$regionText • ${group.matches.size} ${if (group.matches.size == 1) "partido" else "partidos"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = leagueIcon,
+                            contentDescription = null,
+                            tint = if (group.isPinned) AmberGold else TacticalCyan,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
 
-                // '⭐ Fijar liga' Button
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (group.isPinned) AmberGold.copy(alpha = 0.16f) else PitchObsidian.copy(alpha = 0.65f),
-                    border = BorderStroke(
-                        0.75.dp,
-                        if (group.isPinned) AmberGold.copy(alpha = 0.72f) else BorderSubtle
-                    ),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(999.dp))
-                        .clickable(onClick = onTogglePinLeague)
-                        .testTag("pin_league_${group.leagueSlug}")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (group.isPinned) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            contentDescription = if (group.isPinned) {
-                                "Quitar liga fijada ${group.leagueInfo.name}"
-                            } else {
-                                "Fijar liga ${group.leagueInfo.name}"
-                            },
-                            tint = if (group.isPinned) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = if (group.isPinned) "Fijada" else "Fijar liga",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (group.isPinned) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = group.leagueInfo.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val regionText = subtitleOverride
+                        ?: group.leagueInfo.region.ifBlank { "Competición" }
+                    Text(
+                        text = "$regionText • $matchCount ${if (matchCount == 1) "partido" else "partidos"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
-            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.65f))
-
-            // Clean, noise-free Sofascore Pro Match Rows inside this League Card
-            val hasActiveOrUpcoming = group.matches.any { it.status != MatchStatus.POST }
-            group.matches.forEachIndexed { index, match ->
-                val prevMatch = group.matches.getOrNull(index - 1)
-                if (hasActiveOrUpcoming && match.status == MatchStatus.POST && (prevMatch == null || prevMatch.status != MatchStatus.POST)) {
-                    InlineFinishedSubheader(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                }
-                CompactSofascoreMatchRow(
-                    match = match,
-                    favoriteTeamIds = favoriteTeamIds,
-                    showLeagueBadge = false,
-                    onToggleMatchFavorite = { onToggleMatchFavorite(match) },
-                    onClick = { onMatchRowClick(match) }
-                )
-                val nextMatch = group.matches.getOrNull(index + 1)
-                val nextStartsFinished = nextMatch?.status == MatchStatus.POST && match.status != MatchStatus.POST && hasActiveOrUpcoming
-                if (index < group.matches.lastIndex && !nextStartsFinished) {
-                    HorizontalDivider(
-                        color = BorderSubtle.copy(alpha = 0.42f),
-                        modifier = Modifier.padding(horizontal = 14.dp)
+            // '⭐ Fijar liga' Button
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (group.isPinned) AmberGold.copy(alpha = 0.16f) else PitchObsidian.copy(alpha = 0.65f),
+                border = BorderStroke(
+                    0.75.dp,
+                    if (group.isPinned) AmberGold.copy(alpha = 0.72f) else BorderSubtle
+                ),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onTogglePinLeague)
+                    .testTag("pin_league_${group.leagueSlug}")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = if (group.isPinned) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        contentDescription = if (group.isPinned) {
+                            "Quitar liga fijada ${group.leagueInfo.name}"
+                        } else {
+                            "Fijar liga ${group.leagueInfo.name}"
+                        },
+                        tint = if (group.isPinned) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (group.isPinned) "Fijada" else "Fijar liga",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (group.isPinned) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -2114,6 +2220,7 @@ private val LoserSoftGray = Color(0xFF7B8B9E)
 private fun CompactSofascoreMatchRow(
     match: FootballMatch,
     favoriteTeamIds: Set<String>,
+    savedPreMatchTrend: SavedPreMatchTrend? = null,
     showLeagueBadge: Boolean = false,
     onToggleMatchFavorite: () -> Unit,
     onClick: () -> Unit
@@ -2434,15 +2541,26 @@ private fun CompactSofascoreMatchRow(
             }
         }
 
-        // Full-Width Compact Footer: Latest Live Goal OR Team-Separated Scorers + Venue + Broadcast
+        // Full-Width Compact Footer: Post-Match Verification Badge + Latest Live Goal / Scorers + Venue + Broadcast
+        val postVerification = remember(match.id, isPost, hScore, aScore, match.stats, match.events, savedPreMatchTrend) {
+            if (isPost && savedPreMatchTrend != null) {
+                evaluateSavedPreMatchTrend(match, savedPreMatchTrend)
+            } else null
+        }
         val hasHighlights = latestLiveGoal != null || (separatedHighlights?.hasAny == true)
-        if (hasHighlights || rowVenueLabel.isNotBlank() || rowBroadcastLabel.isNotBlank()) {
+        if (postVerification != null || hasHighlights || rowVenueLabel.isNotBlank() || rowBroadcastLabel.isNotBlank()) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 4.dp, end = 10.dp, top = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
+                if (postVerification != null) {
+                    PostMatchTrendVerificationBadge(
+                        result = postVerification,
+                        compact = true
+                    )
+                }
                 if (latestLiveGoal != null) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),

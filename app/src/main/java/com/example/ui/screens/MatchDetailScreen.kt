@@ -109,6 +109,7 @@ import com.example.data.formatBroadcastLabel
 import com.example.data.formatVenueWithOwnership
 import com.example.data.hasConfirmedLineups
 import com.example.data.hasConfirmedStarters
+import com.example.data.hasOfficialEspnXg
 import com.example.data.isInPreMatchLineupWindow
 import com.example.data.LeagueTeamOption
 import com.example.data.LineupPlayer
@@ -122,14 +123,16 @@ import com.example.notifications.ReminderActionResult
 import com.example.ui.components.AiPredictionSection
 import com.example.ui.components.AmericanFootballLinesRow
 import com.example.ui.components.AmericanFootballQuarterTable
-import com.example.ui.components.computeStrongestStatisticalTrend
 import com.example.ui.components.ExpandedMarketsCard
 import com.example.ui.components.FeaturedPlayersCarousel
 import com.example.ui.components.FormBadgesRow
 import com.example.ui.components.HeadToHeadSection
 import com.example.ui.components.HomeAwayMarketTrendsSection
+import java.util.Locale
 import com.example.ui.components.InjuriesAndSuspensionsSection
-import com.example.ui.components.ValueBetCalculatorCard
+import com.example.ui.components.PostMatchTrendVerificationBadge
+import com.example.ui.components.TopStatisticalTrendsCard
+import com.example.ui.components.evaluateSavedPreMatchTrend
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LiveGraphicalGridironScreen
 import com.example.ui.components.LiveGraphicalPitchScreen
@@ -428,6 +431,56 @@ fun MatchDetailScreen(
                 )
             }
 
+            // 1b. Automatic Post-Match Verification Badge (when match is Final & #1 pre-match trend was saved)
+            if (match.status == MatchStatus.POST && uiState.savedPreMatchTrend != null) {
+                val postVerification = evaluateSavedPreMatchTrend(match, uiState.savedPreMatchTrend)
+                if (postVerification != null) {
+                    item(key = "detail_post_match_verification", contentType = "post_match_verification") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = CarbonSurface,
+                            border = BorderStroke(
+                                1.dp,
+                                when (postVerification.outcome) {
+                                    com.example.ui.components.TrendVerificationOutcome.FULFILLED -> TurfEmerald.copy(alpha = 0.65f)
+                                    com.example.ui.components.TrendVerificationOutcome.NOT_FULFILLED -> LiveCrimson.copy(alpha = 0.65f)
+                                    else -> AmberGold.copy(alpha = 0.55f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("detail_post_match_verification_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "Verificación Tendencia #1 Pre-Partido",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    PostMatchTrendVerificationBadge(
+                                        result = postVerification,
+                                        compact = false
+                                    )
+                                }
+                                Text(
+                                    text = postVerification.detailText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // 2. Always accessible Live Graphical Screen at top of En Vivo tab (Pitch for Soccer, 100-Yd Gridiron for NFL/NCAAF)
             if (selectedTab == 0) {
                 item(key = "detail_live_radar", contentType = "detail_live_radar") {
@@ -579,6 +632,12 @@ fun MatchDetailScreen(
                             match = match,
                             scenariosState = uiState.preMatchScenariosState,
                             onGenerateScenarios = onGeneratePreMatchScenarios
+                        )
+                    }
+                    item(key = "detail_tab0_top_trends", contentType = "top_statistical_trends_card") {
+                        TopStatisticalTrendsCard(
+                            match = match,
+                            savedPreMatchTrend = uiState.savedPreMatchTrend
                         )
                     }
                     item(key = "detail_tab0_home_away_splits", contentType = "home_away_trends") {
@@ -805,7 +864,7 @@ fun MatchDetailScreen(
                 }
 
                 3 -> {
-                    // Centro Estadístico Pre-Partido y Mercado + Poisson + Mercados Ampliados + Calculadora +EV + Gemini AI
+                    // Protagonistas: Momios Principales + Tarjeta Verde Top 5 Tendencias Estadísticas + Mercados Ampliados + IA
                     item(key = "detail_tab3_prematch_center", contentType = "prematch_statistical_center") {
                         PreMatchStatisticalCenterCard(
                             match = match,
@@ -813,19 +872,14 @@ fun MatchDetailScreen(
                             onGenerateScenarios = onGeneratePreMatchScenarios
                         )
                     }
-                    item(key = "detail_tab3_poisson", contentType = "poisson_prediction_card") {
-                        PoissonPredictionCard(match = match)
+                    item(key = "detail_tab3_top_trends", contentType = "top_statistical_trends_card") {
+                        TopStatisticalTrendsCard(
+                            match = match,
+                            savedPreMatchTrend = uiState.savedPreMatchTrend
+                        )
                     }
                     item(key = "detail_tab3_expanded", contentType = "expanded_markets_card") {
                         ExpandedMarketsCard(match = match)
-                    }
-                    item(key = "detail_tab3_valuebet", contentType = "value_bet_card") {
-                        ValueBetCalculatorCard(
-                            match = match,
-                            onAddToParlay = { market, odd ->
-                                onAddToParlay(match, market, odd)
-                            }
-                        )
                     }
                     item(key = "detail_tab3_save_actions", contentType = "save_prediction_actions") {
                         Surface(
@@ -2137,17 +2191,6 @@ fun PoissonPredictionCard(match: FootballMatch) {
     ) {
         match.resolveMarketContext()
     }
-    val strongestTrend = remember(
-        match.id,
-        match.marketOdds,
-        match.prediction,
-        match.homeRecentForm,
-        match.awayRecentForm,
-        match.homeStanding,
-        match.awayStanding
-    ) {
-        computeStrongestStatisticalTrend(match)
-    }
     Surface(
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
@@ -2194,13 +2237,18 @@ fun PoissonPredictionCard(match: FootballMatch) {
 
             Spacer(Modifier.height(14.dp))
 
+            val hasOfficialXg = remember(match.stats) { match.hasOfficialEspnXg() }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricPill(
-                    label = if (isAmerican) "Proy. ${match.homeTeam.abbreviation}" else "xG ${match.homeTeam.abbreviation}",
-                    value = if (isAmerican) String.format("%.1f", p.expectedHomeGoals) else String.format("%.2f", p.expectedHomeGoals),
+                    label = when {
+                        isAmerican -> "Proy. ${match.homeTeam.abbreviation}"
+                        hasOfficialXg -> "xG ${match.homeTeam.abbreviation}"
+                        else -> "Goles Proy. ${match.homeTeam.abbreviation}"
+                    },
+                    value = String.format(Locale.US, "%.1f", p.expectedHomeGoals),
                     accent = TurfEmerald,
                     modifier = Modifier.weight(1f)
                 )
@@ -2211,8 +2259,12 @@ fun PoissonPredictionCard(match: FootballMatch) {
                     modifier = Modifier.weight(1f)
                 )
                 MetricPill(
-                    label = if (isAmerican) "Proy. ${match.awayTeam.abbreviation}" else "xG ${match.awayTeam.abbreviation}",
-                    value = if (isAmerican) String.format("%.1f", p.expectedAwayGoals) else String.format("%.2f", p.expectedAwayGoals),
+                    label = when {
+                        isAmerican -> "Proy. ${match.awayTeam.abbreviation}"
+                        hasOfficialXg -> "xG ${match.awayTeam.abbreviation}"
+                        else -> "Goles Proy. ${match.awayTeam.abbreviation}"
+                    },
+                    value = String.format(Locale.US, "%.1f", p.expectedAwayGoals),
                     accent = TacticalCyan,
                     modifier = Modifier.weight(1f)
                 )
@@ -2258,95 +2310,6 @@ fun PoissonPredictionCard(match: FootballMatch) {
                     accent = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-            }
-
-            if (isAmerican || mc.hasRealSpreadFromEspn) {
-                Spacer(Modifier.height(8.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = PitchObsidian.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.35f))
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                        Text(
-                            text = "Spread (${mc.spreadSummaryPair}) · Total (${mc.overLabel}: ${mc.overProbPct}% vs ${mc.underLabel}: ${mc.underProbPct}%)",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = AmberGold
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "${mc.favoriteSpreadRuleText}\n${mc.underdogSpreadRuleText}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
-                color = CarbonElevated
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Text(
-                        text = "Tendencia Estadística: ${strongestTrend.pickLabel} (${strongestTrend.confidencePct}%)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = TurfEmerald
-                    )
-                    if (strongestTrend.reasons.isNotEmpty()) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = strongestTrend.reasons.first(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // Racha Real de Liga Doméstica y Copas (Últimos 5 encuentros)
-            val homeForm = match.homeRecentForm?.takeIf { it.matches.isNotEmpty() }
-            val awayForm = match.awayRecentForm?.takeIf { it.matches.isNotEmpty() }
-            if (homeForm != null || awayForm != null) {
-                Spacer(Modifier.height(10.dp))
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("prediction_card_recent_streak"),
-                    shape = RoundedCornerShape(12.dp),
-                    color = CarbonElevated,
-                    border = BorderStroke(1.dp, BorderSubtle)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Racha Reciente (Últ. 5 • Liga y Copas)",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = TacticalCyan
-                        )
-                        homeForm?.let { hf ->
-                            PredictionTeamRecentFormStrip(
-                                teamName = match.homeTeam.shortName,
-                                form = hf,
-                                accent = TurfEmerald,
-                                isAmerican = isAmerican
-                            )
-                        }
-                        awayForm?.let { af ->
-                            PredictionTeamRecentFormStrip(
-                                teamName = match.awayTeam.shortName,
-                                form = af,
-                                accent = TacticalCyan,
-                                isAmerican = isAmerican
-                            )
-                        }
-                    }
-                }
             }
         }
     }

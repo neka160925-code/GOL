@@ -2321,5 +2321,35 @@ fun FootballMatch.resolveMarketContext(): ResolvedMarketContext {
     )
 }
 
+/**
+ * Normalización ligera para filtrado instantáneo sin acentos ni mayúsculas.
+ * Evita expresiones regulares para cero asignaciones extra por tecla.
+ */
+fun normalizeSearchText(raw: String): String {
+    if (raw.isBlank()) return ""
+    val decomposed = Normalizer.normalize(raw.trim().lowercase(Locale.ROOT), Normalizer.Form.NFD)
+    val sb = StringBuilder(decomposed.length)
+    for (i in 0 until decomposed.length) {
+        val ch = decomposed[i]
+        if (Character.getType(ch) != Character.NON_SPACING_MARK.toInt()) {
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
+}
+
+/**
+ * Indica si ESPN reportó oficialmente la métrica xG (Expected Goals) para este encuentro.
+ * Si es falso, la UI no debe mostrar etiquetas de "xG" estimado.
+ */
+fun FootballMatch.hasOfficialEspnXg(): Boolean =
+    stats.any { s ->
+        val k = s.key.lowercase(Locale.ROOT)
+        val l = s.label.lowercase(Locale.ROOT)
+        (k == "expectedgoals" || k == "xg" || l.contains("expected goals") || l == "xg") &&
+            (s.homeValue > 0f || s.awayValue > 0f)
+    }
+
+
 
 
