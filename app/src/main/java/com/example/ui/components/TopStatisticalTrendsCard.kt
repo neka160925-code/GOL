@@ -67,7 +67,8 @@ data class StatisticalTrendOption(
 data class DailyRadarTrendItem(
     val match: FootballMatch,
     val trend: StatisticalTrendOption,
-    val rank: Int
+    val rank: Int,
+    val isTomorrow: Boolean = false
 )
 
 enum class TrendVerificationOutcome {
@@ -564,46 +565,80 @@ fun FootballMatch.buildPreMatchTopTrendSnapshot(nowEpochMs: Long = System.curren
 }
 
 /**
- * Escanea los partidos del día y devuelve las 5 tendencias estadísticas con mayor
- * porcentaje estimado (en Resultado, Doble Oportunidad, Goles o Córners; o ML/Spread/Totales en NFL).
- * Prioriza partidos Próximos y En Vivo, eligiendo la mejor tendencia de cada encuentro.
+ * Verifica estrictamente que un partido todavía NO haya comenzado:
+ * - Estado exacto PRE (excluye En Vivo `in` y Finalizados `post`).
+ * - Minuto actual <= 0.
+ * - Hora de inicio (`dateEpochMs`) estrictamente posterior a la hora actual.
+ */
+fun FootballMatch.isStrictUpcomingPreMatch(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+    if (id.isBlank()) return false
+    if (status != MatchStatus.PRE) return false
+    if (currentMinute > 0) return false
+    if (dateEpochMs > 0L && dateEpochMs <= nowEpochMs) return false
+    return true
+}
+
+/**
+ * Escanea únicamente partidos que TODAVÍA NO COMIENZAN (`PRE` con hora de inicio futura)
+ * y devuelve las 5 tendencias estadísticas con mayor porcentaje estimado
+ * (Resultado, Doble Oportunidad, Goles o Córners; o ML/Spread/Totales en NFL).
+ * Si hoy quedan menos de [maxItems] partidos por iniciar, completa la lista automáticamente
+ * con las mejores tendencias de los partidos programados para Mañana.
  */
 fun computeDailyRadarTrends(
     todayMatches: List<FootballMatch>,
-    maxItems: Int = 5
+    tomorrowMatches: List<FootballMatch> = emptyList(),
+    maxItems: Int = 5,
+    nowEpochMs: Long = System.currentTimeMillis()
 ): List<DailyRadarTrendItem> {
-    if (todayMatches.isEmpty()) return emptyList()
-    val distinctToday = todayMatches.distinctBy { it.id }.filter { it.id.isNotBlank() }
-    val activeOrUpcoming = distinctToday.filter { it.status != MatchStatus.POST }
-    val pool = if (activeOrUpcoming.size >= maxItems) activeOrUpcoming else distinctToday
+    if (todayMatches.isEmpty() && tomorrowMatches.isEmpty()) return emptyList()
 
     val allowedSoccerCategories = setOf("Resultado", "Doble Oportunidad", "Goles", "Córners")
     val allowedNflCategories = setOf("Ganador (ML)", "Spread", "Totales")
 
-    val perMatchBest = pool.mapNotNull { match ->
-        val allowed = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
-            allowedNflCategories
-        } else {
-            allowedSoccerCategories
-        }
-        val bestTrend = computeTopStatisticalTrends(match)
-            .filter { it.categoryTag in allowed }
-            .maxByOrNull { it.estimatedPct }
-            ?: return@mapNotNull null
-        match to bestTrend
+    fun bestTrendsFor(matches: List<FootballMatch>, excludeIds: Set<String> = emptySet()): List<Pair<FootballMatch, StatisticalTrendOption>> {
+        return matches
+            .asSequence()
+            .filter { it.id !in excludeIds && it.isStrictUpcomingPreMatch(nowEpochMs) }
+            .distinctBy { it.id }
+            .mapNotNull { match ->
+                val allowed = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+                    allowedNflCategories
+                } else {
+                    allowedSoccerCategories
+                }
+                val bestTrend = computeTopStatisticalTrends(match)
+                    .filter { it.categoryTag in allowed }
+                    .maxByOrNull { it.estimatedPct }
+                    ?: return@mapNotNull null
+                match to bestTrend
+            }
+            .sortedWith(
+                compareByDescending<Pair<FootballMatch, StatisticalTrendOption>> { it.second.estimatedPct }
+                    .thenBy { it.first.dateEpochMs }
+            )
+            .toList()
     }
 
-    val sortedPrimary = perMatchBest.sortedWith(
-        compareByDescending<Pair<FootballMatch, StatisticalTrendOption>> { it.first.status != MatchStatus.POST }
-            .thenByDescending { it.second.estimatedPct }
-            .thenBy { it.first.dateEpochMs }
-    )
+    val selectedToday = bestTrendsFor(todayMatches).take(maxItems)
+    val todayIds = selectedToday.map { it.first.id }.toSet()
+    val remaining = (maxItems - selectedToday.size).coerceAtLeast(0)
 
-    return sortedPrimary.take(maxItems).mapIndexed { index, (match, trend) ->
+    val selectedTomorrow = if (remaining > 0 && tomorrowMatches.isNotEmpty()) {
+        bestTrendsFor(tomorrowMatches, excludeIds = todayIds).take(remaining)
+    } else {
+        emptyList()
+    }
+
+    val combined = selectedToday.map { (match, trend) -> Triple(match, trend, false) } +
+        selectedTomorrow.map { (match, trend) -> Triple(match, trend, true) }
+
+    return combined.mapIndexed { index, (match, trend, isTomorrow) ->
         DailyRadarTrendItem(
             match = match,
             trend = trend,
-            rank = index + 1
+            rank = index + 1,
+            isTomorrow = isTomorrow
         )
     }
 }

@@ -59,6 +59,7 @@ import com.example.data.local.SavedPreMatchTrend
 import com.example.ui.components.DailyRadarTrendItem
 import com.example.ui.components.buildPreMatchTopTrendSnapshot
 import com.example.ui.components.computeDailyRadarTrends
+import com.example.ui.components.isStrictUpcomingPreMatch
 import com.example.notifications.LiveAlertMonitorService
 import com.example.notifications.MatchAlertNotifier
 import com.example.notifications.MatchReminderScheduler
@@ -667,34 +668,57 @@ class FootballViewModel(
         }
     }
 
-    private fun collectTodayMatchesPool(sport: SportMode): List<FootballMatch> {
+    private fun collectMatchesPoolForDay(
+        sport: SportMode,
+        dateOption: DateFilterOption
+    ): List<FootballMatch> {
         val allSlug = SupportedLeagues.allChipFor(sport).slug
-        val fromAllToday = inMemoryDayCache[dayCacheKey(sport, allSlug, DateFilterOption.TODAY)]?.matches.orEmpty()
+        val fromAllDay = inMemoryDayCache[dayCacheKey(sport, allSlug, dateOption)]?.matches.orEmpty()
         val fromCurrentState = if (_matchesState.value.selectedSport == sport) {
-            _matchesState.value.matchesByDate[DateFilterOption.TODAY].orEmpty()
+            _matchesState.value.matchesByDate[dateOption].orEmpty()
         } else {
             emptyList()
         }
-        return (fromAllToday + fromCurrentState).distinctBy { it.id }
+        val fromAnyLeagueCache = inMemoryDayCache.entries
+            .asSequence()
+            .filter { (key, _) -> key.startsWith("${sport.name}|") && key.endsWith("|${dateOption.name}") }
+            .flatMap { it.value.matches.asSequence() }
+            .toList()
+        return (fromAllDay + fromCurrentState + fromAnyLeagueCache).distinctBy { it.id }
     }
 
     private fun refreshDailyRadarFromTodayPool(sport: SportMode) {
         if (_selectedSport.value != sport) return
-        val pool = collectTodayMatchesPool(sport)
-        val radar = computeDailyRadarTrends(pool, maxItems = 5)
+        val nowMs = System.currentTimeMillis()
+        val todayPool = collectMatchesPoolForDay(sport, DateFilterOption.TODAY)
+        val tomorrowPool = collectMatchesPoolForDay(sport, DateFilterOption.TOMORROW)
+        val radar = computeDailyRadarTrends(
+            todayMatches = todayPool,
+            tomorrowMatches = tomorrowPool,
+            maxItems = 5,
+            nowEpochMs = nowMs
+        )
         _predictorState.update {
             it.copy(
                 dailyRadarTrends = radar,
-                isLoadingDailyRadar = if (radar.isNotEmpty()) false else it.isLoadingDailyRadar
+                isLoadingDailyRadar = if (radar.size >= 5) false else it.isLoadingDailyRadar
             )
         }
     }
 
     fun refreshDailyRadar(forceRefresh: Boolean = false) {
         val sport = _selectedSport.value
-        val existingPool = collectTodayMatchesPool(sport)
-        if (!forceRefresh && existingPool.isNotEmpty()) {
+        val nowMs = System.currentTimeMillis()
+        val existingToday = collectMatchesPoolForDay(sport, DateFilterOption.TODAY)
+        val existingTomorrow = collectMatchesPoolForDay(sport, DateFilterOption.TOMORROW)
+        val upcomingTodayCount = existingToday.count { it.isStrictUpcomingPreMatch(nowMs) }
+        val hasEnoughWithoutFetch = !forceRefresh &&
+            existingToday.isNotEmpty() &&
+            (upcomingTodayCount >= 5 || existingTomorrow.isNotEmpty())
+
+        if (hasEnoughWithoutFetch) {
             refreshDailyRadarFromTodayPool(sport)
+            _predictorState.update { it.copy(isLoadingDailyRadar = false) }
             return
         }
         if (dailyRadarJob?.isActive == true && !forceRefresh) return
@@ -703,14 +727,34 @@ class FootballViewModel(
             _predictorState.update { it.copy(isLoadingDailyRadar = true) }
             try {
                 val allSlug = SupportedLeagues.allChipFor(sport).slug
-                val fetched = if (sport == SportMode.AMERICAN_FOOTBALL) {
-                    americanRepository.fetchMatches(allSlug, DateFilterOption.TODAY)
-                } else {
-                    repository.fetchMatches(allSlug, DateFilterOption.TODAY)
+                if (forceRefresh || existingToday.isEmpty()) {
+                    val fetchedToday = if (sport == SportMode.AMERICAN_FOOTBALL) {
+                        americanRepository.fetchMatches(allSlug, DateFilterOption.TODAY)
+                    } else {
+                        repository.fetchMatches(allSlug, DateFilterOption.TODAY)
+                    }
+                    if (fetchedToday.isNotEmpty()) {
+                        storeDayInMemory(sport, allSlug, DateFilterOption.TODAY, fetchedToday, nowTimeString())
+                    }
                 }
-                if (fetched.isNotEmpty()) {
-                    storeDayInMemory(sport, allSlug, DateFilterOption.TODAY, fetched, nowTimeString())
+
+                val currentNowMs = System.currentTimeMillis()
+                val updatedTodayUpcomingCount = collectMatchesPoolForDay(sport, DateFilterOption.TODAY)
+                    .count { it.isStrictUpcomingPreMatch(currentNowMs) }
+                val cachedTomorrow = collectMatchesPoolForDay(sport, DateFilterOption.TOMORROW)
+
+                // If fewer than 5 upcoming matches remain today, fetch Tomorrow to complete the Top 5
+                if (updatedTodayUpcomingCount < 5 && (forceRefresh || cachedTomorrow.isEmpty())) {
+                    val fetchedTomorrow = if (sport == SportMode.AMERICAN_FOOTBALL) {
+                        americanRepository.fetchMatches(allSlug, DateFilterOption.TOMORROW)
+                    } else {
+                        repository.fetchMatches(allSlug, DateFilterOption.TOMORROW)
+                    }
+                    if (fetchedTomorrow.isNotEmpty()) {
+                        storeDayInMemory(sport, allSlug, DateFilterOption.TOMORROW, fetchedTomorrow, nowTimeString())
+                    }
                 }
+
                 refreshDailyRadarFromTodayPool(sport)
             } catch (e: CancellationException) {
                 throw e
@@ -757,7 +801,7 @@ class FootballViewModel(
                     errorByDate = if (isSameLeague) state.errorByDate - dateOption else state.errorByDate
                 )
             }
-            if (dateOption == DateFilterOption.TODAY) {
+            if (dateOption == DateFilterOption.TODAY || dateOption == DateFilterOption.TOMORROW) {
                 refreshDailyRadarFromTodayPool(sport)
             }
         }
@@ -1246,7 +1290,11 @@ class FootballViewModel(
                 errorMessage = null
             )
         }
-        val radarForSport = computeDailyRadarTrends(collectTodayMatchesPool(sport), maxItems = 5)
+        val radarForSport = computeDailyRadarTrends(
+            todayMatches = collectMatchesPoolForDay(sport, DateFilterOption.TODAY),
+            tomorrowMatches = collectMatchesPoolForDay(sport, DateFilterOption.TOMORROW),
+            maxItems = 5
+        )
         _predictorState.update {
             it.copy(
                 selectedSport = sport,

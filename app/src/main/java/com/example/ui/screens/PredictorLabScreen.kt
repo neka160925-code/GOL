@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.ButtonDefaults
@@ -65,25 +66,20 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.FootballMatch
 import com.example.data.LeagueCategory
-import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
-import com.example.data.local.SavedPreMatchTrend
 import com.example.data.resolveMarketContext
 import com.example.ui.components.AiAnalysisShimmerSkeleton
 import com.example.ui.components.AiPredictionSection
 import com.example.ui.components.DailyRadarTrendItem
 import com.example.ui.components.ExpandedMarketsCard
 import com.example.ui.components.HomeAwayMarketTrendsSection
-import com.example.ui.components.PostMatchTrendVerificationBadge
 import com.example.ui.components.TeamCrest
 import com.example.ui.components.TopStatisticalTrendsCard
-import com.example.ui.components.evaluateSavedPreMatchTrend
 import com.example.ui.theme.BorderSubtle
 import com.example.ui.theme.CarbonElevated
 import com.example.ui.theme.CarbonSurface
-import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TacticalCyan
@@ -218,8 +214,11 @@ fun PredictorLabScreen(
             }
         }
 
-        // Daily Radar Header: Mejores Tendencias de Hoy
+        // Daily Radar Header: Mejores Tendencias de Hoy (solo próximos por iniciar)
         item(key = "daily_radar_header", contentType = "daily_radar_header") {
+            val includesTomorrow = remember(uiState.dailyRadarTrends) {
+                uiState.dailyRadarTrends.any { it.isTomorrow }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -247,16 +246,41 @@ fun PredictorLabScreen(
                     }
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text(
-                            text = "Mejores Tendencias de Hoy",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Mejores Tendencias de Hoy",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (includesTomorrow) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = TacticalCyan.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.75.dp, TacticalCyan.copy(alpha = 0.45f))
+                                ) {
+                                    Text(
+                                        text = "+ Mañana",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp
+                                        ),
+                                        color = TacticalCyan,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
-                                "Top 5 en Ganador (ML), Spread y Totales · Toca para abrir"
+                                "Solo partidos por iniciar · Top 5 en ML, Spread y Totales"
                             } else {
-                                "Top 5 en Resultado, Doble Op., Goles y Córners · Toca para abrir"
+                                "Solo partidos por iniciar · Top 5 en Resultado, Doble Op., Goles y Córners"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -284,7 +308,7 @@ fun PredictorLabScreen(
                     } else {
                         Icon(
                             imageVector = Icons.Default.Refresh,
-                            contentDescription = "Actualizar radar de mejores tendencias de hoy",
+                            contentDescription = "Actualizar radar de mejores tendencias próximas",
                             tint = TurfEmerald
                         )
                     }
@@ -304,7 +328,7 @@ fun PredictorLabScreen(
                 ) {
                     AiAnalysisShimmerSkeleton(
                         accentColor = TurfEmerald,
-                        statusLabel = "Escaneando partidos de hoy para detectar las 5 tendencias más sólidas...",
+                        statusLabel = "Escaneando partidos próximos de hoy y mañana para detectar el Top 5...",
                         modifier = Modifier.padding(16.dp)
                     )
                 }
@@ -325,12 +349,12 @@ fun PredictorLabScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Sin partidos evaluables hoy todavía",
+                            text = "Sin partidos próximos por iniciar",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Cuando haya encuentros programados para hoy en ESPN, el radar mostrará aquí automáticamente las 5 tendencias estadísticas con mayor porcentaje estimado.",
+                            text = "Cuando haya encuentros próximos programados para hoy o mañana en ESPN, el radar mostrará aquí automáticamente las 5 tendencias más sólidas antes del pitazo inicial.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -359,7 +383,6 @@ fun PredictorLabScreen(
             ) { radarItem ->
                 DailyRadarTrendCard(
                     item = radarItem,
-                    savedPreMatchTrend = uiState.savedPreMatchTrends[radarItem.match.id],
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onMatchClick(radarItem.match)
@@ -694,7 +717,6 @@ private fun TeamSelectorBox(
 @Composable
 private fun DailyRadarTrendCard(
     item: DailyRadarTrendItem,
-    savedPreMatchTrend: SavedPreMatchTrend?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -702,32 +724,9 @@ private fun DailyRadarTrendCard(
     val trend = item.trend
     val isTopPick = item.rank == 1
     val accentColor = if (isTopPick) TurfEmerald else TacticalCyan
-    val verification = remember(
-        match.id,
-        match.status,
-        match.homeTeam.score,
-        match.awayTeam.score,
-        match.stats,
-        match.events,
-        savedPreMatchTrend
-    ) {
-        if (match.status == MatchStatus.POST && savedPreMatchTrend != null) {
-            evaluateSavedPreMatchTrend(match, savedPreMatchTrend)
-        } else {
-            null
-        }
-    }
 
-    val statusText = when (match.status) {
-        MatchStatus.LIVE -> "EN VIVO · ${match.clockDisplay.ifBlank { match.statusDetail }}"
-        MatchStatus.POST -> "FINAL"
-        MatchStatus.PRE -> match.localTimeDisplay.ifBlank { match.statusDetail }
-    }
-    val statusColor = when (match.status) {
-        MatchStatus.LIVE -> LiveCrimson
-        MatchStatus.POST -> MaterialTheme.colorScheme.onSurfaceVariant
-        MatchStatus.PRE -> TacticalCyan
-    }
+    val kickoffRaw = match.localTimeDisplay.ifBlank { match.statusDetail.ifBlank { "Próximo" } }
+    val kickoffLabel = if (item.isTomorrow) "Mañana · $kickoffRaw" else "Hoy · $kickoffRaw"
 
     Surface(
         modifier = modifier
@@ -756,7 +755,7 @@ private fun DailyRadarTrendCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Row 1: Rank badge + League & Time + Estimated % pill
+            // Row 1: Rank badge + League + Kickoff Time + Estimated % pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -764,7 +763,7 @@ private fun DailyRadarTrendCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
@@ -791,15 +790,41 @@ private fun DailyRadarTrendCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    Text(
-                        text = "• $statusText",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = TabularNumFeature
-                        ),
-                        color = statusColor,
-                        maxLines = 1
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (item.isTomorrow) {
+                            TacticalCyan.copy(alpha = 0.16f)
+                        } else {
+                            CarbonElevated
+                        },
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (item.isTomorrow) TacticalCyan.copy(alpha = 0.45f) else BorderSubtle
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = TacticalCyan,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = kickoffLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    fontFeatureSettings = TabularNumFeature
+                                ),
+                                color = TacticalCyan,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 Spacer(Modifier.width(8.dp))
@@ -821,7 +846,7 @@ private fun DailyRadarTrendCard(
                 }
             }
 
-            // Row 2: Matchup (Crests + Names + Score or VS)
+            // Row 2: Matchup (Crests + Names + VS)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -852,21 +877,13 @@ private fun DailyRadarTrendCard(
                     color = CarbonElevated,
                     border = BorderStroke(0.75.dp, BorderSubtle)
                 ) {
-                    val centerScore = if (match.status != MatchStatus.PRE &&
-                        match.homeTeam.score != null &&
-                        match.awayTeam.score != null
-                    ) {
-                        "${match.homeTeam.score} - ${match.awayTeam.score}"
-                    } else {
-                        "VS"
-                    }
                     Text(
-                        text = centerScore,
+                        text = "VS",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.ExtraBold,
                             fontFeatureSettings = TabularNumFeature
                         ),
-                        color = if (match.status == MatchStatus.LIVE) LiveCrimson else MaterialTheme.colorScheme.onSurface,
+                        color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -939,13 +956,6 @@ private fun DailyRadarTrendCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-            }
-
-            if (verification != null) {
-                PostMatchTrendVerificationBadge(
-                    result = verification,
-                    compact = true
-                )
             }
         }
     }
