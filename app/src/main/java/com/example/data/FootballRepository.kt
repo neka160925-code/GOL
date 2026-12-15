@@ -494,6 +494,388 @@ class FootballRepository {
         ).take(15)
     }
 
+    fun getCachedOverviewPlayers(): List<FeaturedPlayerSummary> =
+        teamPlayersOverviewCache.values.flatMap { it.allPlayers }
+
+    suspend fun searchPlayersForGlobalSearch(
+        query: String,
+        loadedMatches: List<FootballMatch> = emptyList(),
+        matchedTeams: List<LeagueTeamOption> = emptyList(),
+        maxResults: Int = 12
+    ): List<FeaturedPlayerSummary> = withContext(Dispatchers.IO) {
+        val normQ = normalizeText(query)
+        if (normQ.length < 2) return@withContext emptyList()
+
+        val matchdayTeamIds = buildSet {
+            loadedMatches.forEach { m ->
+                if (m.homeTeam.id.isNotBlank()) add(m.homeTeam.id)
+                if (m.awayTeam.id.isNotBlank()) add(m.awayTeam.id)
+            }
+        }
+        val teamMetaById = linkedMapOf<String, Triple<String, String, String>>() // teamId -> (shortName, abbr, leagueSlug)
+        loadedMatches.forEach { m ->
+            if (m.homeTeam.id.isNotBlank()) {
+                teamMetaById.putIfAbsent(
+                    m.homeTeam.id,
+                    Triple(m.homeTeam.shortName.ifBlank { m.homeTeam.name }, m.homeTeam.abbreviation, m.leagueSlug)
+                )
+            }
+            if (m.awayTeam.id.isNotBlank()) {
+                teamMetaById.putIfAbsent(
+                    m.awayTeam.id,
+                    Triple(m.awayTeam.shortName.ifBlank { m.awayTeam.name }, m.awayTeam.abbreviation, m.leagueSlug)
+                )
+            }
+        }
+        matchedTeams.forEach { t ->
+            if (t.teamId.isNotBlank()) {
+                teamMetaById.putIfAbsent(
+                    t.teamId,
+                    Triple(t.shortName.ifBlank { t.name }, t.shortName.take(3).uppercase(), t.leagueSlug)
+                )
+            }
+        }
+
+        val candidates = linkedMapOf<String, FeaturedPlayerSummary>()
+
+        fun richnessScore(p: FeaturedPlayerSummary): Int =
+            (if (p.recentMatches.isNotEmpty()) 40 else 0) +
+                (if (p.seasonAppearances > 0 || p.seasonGoals > 0 || p.seasonAssists > 0) 20 else 0) +
+                (if (p.headshotUrl.isNotBlank()) 10 else 0) +
+                (if (p.jersey.isNotBlank()) 5 else 0) +
+                (if (p.teamId.isNotBlank()) 5 else 0)
+
+        fun putCandidate(p: FeaturedPlayerSummary) {
+            if (p.name.isBlank()) return
+            val dedupeKey = if (p.id.isNotBlank() && !p.id.startsWith("ev_") && !p.id.startsWith("ln_")) {
+                "id_${p.id}"
+            } else {
+                "nm_${normalizeText(p.name)}_${p.teamId.ifBlank { normalizeText(p.teamName) }}"
+            }
+            val existing = candidates[dedupeKey]
+            if (existing == null || richnessScore(p) > richnessScore(existing)) {
+                candidates[dedupeKey] = p
+            }
+        }
+
+        fun matchesQuery(p: FeaturedPlayerSummary): Boolean {
+            return normalizeText(p.name).contains(normQ) ||
+                normalizeText(p.shortName).contains(normQ) ||
+                normalizeText(p.teamName).contains(normQ) ||
+                normalizeText(p.teamAbbr).contains(normQ) ||
+                (p.jersey.isNotBlank() && p.jersey == normQ)
+        }
+
+        // 1. Instant rich players from cached overviews & loaded matches
+        teamPlayersOverviewCache.values.forEach { ov ->
+            ov.allPlayers.forEach { p -> if (matchesQuery(p)) putCandidate(p) }
+        }
+        loadedMatches.forEach { m ->
+            (m.featuredPlayers + m.homePlayers + m.awayPlayers).forEach { p ->
+                if (matchesQuery(p)) putCandidate(p)
+            }
+        }
+
+        // 2. Cached team rosters (convert RosterPlayerSeed -> FeaturedPlayerSummary)
+        teamRosterCache.entries.forEach { (cacheKey, seeds) ->
+            val teamId = cacheKey.substringAfterLast('_', "")
+            val meta = teamMetaById[teamId]
+            val teamName = meta?.first.orEmpty()
+            val teamAbbr = meta?.second.orEmpty()
+            seeds.forEach { seed ->
+                val summary = rosterSeedToFeaturedSummary(seed, teamId, teamName, teamAbbr)
+                if (matchesQuery(summary)) putCandidate(summary)
+            }
+        }
+
+        // 3. Parallel network lookup: (a) rosters for up to 2 matched teams in matchday/search, (b) ESPN athlete search
+        coroutineScope {
+            val rosterTargets = buildList {
+                // Prioritize matched teams that are playing in the current matchday
+                val inDayMatched = matchedTeams.filter { it.teamId in matchdayTeamIds }
+                addAll(inDayMatched)
+                addAll(matchedTeams.filter { it.teamId !in matchdayTeamIds })
+            }.distinctBy { it.teamId }.take(2)
+
+            val rosterJobs = rosterTargets.map { team ->
+                async(Dispatchers.IO) {
+                    val slug = team.leagueSlug.ifBlank {
+                        teamMetaById[team.teamId]?.third.orEmpty().ifBlank { "all" }
+                    }
+                    val seeds = runCatching { fetchTeamSeasonRoster(slug, team.teamId) }.getOrDefault(emptyList())
+                    val abbr = teamMetaById[team.teamId]?.second?.ifBlank { team.shortName.take(3).uppercase() }
+                        ?: team.shortName.take(3).uppercase()
+                    seeds.map { seed ->
+                        rosterSeedToFeaturedSummary(
+                            seed = seed,
+                            teamId = team.teamId,
+                            teamName = team.shortName.ifBlank { team.name },
+                            teamAbbr = abbr
+                        )
+                    }
+                }
+            }
+
+            val espnPlayerSearchJob = async(Dispatchers.IO) {
+                runCatching {
+                    val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+                    val searchUrl = "https://site.web.api.espn.com/apis/common/v3/search?query=$encoded&limit=12&type=player&sport=soccer"
+                    val body = executeGet(searchUrl) ?: return@runCatching emptyList<FeaturedPlayerSummary>()
+                    val root = JSONObject(body)
+                    val parsed = mutableListOf<FeaturedPlayerSummary>()
+
+                    val items = root.optJSONArray("items") ?: JSONArray()
+                    for (i in 0 until items.length()) {
+                        items.optJSONObject(i)?.let { obj ->
+                            parseEspnSearchPlayerItem(obj, teamMetaById)?.let { parsed.add(it) }
+                        }
+                    }
+                    val resultsArr = root.optJSONArray("results") ?: JSONArray()
+                    for (i in 0 until resultsArr.length()) {
+                        val block = resultsArr.optJSONObject(i) ?: continue
+                        val contents = block.optJSONArray("contents") ?: continue
+                        for (j in 0 until contents.length()) {
+                            contents.optJSONObject(j)?.let { obj ->
+                                parseEspnSearchPlayerItem(obj, teamMetaById)?.let { parsed.add(it) }
+                            }
+                        }
+                    }
+                    parsed
+                }.getOrDefault(emptyList())
+            }
+
+            rosterJobs.awaitAll().flatten().forEach { p ->
+                if (matchesQuery(p)) putCandidate(p)
+            }
+            espnPlayerSearchJob.await().forEach { p ->
+                // Accept exact ESPN athlete search results even if team name didn't contain query
+                putCandidate(p)
+            }
+        }
+
+        // Deduplicate by normalized name + team so ESPN search items merge with cached roster items
+        val mergedByName = linkedMapOf<String, FeaturedPlayerSummary>()
+        candidates.values.forEach { p ->
+            val key = "${normalizeText(p.name)}_${p.teamId.ifBlank { normalizeText(p.teamName) }}"
+            val existing = mergedByName[key]
+            if (existing == null || richnessScore(p) > richnessScore(existing)) {
+                mergedByName[key] = if (existing != null) {
+                    p.copy(
+                        headshotUrl = p.headshotUrl.ifBlank { existing.headshotUrl },
+                        jersey = p.jersey.ifBlank { existing.jersey },
+                        teamId = p.teamId.ifBlank { existing.teamId },
+                        teamName = p.teamName.ifBlank { existing.teamName },
+                        teamAbbr = p.teamAbbr.ifBlank { existing.teamAbbr }
+                    )
+                } else p
+            }
+        }
+
+        mergedByName.values
+            .sortedWith(
+                compareByDescending<FeaturedPlayerSummary> { it.teamId.isNotBlank() && it.teamId in matchdayTeamIds }
+                    .thenByDescending { normalizeText(it.name).contains(normQ) }
+                    .thenByDescending { normalizeText(it.name).startsWith(normQ) }
+                    .thenByDescending { it.impactRankScore }
+                    .thenByDescending { it.seasonGoals * 3 + it.seasonAssists * 2 + it.seasonAppearances }
+                    .thenBy { it.name }
+            )
+            .take(maxResults)
+    }
+
+    suspend fun enrichPlayerForDetailCard(
+        player: FeaturedPlayerSummary,
+        leagueSlugHint: String = ""
+    ): FeaturedPlayerSummary = withContext(Dispatchers.IO) {
+        if (player.recentMatches.isNotEmpty() && player.seasonAppearances > 0) {
+            return@withContext player
+        }
+        val teamId = player.teamId.takeIf { it.isNotBlank() } ?: return@withContext player
+        val resolvedSlug = leagueSlugHint.takeIf { it.isNotBlank() && it != "all" }
+            ?: standingsCache.entries.firstOrNull { (_, rows) -> rows.any { it.teamId == teamId } }?.key
+            ?: resolveTeamDomesticLeagueSlug(teamId)
+            ?: "all"
+
+        val overview = runCatching {
+            fetchTeamPlayersOverview(
+                leagueSlug = resolvedSlug,
+                team = LeagueTeamOption(
+                    teamId = teamId,
+                    name = player.teamName.ifBlank { "Equipo" },
+                    shortName = player.teamName.ifBlank { "Equipo" },
+                    logoUrl = "",
+                    leagueSlug = resolvedSlug
+                ),
+                forceRefresh = false
+            )
+        }.getOrNull() ?: return@withContext player
+
+        val normTarget = normalizeText(player.name)
+        val matched = overview.allPlayers.firstOrNull { it.id.isNotBlank() && it.id == player.id }
+            ?: overview.allPlayers.firstOrNull {
+                normalizeText(it.name) == normTarget ||
+                    normalizeText(it.shortName) == normTarget ||
+                    (normTarget.length >= 4 && normalizeText(it.name).contains(normTarget))
+            }
+        matched?.copy(
+            headshotUrl = matched.headshotUrl.ifBlank { player.headshotUrl },
+            jersey = matched.jersey.ifBlank { player.jersey },
+            teamName = matched.teamName.ifBlank { player.teamName },
+            teamAbbr = matched.teamAbbr.ifBlank { player.teamAbbr }
+        ) ?: player
+    }
+
+    private fun rosterSeedToFeaturedSummary(
+        seed: RosterPlayerSeed,
+        teamId: String,
+        teamName: String,
+        teamAbbr: String
+    ): FeaturedPlayerSummary {
+        val pos = translatePositionAbbr(seed.position)
+        val avgMin = if (seed.seasonMinutes > 0 && seed.seasonAppearances > 0) {
+            (seed.seasonMinutes / seed.seasonAppearances).coerceIn(1, 95)
+        } else if (seed.seasonAppearances > 0) {
+            if (pos == "POR") 90 else 72
+        } else 0
+        val derivedXg = seed.seasonXg.takeIf { it > 0.0 }
+            ?: ((seed.seasonShotsOnTarget * 0.28 + (seed.seasonShots - seed.seasonShotsOnTarget).coerceAtLeast(0) * 0.06) * 100.0).roundToInt() / 100.0
+        val zoneLabel = when (pos) {
+            "POR", "GK" -> "Área Propia y Salida"
+            "DEF" -> "Zaga Central / Banda"
+            "MED" -> "Mediocampo y 3/4"
+            "DEL" -> "Área Rival y Media Luna"
+            else -> "Zona Mixta"
+        }
+        val rank = seed.seasonGoals * 3.0 + seed.seasonAssists * 2.2 +
+            seed.seasonShotsOnTarget * 0.6 + seed.seasonSaves * 0.7 +
+            seed.seasonAppearances * 0.2
+        val badge = computePlayerHighlightTag(
+            position = pos,
+            currentStats = null,
+            recentGoals = 0,
+            recentAssists = 0,
+            recentShotsOnTarget = 0,
+            recentSaves = 0,
+            seasonGoals = seed.seasonGoals,
+            seasonAssists = seed.seasonAssists,
+            seasonShotsOnTarget = seed.seasonShotsOnTarget,
+            seasonSaves = seed.seasonSaves
+        )
+        return FeaturedPlayerSummary(
+            id = seed.id,
+            name = seed.name,
+            shortName = seed.shortName.ifBlank { seed.name },
+            jersey = seed.jersey,
+            position = pos,
+            headshotUrl = seed.headshotUrl,
+            teamId = teamId,
+            teamName = teamName,
+            teamAbbr = teamAbbr.ifBlank { teamName.take(3).uppercase() },
+            isHome = true,
+            age = seed.age,
+            seasonAppearances = seed.seasonAppearances,
+            seasonGoals = seed.seasonGoals,
+            seasonAssists = seed.seasonAssists,
+            seasonShots = seed.seasonShots,
+            seasonShotsOnTarget = seed.seasonShotsOnTarget,
+            seasonFouls = seed.seasonFouls,
+            seasonYellowCards = seed.seasonYellowCards,
+            seasonRedCards = seed.seasonRedCards,
+            seasonSaves = seed.seasonSaves,
+            highlightTag = badge,
+            impactRankScore = rank,
+            avgMinutesPerGame = avgMin,
+            seasonExpectedGoals = derivedXg,
+            heatmapZoneLabel = zoneLabel
+        )
+    }
+
+    private fun parseEspnSearchPlayerItem(
+        obj: JSONObject,
+        teamMetaById: Map<String, Triple<String, String, String>>
+    ): FeaturedPlayerSummary? {
+        val rawType = obj.optString("type").lowercase()
+        if (rawType.isNotBlank() && rawType != "player" && rawType != "athlete") return null
+
+        val name = obj.optString("displayName")
+            .ifBlank { obj.optString("name") }
+            .ifBlank { obj.optString("shortName") }
+            .trim()
+        if (name.isBlank()) return null
+
+        val uid = obj.optString("uid")
+        val idFromUid = uid.substringAfterLast("~a:", "").substringBefore("~")
+        val id = obj.optString("id").ifBlank { idFromUid }.ifBlank { "espn_${normalizeText(name)}" }
+        val shortName = obj.optString("shortName").ifBlank { name }
+        val jersey = obj.optString("jersey")
+        val headshot = obj.optJSONObject("image")?.optString("default").orEmpty()
+            .ifBlank { obj.optJSONObject("headshot")?.optString("href").orEmpty() }
+
+        var teamId = ""
+        var teamName = ""
+        var teamAbbr = ""
+        val rels = obj.optJSONArray("teamRelationships")
+        if (rels != null && rels.length() > 0) {
+            val core = rels.optJSONObject(0)?.optJSONObject("core") ?: rels.optJSONObject(0)
+            if (core != null) {
+                teamId = core.optString("id")
+                teamName = core.optString("displayName").ifBlank { core.optString("shortDisplayName") }
+                teamAbbr = core.optString("abbreviation")
+            }
+        }
+        if (teamName.isBlank()) {
+            val subtitle = obj.optString("subtitle").ifBlank { obj.optString("description") }
+            // ESPN subtitles are often e.g. "Real Sociedad · Forward" or "Real Sociedad"
+            teamName = subtitle.substringBefore("•").substringBefore("·").substringBefore("-").trim()
+        }
+        if (teamId.isNotBlank()) {
+            teamMetaById[teamId]?.let { (metaName, metaAbbr, _) ->
+                if (teamName.isBlank()) teamName = metaName
+                if (teamAbbr.isBlank()) teamAbbr = metaAbbr
+            }
+        }
+        if (teamAbbr.isBlank() && teamName.isNotBlank()) {
+            teamAbbr = teamName.take(3).uppercase()
+        }
+
+        val posRaw = obj.optJSONObject("position")?.optString("abbreviation").orEmpty()
+            .ifBlank { obj.optString("position") }
+            .ifBlank {
+                val sub = obj.optString("subtitle").ifBlank { obj.optString("description") }.lowercase()
+                when {
+                    "goalkeeper" in sub || "portero" in sub -> "GK"
+                    "defender" in sub || "defensa" in sub -> "DF"
+                    "midfielder" in sub || "mediocamp" in sub -> "MF"
+                    "forward" in sub || "striker" in sub || "delanter" in sub -> "FW"
+                    else -> ""
+                }
+            }
+        val pos = translatePositionAbbr(posRaw)
+        val zoneLabel = when (pos) {
+            "POR", "GK" -> "Área Propia y Salida"
+            "DEF" -> "Zaga Central / Banda"
+            "MED" -> "Mediocampo y 3/4"
+            "DEL" -> "Área Rival y Media Luna"
+            else -> "Zona Mixta"
+        }
+
+        return FeaturedPlayerSummary(
+            id = id,
+            name = name,
+            shortName = shortName,
+            jersey = jersey,
+            position = pos,
+            headshotUrl = headshot,
+            teamId = teamId,
+            teamName = teamName,
+            teamAbbr = teamAbbr,
+            isHome = true,
+            highlightTag = "Jugador ESPN",
+            impactRankScore = 1.5,
+            heatmapZoneLabel = zoneLabel
+        )
+    }
+
     suspend fun fetchTeamCalendarOverview(
         team: LeagueTeamOption,
         knownMatchesPool: List<FootballMatch> = emptyList()

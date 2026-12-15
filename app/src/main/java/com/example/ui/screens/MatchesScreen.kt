@@ -99,6 +99,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -114,6 +116,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.data.DateFilterOption
+import com.example.data.FeaturedPlayerSummary
 import com.example.data.FootballMatch
 import com.example.data.formatBroadcastLabel
 import com.example.data.formatVenueWithOwnership
@@ -129,9 +132,12 @@ import com.example.data.local.SavedPreMatchTrend
 import com.example.data.normalizeSearchText
 import com.example.data.separatedCardHighlights
 import com.example.notifications.ReminderActionResult
+import com.example.ui.components.GlobalSearchPlayerCard
 import com.example.ui.components.MatchQuickPreviewBottomSheet
 import com.example.ui.components.MatchesListShimmerSkeleton
 import com.example.ui.components.PostMatchTrendVerificationBadge
+import com.example.ui.components.QuickSearchSuggestionsStrip
+import com.example.ui.components.SearchPlayerDetailBottomSheet
 import com.example.ui.components.ShimmerBlock
 import com.example.ui.components.TeamCrest
 import com.example.ui.components.evaluateSavedPreMatchTrend
@@ -188,6 +194,9 @@ fun MatchesScreen(
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     onToggleFavoriteLeague: (String) -> Unit = {},
     onOpenQuickPreview: (FootballMatch) -> Unit = {},
+    onOpenSearchPlayer: (FeaturedPlayerSummary) -> Unit = {},
+    onDismissSearchPlayer: () -> Unit = {},
+    onAnalyzeSearchPlayerWithAi: (FeaturedPlayerSummary) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -230,6 +239,7 @@ fun MatchesScreen(
     var searchInput by rememberSaveable { mutableStateOf(uiState.searchQuery) }
     var debouncedQuery by rememberSaveable { mutableStateOf(uiState.searchQuery) }
     var quickPreviewMatchId by remember { mutableStateOf<String?>(null) }
+    val searchFocusRequester = remember { FocusRequester() }
     val latestOnSearchChange by rememberUpdatedState(onSearchChange)
 
     // Separa el texto inmediato (searchInput) del filtrado real (debouncedQuery) con debounce de 250ms
@@ -241,6 +251,12 @@ fun MatchesScreen(
                 debouncedQuery = settled
                 latestOnSearchChange(settled)
             }
+    }
+
+    LaunchedEffect(isSearchExpanded) {
+        if (isSearchExpanded) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
     }
 
     // Si el ViewModel limpia la búsqueda al cambiar de deporte/liga, sincroniza el campo local
@@ -255,6 +271,12 @@ fun MatchesScreen(
         searchInput = ""
         debouncedQuery = ""
         onSearchChange("")
+    }
+
+    fun applyQuickSuggestion(term: String) {
+        searchInput = term
+        debouncedQuery = term
+        onSearchChange(term)
     }
 
     fun executeBellToggle(match: FootballMatch) {
@@ -427,31 +449,6 @@ fun MatchesScreen(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
-                        onClick = {
-                            isSearchExpanded = !isSearchExpanded
-                            if (!isSearchExpanded && (searchInput.isNotEmpty() || uiState.searchQuery.isNotEmpty())) {
-                                clearSearchImmediately()
-                            }
-                        },
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("matches_toggle_search_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (isSearchExpanded || searchInput.isNotEmpty()) {
-                                Icons.Default.Close
-                            } else {
-                                Icons.Default.Search
-                            },
-                            contentDescription = "Buscar equipo o liga",
-                            tint = if (isSearchExpanded || searchInput.isNotEmpty()) {
-                                TurfEmerald
-                            } else {
-                                TacticalCyan
-                            }
-                        )
-                    }
-                    IconButton(
                         onClick = onOpenParlayBuilder,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -534,6 +531,51 @@ fun MatchesScreen(
                             tint = TurfEmerald
                         )
                     }
+                    // Lupa global destacada arriba a la derecha
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSearchExpanded || searchInput.isNotEmpty()) {
+                            TurfEmerald.copy(alpha = 0.2f)
+                        } else {
+                            TacticalCyan.copy(alpha = 0.14f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSearchExpanded || searchInput.isNotEmpty()) {
+                                TurfEmerald.copy(alpha = 0.7f)
+                            } else {
+                                TacticalCyan.copy(alpha = 0.45f)
+                            }
+                        ),
+                        modifier = Modifier.padding(start = 2.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                isSearchExpanded = !isSearchExpanded
+                                if (!isSearchExpanded && (searchInput.isNotEmpty() || uiState.searchQuery.isNotEmpty())) {
+                                    clearSearchImmediately()
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("matches_toggle_search_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (isSearchExpanded || searchInput.isNotEmpty()) {
+                                    Icons.Default.Close
+                                } else {
+                                    Icons.Default.Search
+                                },
+                                contentDescription = "Buscador global de equipos, partidos y jugadores",
+                                tint = if (isSearchExpanded || searchInput.isNotEmpty()) {
+                                    TurfEmerald
+                                } else {
+                                    TacticalCyan
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -583,14 +625,14 @@ fun MatchesScreen(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
 
-            // Global Instant SearchBar (zero-lag local searchInput + 250ms debounced filtering)
+            // Global Instant SearchBar (zero-lag local searchInput + 250ms debounced filtering + Quick Chips)
             val focusManager = LocalFocusManager.current
             AnimatedVisibility(visible = isSearchExpanded || searchInput.isNotEmpty()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedTextField(
                         value = searchInput,
@@ -598,9 +640,9 @@ fun MatchesScreen(
                         placeholder = {
                             Text(
                                 text = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
-                                    "Buscar equipo NFL/NCAA o conferencia (Ayer, Hoy, Mañana)..."
+                                    "Buscar jugador, equipo NFL/NCAA o conferencia..."
                                 } else {
-                                    "Buscar equipo o competencia en Ayer, Hoy y Mañana..."
+                                    "Buscar equipo, jugador o liga (ej. Oyarzabal, Toluca, LALIGA)..."
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 1,
@@ -654,6 +696,7 @@ fun MatchesScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(searchFocusRequester)
                             .testTag("matches_search_input")
                     )
 
@@ -665,14 +708,14 @@ fun MatchesScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "🔍 Búsqueda global instantánea · Ayer, Hoy y Mañana (todas las ligas)",
+                            text = "🔍 Búsqueda global · Equipos, partidos (Ayer/Hoy/Mañana) y jugadores",
                             style = MaterialTheme.typography.labelSmall,
                             color = TacticalCyan,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        if (uiState.isLoadingGlobalSearchDays) {
+                        if (uiState.isLoadingGlobalSearchDays || uiState.isSearchingPlayers) {
                             Spacer(Modifier.width(8.dp))
                             ShimmerBlock(
                                 modifier = Modifier
@@ -682,6 +725,20 @@ fun MatchesScreen(
                                 accentColor = TurfEmerald
                             )
                         }
+                    }
+
+                    // Chips de búsqueda rápida cuando el buscador está abierto y vacío
+                    if (isSearchExpanded && searchInput.isBlank()) {
+                        QuickSearchSuggestionsStrip(
+                            sport = uiState.selectedSport,
+                            todayMatches = uiState.rawMatchesFor(DateFilterOption.TODAY).ifEmpty { uiState.matches },
+                            favoriteTeamIds = uiState.favoriteTeamIds,
+                            favoriteLeagueSlugs = uiState.favoriteLeagueSlugs,
+                            onSelectSuggestion = { term ->
+                                focusManager.clearFocus()
+                                applyQuickSuggestion(term)
+                            }
+                        )
                     }
                 }
             }
@@ -710,6 +767,11 @@ fun MatchesScreen(
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         quickPreviewMatchId = match.id
                         onOpenQuickPreview(match)
+                    },
+                    onPlayerClick = { player ->
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        focusManager.clearFocus()
+                        onOpenSearchPlayer(player)
                     },
                     onClearSearch = {
                         clearSearchImmediately()
@@ -791,6 +853,19 @@ fun MatchesScreen(
                     onMatchClick(target)
                 },
                 onDismiss = { quickPreviewMatchId = null }
+            )
+        }
+
+        // 5. Ficha detallada del jugador seleccionado desde el Buscador Global (mapa de calor y notas)
+        val selectedSearchPlayer = uiState.selectedSearchPlayer
+        if (selectedSearchPlayer != null) {
+            val playerAiKey = "${selectedSearchPlayer.teamId}_${selectedSearchPlayer.id}"
+            SearchPlayerDetailBottomSheet(
+                player = selectedSearchPlayer,
+                isEnriching = uiState.isEnrichingSearchPlayer,
+                playerAiState = uiState.searchPlayerAiStates[playerAiKey],
+                onAnalyzeWithAi = onAnalyzeSearchPlayerWithAi,
+                onDismiss = onDismissSearchPlayer
             )
         }
 
@@ -1107,6 +1182,7 @@ private fun GlobalSearchResultsContent(
     onToggleMatchFavorite: (FootballMatch) -> Unit,
     onTogglePinLeague: (String) -> Unit,
     onMatchRowClick: (FootballMatch) -> Unit,
+    onPlayerClick: (FeaturedPlayerSummary) -> Unit,
     onClearSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1122,8 +1198,25 @@ private fun GlobalSearchResultsContent(
     val totalMatchesCount by remember {
         derivedStateOf { daySections.sumOf { it.second.size } }
     }
+    val matchedPlayers = uiState.searchMatchedPlayers
+    val matchdayTeamIds = remember(uiState.globalSearchMatchesByDate, uiState.matches) {
+        buildSet {
+            (uiState.globalSearchMatchesByDate.values.flatten() + uiState.matches).forEach { m ->
+                if (m.homeTeam.id.isNotBlank()) add(m.homeTeam.id)
+                if (m.awayTeam.id.isNotBlank()) add(m.awayTeam.id)
+            }
+        }
+    }
 
-    if (daySections.isEmpty() && !uiState.isLoadingGlobalSearchDays && !uiState.isSearchingMatchesAndTeams && uiState.searchMatchedTeams.isEmpty()) {
+    val isAnythingSearching = uiState.isLoadingGlobalSearchDays ||
+        uiState.isSearchingMatchesAndTeams ||
+        uiState.isSearchingPlayers
+
+    if (daySections.isEmpty() &&
+        matchedPlayers.isEmpty() &&
+        uiState.searchMatchedTeams.isEmpty() &&
+        !isAnythingSearching
+    ) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -1148,7 +1241,7 @@ private fun GlobalSearchResultsContent(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Se buscó en Ayer, Hoy y Mañana en todas las competencias disponibles.",
+                    text = "Se buscó en partidos (Ayer, Hoy y Mañana), clubes y jugadores de la jornada.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -1189,12 +1282,18 @@ private fun GlobalSearchResultsContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val summaryText = if (isAnythingSearching && totalMatchesCount == 0 && matchedPlayers.isEmpty()) {
+                        "Buscando \"$query\" en partidos, clubes y jugadores..."
+                    } else {
+                        buildString {
+                            append("$totalMatchesCount ${if (totalMatchesCount == 1) "partido" else "partidos"}")
+                            if (matchedPlayers.isNotEmpty()) {
+                                append(" · ${matchedPlayers.size} ${if (matchedPlayers.size == 1) "jugador" else "jugadores"}")
+                            }
+                        }
+                    }
                     Text(
-                        text = if (uiState.isLoadingGlobalSearchDays) {
-                            "Buscando \"$query\" en Ayer, Hoy y Mañana..."
-                        } else {
-                            "$totalMatchesCount ${if (totalMatchesCount == 1) "partido" else "partidos"} en Ayer, Hoy y Mañana"
-                        },
+                        text = summaryText,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = TabularNumFeature
@@ -1215,6 +1314,75 @@ private fun GlobalSearchResultsContent(
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Sección simultánea: Jugadores cargados en la jornada / ESPN
+        if (query.length >= 2 && (matchedPlayers.isNotEmpty() || uiState.isSearchingPlayers)) {
+            item(key = "global_search_players_header", contentType = "global_players_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 6.dp, start = 4.dp, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "⚡ Jugadores",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = TacticalCyan
+                    )
+                    if (uiState.isSearchingPlayers && matchedPlayers.isEmpty()) {
+                        Text(
+                            text = "Buscando jugadores...",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (matchedPlayers.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = TacticalCyan.copy(alpha = 0.14f),
+                            border = BorderStroke(0.75.dp, TacticalCyan.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "${matchedPlayers.size} ${if (matchedPlayers.size == 1) "ficha" else "fichas"} · Toca para abrir",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = TabularNumFeature
+                                ),
+                                color = TacticalCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (matchedPlayers.isEmpty() && uiState.isSearchingPlayers) {
+                item(key = "global_search_players_shimmer", contentType = "global_players_shimmer") {
+                    ShimmerBlock(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .padding(bottom = 10.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        accentColor = TacticalCyan
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    items = matchedPlayers,
+                    key = { idx, p -> "global_search_player_${idx}_${p.teamId}_${p.id}_${p.name}" },
+                    contentType = { _, _ -> "global_search_player_card" }
+                ) { _, player ->
+                    Box(modifier = Modifier.padding(bottom = 8.dp)) {
+                        GlobalSearchPlayerCard(
+                            player = player,
+                            isInMatchday = player.teamId.isNotBlank() && player.teamId in matchdayTeamIds,
+                            onClick = { onPlayerClick(player) }
                         )
                     }
                 }

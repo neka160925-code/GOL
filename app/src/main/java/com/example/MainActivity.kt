@@ -419,7 +419,10 @@ fun GolMetricsApp(
                                 onToggleMatchPreAlert = viewModel::toggleMatchPreAlert,
                                 onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
                                 onToggleFavoriteLeague = viewModel::toggleFavoriteLeague,
-                                onOpenQuickPreview = viewModel::loadQuickPreviewForm
+                                onOpenQuickPreview = viewModel::loadQuickPreviewForm,
+                                onOpenSearchPlayer = viewModel::openSearchPlayerDetail,
+                                onDismissSearchPlayer = viewModel::dismissSearchPlayerDetail,
+                                onAnalyzeSearchPlayerWithAi = viewModel::analyzeSearchPlayerWithAi
                             )
                         }
 

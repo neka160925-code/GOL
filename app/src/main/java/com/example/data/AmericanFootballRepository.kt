@@ -8,7 +8,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -557,6 +559,148 @@ class AmericanFootballRepository {
             if (enrichedRoster.isNotEmpty()) teamOverviewCache[cacheKey] = overview
             overview
         }
+    }
+
+    fun getCachedOverviewPlayers(): List<FeaturedPlayerSummary> =
+        teamOverviewCache.values.flatMap { it.allPlayers }
+
+    suspend fun searchPlayersForGlobalSearch(
+        query: String,
+        loadedMatches: List<FootballMatch> = emptyList(),
+        matchedTeams: List<LeagueTeamOption> = emptyList(),
+        maxResults: Int = 10
+    ): List<FeaturedPlayerSummary> = withContext(Dispatchers.IO) {
+        val normQ = normalizeSearchText(query)
+        if (normQ.length < 2) return@withContext emptyList()
+
+        val found = linkedMapOf<String, FeaturedPlayerSummary>()
+        fun addIfMatches(p: FeaturedPlayerSummary, forceAccept: Boolean = false) {
+            if (p.name.isBlank()) return
+            val matches = forceAccept ||
+                normalizeSearchText(p.name).contains(normQ) ||
+                normalizeSearchText(p.shortName).contains(normQ) ||
+                normalizeSearchText(p.teamName).contains(normQ) ||
+                normalizeSearchText(p.teamAbbr).contains(normQ) ||
+                (p.jersey.isNotBlank() && p.jersey == normQ)
+            if (!matches) return
+            val key = "${normalizeSearchText(p.name)}_${p.teamId.ifBlank { normalizeSearchText(p.teamName) }}"
+            val existing = found[key]
+            if (existing == null || p.recentMatches.size > existing.recentMatches.size || p.impactRankScore > existing.impactRankScore) {
+                found[key] = p
+            }
+        }
+
+        teamOverviewCache.values.forEach { ov -> ov.allPlayers.forEach { addIfMatches(it) } }
+        loadedMatches.forEach { m -> (m.featuredPlayers + m.homePlayers + m.awayPlayers).forEach { addIfMatches(it) } }
+
+        runCatching {
+            val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+            val url = "https://site.web.api.espn.com/apis/common/v3/search?query=$encoded&limit=10&type=player&sport=football"
+            val body = executeGet(url)
+            if (!body.isNullOrBlank()) {
+                val root = JSONObject(body)
+                fun parseItem(obj: JSONObject) {
+                    val name = obj.optString("displayName").ifBlank { obj.optString("name") }.trim()
+                    if (name.isBlank()) return
+                    val id = obj.optString("id").ifBlank { "am_${normalizeSearchText(name)}" }
+                    val jersey = obj.optString("jersey")
+                    val headshot = obj.optJSONObject("image")?.optString("default").orEmpty()
+                        .ifBlank { obj.optJSONObject("headshot")?.optString("href").orEmpty() }
+                    var teamId = ""
+                    var teamName = ""
+                    var teamAbbr = ""
+                    val rels = obj.optJSONArray("teamRelationships")
+                    if (rels != null && rels.length() > 0) {
+                        val core = rels.optJSONObject(0)?.optJSONObject("core") ?: rels.optJSONObject(0)
+                        if (core != null) {
+                            teamId = core.optString("id")
+                            teamName = core.optString("displayName").ifBlank { core.optString("shortDisplayName") }
+                            teamAbbr = core.optString("abbreviation")
+                        }
+                    }
+                    if (teamName.isBlank()) {
+                        teamName = obj.optString("subtitle").substringBefore("•").substringBefore("·").trim()
+                    }
+                    val pos = obj.optJSONObject("position")?.optString("abbreviation").orEmpty()
+                        .ifBlank { obj.optString("position") }
+                    addIfMatches(
+                        FeaturedPlayerSummary(
+                            id = id,
+                            name = name,
+                            shortName = obj.optString("shortName").ifBlank { name },
+                            jersey = jersey,
+                            position = pos.ifBlank { "ATH" },
+                            headshotUrl = headshot,
+                            teamId = teamId,
+                            teamName = teamName,
+                            teamAbbr = teamAbbr.ifBlank { teamName.take(3).uppercase() },
+                            isHome = true,
+                            highlightTag = "Jugador ESPN",
+                            impactRankScore = 1.5,
+                            sport = SportMode.AMERICAN_FOOTBALL
+                        ),
+                        forceAccept = true
+                    )
+                }
+                val items = root.optJSONArray("items") ?: JSONArray()
+                for (i in 0 until items.length()) items.optJSONObject(i)?.let(::parseItem)
+                val results = root.optJSONArray("results") ?: JSONArray()
+                for (i in 0 until results.length()) {
+                    val contents = results.optJSONObject(i)?.optJSONArray("contents") ?: continue
+                    for (j in 0 until contents.length()) contents.optJSONObject(j)?.let(::parseItem)
+                }
+            }
+        }
+
+        if (matchedTeams.isNotEmpty() && found.size < 4) {
+            matchedTeams.take(1).forEach { team ->
+                val slug = team.leagueSlug.ifBlank { "nfl" }
+                val summary = TeamSummary(
+                    id = team.teamId,
+                    name = team.name,
+                    shortName = team.shortName,
+                    abbreviation = team.shortName.take(3).uppercase(),
+                    logoUrl = team.logoUrl,
+                    colorHex = "00E676"
+                )
+                runCatching { fetchTeamRosterPlayers(slug, summary, isHome = true) }
+                    .getOrDefault(emptyList())
+                    .forEach { addIfMatches(it) }
+            }
+        }
+
+        found.values
+            .sortedWith(
+                compareByDescending<FeaturedPlayerSummary> { normalizeSearchText(it.name).contains(normQ) }
+                    .thenByDescending { it.impactRankScore }
+                    .thenBy { it.name }
+            )
+            .take(maxResults)
+    }
+
+    suspend fun enrichPlayerForDetailCard(
+        player: FeaturedPlayerSummary,
+        leagueSlugHint: String = "nfl"
+    ): FeaturedPlayerSummary = withContext(Dispatchers.IO) {
+        if (player.recentMatches.isNotEmpty() || player.teamId.isBlank()) return@withContext player
+        val effectiveSlug = if (leagueSlugHint.isBlank() || leagueSlugHint == "all_american" || leagueSlugHint == "all") "nfl" else leagueSlugHint
+        val ov = runCatching {
+            fetchTeamPlayersOverview(
+                leagueSlug = effectiveSlug,
+                team = LeagueTeamOption(
+                    teamId = player.teamId,
+                    name = player.teamName.ifBlank { "Equipo" },
+                    shortName = player.teamName.ifBlank { "Equipo" },
+                    logoUrl = "",
+                    leagueSlug = effectiveSlug
+                ),
+                forceRefresh = false
+            )
+        }.getOrNull() ?: return@withContext player
+        val normTarget = normalizeSearchText(player.name)
+        ov.allPlayers.firstOrNull { it.id == player.id }
+            ?: ov.allPlayers.firstOrNull { normalizeSearchText(it.name) == normTarget }
+            ?: player
     }
 
     suspend fun buildTeamContextMatchForAi(

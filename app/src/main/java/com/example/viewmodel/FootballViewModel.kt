@@ -16,6 +16,7 @@ import com.example.data.AmericanFootballPredictionEngine
 import com.example.data.AmericanFootballRepository
 import com.example.data.BettingMarketOption
 import com.example.data.DateFilterOption
+import com.example.data.EventKind
 import com.example.data.FavoriteTeamAiSummary
 import com.example.data.FavoriteTeamCalendarData
 import com.example.data.FeaturedPlayerSummary
@@ -30,12 +31,14 @@ import com.example.data.MatchChatMessage
 import com.example.data.MatchPrediction
 import com.example.data.MatchStatus
 import com.example.data.ParlayLeg
+import com.example.data.PlayerMatchStatLine
 import com.example.data.PoissonPredictionEngine
 import com.example.data.SportMode
 import com.example.data.UpdateCheckOutcome
 import com.example.data.WhatIfSimulationResult
 import com.example.data.StandingRow
 import com.example.data.SupportedLeagues
+import com.example.data.TeamLineup
 import com.example.data.TeamPlayersOverview
 import com.example.data.TeamScheduledFixture
 import com.example.data.TeamSummary
@@ -191,8 +194,13 @@ data class MatchesUiState(
     val errorByDate: Map<DateFilterOption, String> = emptyMap(),
     val upcomingSearchMatches: List<FootballMatch> = emptyList(),
     val searchMatchedTeams: List<LeagueTeamOption> = emptyList(),
+    val searchMatchedPlayers: List<FeaturedPlayerSummary> = emptyList(),
     val isSearchingMatchesAndTeams: Boolean = false,
+    val isSearchingPlayers: Boolean = false,
     val isLoadingGlobalSearchDays: Boolean = false,
+    val selectedSearchPlayer: FeaturedPlayerSummary? = null,
+    val isEnrichingSearchPlayer: Boolean = false,
+    val searchPlayerAiStates: Map<String, PlayerAiUiState> = emptyMap(),
     val favoriteTeamIds: Set<String> = emptySet(),
     val favoriteLeagueSlugs: Set<String> = emptySet(),
     val scheduledAlertMatchIds: Set<String> = emptySet(),
@@ -613,6 +621,8 @@ class FootballViewModel(
     private var adjacentDaysPreloadJob: Job? = null
     private var preMatchScenariosJob: Job? = null
     private var dailyRadarJob: Job? = null
+    private var searchPlayerEnrichJob: Job? = null
+    private val searchPlayerAiJobs = mutableMapOf<String, Job>()
     private val prefetchedLiveDetails = ConcurrentHashMap<String, Pair<Long, FootballMatch>>()
     private val lastLineupProbeAt = ConcurrentHashMap<String, Long>()
     @Volatile
@@ -1541,14 +1551,18 @@ class FootballViewModel(
         val allSlug = SupportedLeagues.allChipFor(activeSport).slug
         val trimmed = query.trim()
 
+        val quickDaysSnap = if (trimmed.isNotEmpty()) snapshotGlobalSearchQuickDays(activeSport) else emptyMap()
+        val instantPlayers = if (trimmed.length >= 2) {
+            collectInstantMatchdayPlayers(activeSport, trimmed, quickDaysSnap.values.flatten())
+        } else {
+            emptyList()
+        }
+
         _matchesState.update {
             it.copy(
                 searchQuery = query,
-                globalSearchMatchesByDate = if (trimmed.isNotEmpty()) {
-                    snapshotGlobalSearchQuickDays(activeSport)
-                } else {
-                    emptyMap()
-                }
+                globalSearchMatchesByDate = quickDaysSnap,
+                searchMatchedPlayers = instantPlayers
             )
         }
 
@@ -1558,7 +1572,9 @@ class FootballViewModel(
             _matchesState.update {
                 it.copy(
                     searchMatchedTeams = emptyList(),
+                    searchMatchedPlayers = emptyList(),
                     isSearchingMatchesAndTeams = false,
+                    isSearchingPlayers = false,
                     isLoadingGlobalSearchDays = false
                 )
             }
@@ -1617,10 +1633,20 @@ class FootballViewModel(
                 } finally {
                     if (_selectedSport.value == activeSport) {
                         _matchesState.update {
+                            val updatedQuick = if (it.isGlobalSearchActive) {
+                                snapshotGlobalSearchQuickDays(activeSport)
+                            } else it.globalSearchMatchesByDate
+                            val refreshedPlayers = if (it.searchQuery.trim().length >= 2) {
+                                mergePlayerSearchResults(
+                                    local = collectInstantMatchdayPlayers(activeSport, it.searchQuery.trim(), updatedQuick.values.flatten()),
+                                    remote = it.searchMatchedPlayers,
+                                    query = it.searchQuery.trim(),
+                                    matchdayMatches = updatedQuick.values.flatten()
+                                )
+                            } else it.searchMatchedPlayers
                             it.copy(
-                                globalSearchMatchesByDate = if (it.isGlobalSearchActive) {
-                                    snapshotGlobalSearchQuickDays(activeSport)
-                                } else it.globalSearchMatchesByDate,
+                                globalSearchMatchesByDate = updatedQuick,
+                                searchMatchedPlayers = refreshedPlayers,
                                 isLoadingGlobalSearchDays = false
                             )
                         }
@@ -1633,40 +1659,87 @@ class FootballViewModel(
             _matchesState.update {
                 it.copy(
                     searchMatchedTeams = emptyList(),
-                    isSearchingMatchesAndTeams = false
+                    searchMatchedPlayers = emptyList(),
+                    isSearchingMatchesAndTeams = false,
+                    isSearchingPlayers = false
                 )
             }
             return
         }
 
         matchesSearchJob = launchSafe {
-            _matchesState.update { it.copy(isSearchingMatchesAndTeams = true) }
-            delay(250)
+            _matchesState.update {
+                it.copy(
+                    isSearchingMatchesAndTeams = true,
+                    isSearchingPlayers = true
+                )
+            }
+            delay(120)
             try {
+                val currentGlobalPool = _matchesState.value.globalSearchMatchesByDate.values.flatten()
+                val loadedPool = (_matchesState.value.matches + _liveMatchesState.value.matches + currentGlobalPool)
+                    .distinctBy { it.id }
+
                 if (activeSport == SportMode.AMERICAN_FOOTBALL) {
                     val nfl = runCatching { americanRepository.fetchLeagueTeams("nfl") }.getOrDefault(emptyList())
                     val ncaa = runCatching { americanRepository.fetchLeagueTeams("college-football") }.getOrDefault(emptyList())
                     val teams = (nfl + ncaa).filter {
-                        it.name.contains(trimmed, ignoreCase = true) ||
-                            it.shortName.contains(trimmed, ignoreCase = true)
+                        normalizeSearchText(it.name).contains(normalizeSearchText(trimmed)) ||
+                            normalizeSearchText(it.shortName).contains(normalizeSearchText(trimmed))
                     }.distinctBy { it.teamId }.take(15)
+                    val remotePlayers = runCatching {
+                        americanRepository.searchPlayersForGlobalSearch(
+                            query = trimmed,
+                            loadedMatches = loadedPool,
+                            matchedTeams = teams
+                        )
+                    }.getOrDefault(emptyList())
+                    val mergedPlayers = mergePlayerSearchResults(
+                        local = collectInstantMatchdayPlayers(activeSport, trimmed, loadedPool),
+                        remote = remotePlayers,
+                        query = trimmed,
+                        matchdayMatches = loadedPool
+                    )
                     _matchesState.update {
                         it.copy(
                             searchMatchedTeams = teams,
-                            isSearchingMatchesAndTeams = false
+                            searchMatchedPlayers = mergedPlayers,
+                            isSearchingMatchesAndTeams = false,
+                            isSearchingPlayers = false
                         )
                     }
                 } else {
-                    val currentGlobalPool = _matchesState.value.globalSearchMatchesByDate.values.flatten()
-                    val loadedPool = (_matchesState.value.matches + _liveMatchesState.value.matches + currentGlobalPool)
-                        .distinctBy { it.id }
-                    val teams = repository.searchTeamsWorldwide(trimmed, loadedPool)
-                    val upcomingPool = repository.fetchUpcomingPool14Days()
+                    val teamsDef = async(Dispatchers.IO) {
+                        runCatching { repository.searchTeamsWorldwide(trimmed, loadedPool) }.getOrDefault(emptyList())
+                    }
+                    val upcomingDef = async(Dispatchers.IO) {
+                        runCatching { repository.fetchUpcomingPool14Days() }.getOrDefault(emptyList())
+                    }
+                    val teams = teamsDef.await()
+                    val remotePlayersDef = async(Dispatchers.IO) {
+                        runCatching {
+                            repository.searchPlayersForGlobalSearch(
+                                query = trimmed,
+                                loadedMatches = loadedPool,
+                                matchedTeams = teams
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    val upcomingPool = upcomingDef.await()
+                    val remotePlayers = remotePlayersDef.await()
+                    val mergedPlayers = mergePlayerSearchResults(
+                        local = collectInstantMatchdayPlayers(activeSport, trimmed, loadedPool),
+                        remote = remotePlayers,
+                        query = trimmed,
+                        matchdayMatches = loadedPool
+                    )
                     _matchesState.update {
                         it.copy(
                             searchMatchedTeams = teams,
+                            searchMatchedPlayers = mergedPlayers,
                             upcomingSearchMatches = upcomingPool,
-                            isSearchingMatchesAndTeams = false
+                            isSearchingMatchesAndTeams = false,
+                            isSearchingPlayers = false
                         )
                     }
                 }
@@ -1674,7 +1747,368 @@ class FootballViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Search expansion skipped: ${e.message}")
-                _matchesState.update { it.copy(isSearchingMatchesAndTeams = false) }
+                _matchesState.update {
+                    it.copy(
+                        isSearchingMatchesAndTeams = false,
+                        isSearchingPlayers = false
+                    )
+                }
+            }
+        }
+    }
+
+    private fun collectInstantMatchdayPlayers(
+        sport: SportMode,
+        query: String,
+        quickDaysMatches: List<FootballMatch>
+    ): List<FeaturedPlayerSummary> {
+        val normQ = normalizeSearchText(query)
+        if (normQ.length < 2) return emptyList()
+
+        val allMatchesPool = buildList {
+            addAll(quickDaysMatches)
+            addAll(_matchesState.value.matches)
+            addAll(_liveMatchesState.value.matches)
+            _detailState.value.match?.let { add(it) }
+            prefetchedLiveDetails.values.forEach { add(it.second) }
+        }.filter { it.sport == sport }.distinctBy { it.id }
+
+        val matchdayTeamIds = buildSet {
+            allMatchesPool.forEach { m ->
+                if (m.homeTeam.id.isNotBlank()) add(m.homeTeam.id)
+                if (m.awayTeam.id.isNotBlank()) add(m.awayTeam.id)
+            }
+        }
+
+        val candidates = linkedMapOf<String, FeaturedPlayerSummary>()
+
+        fun richness(p: FeaturedPlayerSummary): Int =
+            (if (p.recentMatches.isNotEmpty()) 40 else 0) +
+                (if (p.seasonAppearances > 0 || p.seasonGoals > 0 || p.seasonAssists > 0) 20 else 0) +
+                (if (p.currentMatchStats != null) 15 else 0) +
+                (if (p.headshotUrl.isNotBlank()) 10 else 0) +
+                (if (p.jersey.isNotBlank()) 5 else 0)
+
+        fun matchesQuery(p: FeaturedPlayerSummary): Boolean =
+            normalizeSearchText(p.name).contains(normQ) ||
+                normalizeSearchText(p.shortName).contains(normQ) ||
+                normalizeSearchText(p.teamName).contains(normQ) ||
+                normalizeSearchText(p.teamAbbr).contains(normQ) ||
+                (p.jersey.isNotBlank() && p.jersey == normQ)
+
+        fun addCandidate(p: FeaturedPlayerSummary) {
+            if (p.name.isBlank() || !matchesQuery(p)) return
+            val key = "${normalizeSearchText(p.name)}_${p.teamId.ifBlank { normalizeSearchText(p.teamName) }}"
+            val existing = candidates[key]
+            if (existing == null || richness(p) > richness(existing)) {
+                candidates[key] = p
+            }
+        }
+
+        // 1. Cached overviews & Players tab overview
+        val cachedOverviews = if (sport == SportMode.AMERICAN_FOOTBALL) {
+            americanRepository.getCachedOverviewPlayers()
+        } else {
+            repository.getCachedOverviewPlayers()
+        }
+        cachedOverviews.forEach(::addCandidate)
+        _playersState.value.overview?.allPlayers
+            ?.filter { it.sport == sport }
+            ?.forEach(::addCandidate)
+
+        // 2. Match featuredPlayers, homePlayers, awayPlayers, lineups, and goalscorers/events
+        allMatchesPool.forEach { m ->
+            (m.featuredPlayers + m.homePlayers + m.awayPlayers).forEach(::addCandidate)
+
+            fun addFromLineup(lineup: TeamLineup?, team: TeamSummary, isHome: Boolean) {
+                lineup?.players?.forEach { lp ->
+                    if (lp.name.isBlank()) return@forEach
+                    val pos = lp.position.ifBlank { "MED" }
+                    addCandidate(
+                        FeaturedPlayerSummary(
+                            id = "ln_${team.id}_${normalizeSearchText(lp.name)}",
+                            name = lp.name,
+                            shortName = lp.name,
+                            jersey = lp.jersey,
+                            position = pos,
+                            headshotUrl = "",
+                            teamId = team.id,
+                            teamName = team.shortName.ifBlank { team.name },
+                            teamAbbr = team.abbreviation.ifBlank { team.shortName.take(3).uppercase() },
+                            isHome = isHome,
+                            highlightTag = if (lp.isStarter) "Titular en la jornada" else "Convocado en la jornada",
+                            impactRankScore = if (lp.isStarter) 2.8 else 1.5,
+                            sport = sport,
+                            heatmapZoneLabel = when (pos.uppercase()) {
+                                "POR", "GK" -> "Área Propia y Salida"
+                                "DEF" -> "Zaga Central / Banda"
+                                "MED" -> "Mediocampo y 3/4"
+                                "DEL" -> "Área Rival y Media Luna"
+                                else -> "Zona Mixta"
+                            }
+                        )
+                    )
+                }
+            }
+            addFromLineup(m.homeLineup, m.homeTeam, true)
+            addFromLineup(m.awayLineup, m.awayTeam, false)
+
+            // Scorers & key event protagonists in Today/Yesterday/Tomorrow scoreboards
+            m.events
+                .filter { it.playerName.isNotBlank() && it.kind != EventKind.OTHER }
+                .groupBy { "${normalizeSearchText(it.playerName)}_${it.isHome}" }
+                .values
+                .forEach { evList ->
+                    val first = evList.first()
+                    val team = if (first.isHome) m.homeTeam else m.awayTeam
+                    val goalsCount = evList.count { it.kind == EventKind.GOAL || it.kind == EventKind.PENALTY_GOAL }
+                    val yellowCount = evList.count { it.kind == EventKind.YELLOW_CARD }
+                    val redCount = evList.count { it.kind == EventKind.RED_CARD }
+                    val tag = when {
+                        goalsCount >= 2 -> "⚽ Doblete en la jornada ($goalsCount goles)"
+                        goalsCount == 1 -> "⚽ Gol hoy (${evList.first { it.kind == EventKind.GOAL || it.kind == EventKind.PENALTY_GOAL }.minuteDisplay})"
+                        redCount > 0 -> "🟥 Expulsado en la jornada"
+                        yellowCount > 0 -> "🟨 Amonestado en la jornada"
+                        else -> "Protagonista en la jornada"
+                    }
+                    addCandidate(
+                        FeaturedPlayerSummary(
+                            id = "ev_${team.id}_${normalizeSearchText(first.playerName)}",
+                            name = first.playerName,
+                            shortName = first.playerName,
+                            jersey = "",
+                            position = if (goalsCount > 0) "DEL" else "MED",
+                            headshotUrl = "",
+                            teamId = team.id,
+                            teamName = team.shortName.ifBlank { team.name },
+                            teamAbbr = team.abbreviation.ifBlank { team.shortName.take(3).uppercase() },
+                            isHome = first.isHome,
+                            seasonGoals = goalsCount,
+                            seasonYellowCards = yellowCount,
+                            seasonRedCards = redCount,
+                            currentMatchStats = PlayerMatchStatLine(
+                                eventId = m.id,
+                                dateDisplay = m.localDateDisplay,
+                                opponentName = if (first.isHome) m.awayTeam.shortName else m.homeTeam.shortName,
+                                matchScoreDisplay = "${m.homeTeam.score ?: 0} - ${m.awayTeam.score ?: 0}",
+                                isHomeMatch = first.isHome,
+                                starter = true,
+                                subbedIn = false,
+                                goals = goalsCount,
+                                yellowCards = yellowCount,
+                                redCards = redCount
+                            ),
+                            highlightTag = tag,
+                            impactRankScore = 3.5 + goalsCount * 4.0,
+                            sport = sport,
+                            heatmapZoneLabel = if (goalsCount > 0) "Área Rival y Media Luna" else "Mediocampo y 3/4"
+                        )
+                    )
+                }
+        }
+
+        return candidates.values
+            .sortedWith(
+                compareByDescending<FeaturedPlayerSummary> { it.teamId.isNotBlank() && it.teamId in matchdayTeamIds }
+                    .thenByDescending { normalizeSearchText(it.name).contains(normQ) }
+                    .thenByDescending { normalizeSearchText(it.name).startsWith(normQ) }
+                    .thenByDescending { it.impactRankScore }
+                    .thenByDescending { it.seasonGoals * 3 + it.seasonAssists * 2 }
+                    .thenBy { it.name }
+            )
+            .take(12)
+    }
+
+    private fun mergePlayerSearchResults(
+        local: List<FeaturedPlayerSummary>,
+        remote: List<FeaturedPlayerSummary>,
+        query: String,
+        matchdayMatches: List<FootballMatch>
+    ): List<FeaturedPlayerSummary> {
+        val normQ = normalizeSearchText(query)
+        val matchdayTeamIds = buildSet {
+            matchdayMatches.forEach { m ->
+                if (m.homeTeam.id.isNotBlank()) add(m.homeTeam.id)
+                if (m.awayTeam.id.isNotBlank()) add(m.awayTeam.id)
+            }
+        }
+        val merged = linkedMapOf<String, FeaturedPlayerSummary>()
+
+        fun richness(p: FeaturedPlayerSummary): Int =
+            (if (p.recentMatches.isNotEmpty()) 40 else 0) +
+                (if (p.seasonAppearances > 0 || p.seasonGoals > 0 || p.seasonAssists > 0) 20 else 0) +
+                (if (p.currentMatchStats != null) 15 else 0) +
+                (if (p.headshotUrl.isNotBlank()) 10 else 0) +
+                (if (p.jersey.isNotBlank()) 5 else 0)
+
+        (local + remote).forEach { p ->
+            if (p.name.isBlank()) return@forEach
+            val key = "${normalizeSearchText(p.name)}_${p.teamId.ifBlank { normalizeSearchText(p.teamName) }}"
+            val existing = merged[key]
+            if (existing == null || richness(p) > richness(existing)) {
+                merged[key] = if (existing != null) {
+                    p.copy(
+                        headshotUrl = p.headshotUrl.ifBlank { existing.headshotUrl },
+                        jersey = p.jersey.ifBlank { existing.jersey },
+                        teamId = p.teamId.ifBlank { existing.teamId },
+                        teamName = p.teamName.ifBlank { existing.teamName },
+                        teamAbbr = p.teamAbbr.ifBlank { existing.teamAbbr },
+                        currentMatchStats = p.currentMatchStats ?: existing.currentMatchStats
+                    )
+                } else p
+            }
+        }
+
+        return merged.values
+            .sortedWith(
+                compareByDescending<FeaturedPlayerSummary> { it.teamId.isNotBlank() && it.teamId in matchdayTeamIds }
+                    .thenByDescending { normalizeSearchText(it.name).contains(normQ) }
+                    .thenByDescending { normalizeSearchText(it.name).startsWith(normQ) }
+                    .thenByDescending { it.impactRankScore }
+                    .thenByDescending { it.seasonGoals * 3 + it.seasonAssists * 2 + it.seasonAppearances }
+                    .thenBy { it.name }
+            )
+            .take(12)
+    }
+
+    fun openSearchPlayerDetail(player: FeaturedPlayerSummary) {
+        searchPlayerEnrichJob?.cancel()
+        val needsEnrichment = player.recentMatches.isEmpty() && player.teamId.isNotBlank()
+        _matchesState.update {
+            it.copy(
+                selectedSearchPlayer = player,
+                isEnrichingSearchPlayer = needsEnrichment
+            )
+        }
+        if (!needsEnrichment) return
+
+        val allPool = (_matchesState.value.globalSearchMatchesByDate.values.flatten() +
+            _matchesState.value.matches +
+            _liveMatchesState.value.matches)
+        val leagueHint = allPool.firstOrNull {
+            it.homeTeam.id == player.teamId || it.awayTeam.id == player.teamId
+        }?.leagueSlug.orEmpty()
+
+        searchPlayerEnrichJob = launchSafe {
+            try {
+                val enriched = if (player.sport == SportMode.AMERICAN_FOOTBALL) {
+                    americanRepository.enrichPlayerForDetailCard(player, leagueHint)
+                } else {
+                    repository.enrichPlayerForDetailCard(player, leagueHint)
+                }
+                val finalPlayer = enriched.copy(
+                    currentMatchStats = enriched.currentMatchStats ?: player.currentMatchStats
+                )
+                _matchesState.update { st ->
+                    if (st.selectedSearchPlayer?.id == player.id ||
+                        normalizeSearchText(st.selectedSearchPlayer?.name.orEmpty()) == normalizeSearchText(player.name)
+                    ) {
+                        st.copy(
+                            selectedSearchPlayer = finalPlayer,
+                            isEnrichingSearchPlayer = false
+                        )
+                    } else {
+                        st.copy(isEnrichingSearchPlayer = false)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Search player enrichment skipped: ${e.message}")
+                _matchesState.update { it.copy(isEnrichingSearchPlayer = false) }
+            }
+        }
+    }
+
+    fun dismissSearchPlayerDetail() {
+        searchPlayerEnrichJob?.cancel()
+        _matchesState.update {
+            it.copy(
+                selectedSearchPlayer = null,
+                isEnrichingSearchPlayer = false
+            )
+        }
+    }
+
+    fun analyzeSearchPlayerWithAi(player: FeaturedPlayerSummary) {
+        val key = "${player.teamId}_${player.id}"
+        searchPlayerAiJobs[key]?.cancel()
+        searchPlayerAiJobs[key] = launchSafe {
+            _matchesState.update { st ->
+                st.copy(searchPlayerAiStates = st.searchPlayerAiStates + (key to PlayerAiUiState.Loading))
+            }
+            try {
+                val allPool = (_matchesState.value.globalSearchMatchesByDate.values.flatten() +
+                    _liveMatchesState.value.matches +
+                    _matchesState.value.matches).distinctBy { it.id }
+                val existing = allPool.firstOrNull {
+                    it.sport == player.sport &&
+                        (it.homeTeam.id == player.teamId || it.awayTeam.id == player.teamId) &&
+                        it.status != MatchStatus.POST
+                } ?: allPool.firstOrNull {
+                    it.sport == player.sport &&
+                        (it.homeTeam.id == player.teamId || it.awayTeam.id == player.teamId)
+                }
+
+                val contextMatch = existing ?: run {
+                    val tSum = TeamSummary(
+                        id = player.teamId.ifBlank { "team_search" },
+                        name = player.teamName.ifBlank { "Club" },
+                        shortName = player.teamName.ifBlank { "Club" },
+                        abbreviation = player.teamAbbr.ifBlank { "CLB" },
+                        logoUrl = "",
+                        colorHex = "00E676"
+                    )
+                    val oppSum = TeamSummary(
+                        id = "next_opp",
+                        name = "Próximo Rival",
+                        shortName = "Próximo Rival",
+                        abbreviation = "RIV",
+                        logoUrl = "",
+                        colorHex = "00B0FF"
+                    )
+                    FootballMatch(
+                        id = "ctx_search_${player.teamId}_${player.id}",
+                        leagueSlug = "all",
+                        leagueName = "Jornada Actual",
+                        dateIso = "",
+                        localTimeDisplay = "Próximo Juego",
+                        localDateDisplay = "Temporada",
+                        status = MatchStatus.PRE,
+                        statusDetail = "Proyección de temporada",
+                        clockDisplay = "0'",
+                        currentMinute = 0,
+                        venue = "",
+                        homeTeam = tSum,
+                        awayTeam = oppSum,
+                        prediction = PoissonPredictionEngine.calculatePrediction(
+                            homeTeam = tSum,
+                            awayTeam = oppSum,
+                            homeStanding = null,
+                            awayStanding = null,
+                            status = MatchStatus.PRE,
+                            currentMinute = 0,
+                            liveStats = emptyList()
+                        ),
+                        sport = player.sport
+                    )
+                }
+
+                val alignedPlayer = player.copy(isHome = contextMatch.homeTeam.id == player.teamId)
+                val projection = aiRepository.analyzePlayerProjection(contextMatch, alignedPlayer)
+                _matchesState.update { st ->
+                    st.copy(searchPlayerAiStates = st.searchPlayerAiStates + (key to PlayerAiUiState.Success(projection)))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Search player AI error: ${e.message}")
+                _matchesState.update { st ->
+                    st.copy(
+                        searchPlayerAiStates = st.searchPlayerAiStates +
+                            (key to PlayerAiUiState.Error("No se pudo generar el análisis IA en este momento."))
+                    )
+                }
             }
         }
     }
