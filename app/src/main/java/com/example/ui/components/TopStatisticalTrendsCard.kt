@@ -1138,32 +1138,6 @@ fun TopStatisticalTrendsCard(
                         }
                     }
                 }
-
-                HorizontalDivider(color = BorderSubtle.copy(alpha = 0.55f))
-
-                // Discrete informative disclaimer
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Info,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .size(13.dp)
-                    )
-                    Text(
-                        text = "Estimaciones estadísticas informativas basadas en datos reales de ESPN y modelos matemáticos; no constituyen asesoría ni garantía de resultado.",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            lineHeight = 14.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f)
-                    )
-                }
             }
         }
     }

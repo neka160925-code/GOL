@@ -13,6 +13,7 @@ import com.example.data.FootballMatch
 import com.example.data.LeagueTeamOption
 import com.example.data.MatchStatus
 import com.example.data.SportMode
+import com.example.data.TeamAlertFilter
 import com.example.data.WatchedMatchTarget
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -36,6 +37,7 @@ class FavoritesPreferencesRepository(private val context: Context) {
         val FAVORITE_TEAMS_META_JSON = stringPreferencesKey("favorite_teams_meta_json")
         val SCHEDULED_ALERT_MATCH_IDS = stringSetPreferencesKey("scheduled_alert_match_ids")
         val WATCHED_MATCHES_META_JSON = stringPreferencesKey("watched_matches_meta_json")
+        val TEAM_ALERT_FILTERS_JSON = stringPreferencesKey("team_alert_filters_json")
     }
 
     val preferencesFlow: Flow<AlertPreferences> = context.favoritesDataStore.data.map { prefs ->
@@ -46,6 +48,8 @@ class FavoritesPreferencesRepository(private val context: Context) {
             .filter { it.teamId in teamIds }
         val watchedMatches = parseWatchedMatchesJson(prefs[Keys.WATCHED_MATCHES_META_JSON].orEmpty())
             .filter { it.matchId in scheduledIds }
+        val teamFilters = parseTeamAlertFiltersJson(prefs[Keys.TEAM_ALERT_FILTERS_JSON].orEmpty())
+            .filterKeys { it in teamIds }
 
         AlertPreferences(
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
@@ -59,7 +63,8 @@ class FavoritesPreferencesRepository(private val context: Context) {
             favoriteLeagueSlugs = leagueSlugs,
             favoriteTeamsMeta = metaList,
             scheduledAlertMatchIds = scheduledIds,
-            watchedMatchesMeta = watchedMatches
+            watchedMatchesMeta = watchedMatches,
+            teamAlertFilters = teamFilters
         )
     }
 
@@ -70,16 +75,35 @@ class FavoritesPreferencesRepository(private val context: Context) {
             val currentMeta = parseTeamsMetaJson(prefs[Keys.FAVORITE_TEAMS_META_JSON].orEmpty())
                 .associateBy { it.teamId }
                 .toMutableMap()
+            val currentFilters = parseTeamAlertFiltersJson(prefs[Keys.TEAM_ALERT_FILTERS_JSON].orEmpty())
+                .toMutableMap()
 
             if (currentIds.contains(team.teamId)) {
                 currentIds.remove(team.teamId)
                 currentMeta.remove(team.teamId)
+                currentFilters.remove(team.teamId)
             } else {
                 currentIds.add(team.teamId)
                 currentMeta[team.teamId] = team
+                currentFilters.putIfAbsent(team.teamId, TeamAlertFilter())
             }
             prefs[Keys.FAVORITE_TEAM_IDS] = currentIds
             prefs[Keys.FAVORITE_TEAMS_META_JSON] = encodeTeamsMetaJson(currentMeta.values.toList())
+            prefs[Keys.TEAM_ALERT_FILTERS_JSON] = encodeTeamAlertFiltersJson(currentFilters)
+        }
+    }
+
+    suspend fun updateTeamAlertFilter(
+        teamId: String,
+        transform: (TeamAlertFilter) -> TeamAlertFilter
+    ) {
+        if (teamId.isBlank()) return
+        context.favoritesDataStore.edit { prefs ->
+            val currentFilters = parseTeamAlertFiltersJson(prefs[Keys.TEAM_ALERT_FILTERS_JSON].orEmpty())
+                .toMutableMap()
+            val existing = currentFilters[teamId] ?: TeamAlertFilter()
+            currentFilters[teamId] = transform(existing)
+            prefs[Keys.TEAM_ALERT_FILTERS_JSON] = encodeTeamAlertFiltersJson(currentFilters)
         }
     }
 
@@ -273,5 +297,39 @@ class FavoritesPreferencesRepository(private val context: Context) {
             )
         }
         return arr.toString()
+    }
+
+    private fun parseTeamAlertFiltersJson(raw: String): Map<String, TeamAlertFilter> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = linkedMapOf<String, TeamAlertFilter>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val teamId = keys.next()
+                val item = obj.optJSONObject(teamId) ?: continue
+                result[teamId] = TeamAlertFilter(
+                    notifyGoals = item.optBoolean("goals", true),
+                    notifyLineup = item.optBoolean("lineup", true),
+                    notifyStartEnd = item.optBoolean("startEnd", true)
+                )
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeTeamAlertFiltersJson(filters: Map<String, TeamAlertFilter>): String {
+        val obj = JSONObject()
+        filters.forEach { (teamId, filter) ->
+            obj.put(
+                teamId,
+                JSONObject().apply {
+                    put("goals", filter.notifyGoals)
+                    put("lineup", filter.notifyLineup)
+                    put("startEnd", filter.notifyStartEnd)
+                }
+            )
+        }
+        return obj.toString()
     }
 }

@@ -52,6 +52,9 @@ class MatchesCacheRepository(private val context: Context) {
     private fun lastViewedSnapshotKey(sport: SportMode) =
         stringPreferencesKey("cache_last_viewed_${sport.name}")
 
+    private fun liveSnapshotKey(sport: SportMode) =
+        stringPreferencesKey("cache_live_snapshot_${sport.name}")
+
     suspend fun saveMatches(
         sport: SportMode,
         leagueSlug: String,
@@ -155,9 +158,27 @@ class MatchesCacheRepository(private val context: Context) {
         }.getOrNull()
     }
 
+    suspend fun saveLiveSnapshot(
+        sport: SportMode,
+        liveMatches: List<FootballMatch>
+    ) {
+        if (liveMatches.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        val encoded = encodePayload(liveMatches, nowMs)
+        runCatching {
+            context.matchesCacheDataStore.edit { prefs ->
+                prefs[liveSnapshotKey(sport)] = encoded
+            }
+        }
+    }
+
     suspend fun loadLiveFallback(sport: SportMode): CachedMatchesResult? {
         return runCatching {
             val prefs = context.matchesCacheDataStore.data.first()
+            val directLive = decodePayload(prefs[liveSnapshotKey(sport)].orEmpty())
+            if (directLive != null && directLive.matches.isNotEmpty()) {
+                return@runCatching refreshLocalDisplays(directLive)
+            }
             val pool = decodePayload(prefs[poolKey(sport)].orEmpty()) ?: return@runCatching null
             val liveCached = pool.matches.filter { it.status == MatchStatus.LIVE }
             if (liveCached.isEmpty()) return@runCatching null

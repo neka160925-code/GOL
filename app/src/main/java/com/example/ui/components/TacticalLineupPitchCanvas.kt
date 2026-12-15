@@ -1,8 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,12 +27,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,6 +52,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -54,6 +62,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.EventKind
+import com.example.data.FeaturedPlayerSummary
 import com.example.data.LineupPlayer
 import com.example.data.MatchEvent
 import com.example.data.TeamLineup
@@ -65,9 +74,11 @@ import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.LiveCrimson
 import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.TacticalCyan
+import com.example.ui.theme.TabularNumFeature
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.ui.theme.cyberPitchBorderBrush
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class PitchViewMode {
@@ -83,10 +94,40 @@ private data class PositionedPlayer(
     val yFraction: Float, // 0f..1f top to bottom
     val accent: Color,
     val goals: Int,
+    val assists: Int,
     val yellowCards: Int,
     val redCards: Int,
-    val subbedOut: Boolean
-)
+    val subbedOut: Boolean,
+    val subOutMinute: String,
+    val matchedProfile: FeaturedPlayerSummary?,
+    val playerEvents: List<MatchEvent>
+) {
+    val effectiveShots: Int get() = maxOf(player.matchShots, matchedProfile?.currentMatchStats?.shots ?: 0)
+    val effectiveShotsOnTarget: Int get() = maxOf(player.matchShotsOnTarget, matchedProfile?.currentMatchStats?.shotsOnTarget ?: 0)
+    val effectiveSaves: Int get() = maxOf(player.matchSaves, matchedProfile?.currentMatchStats?.saves ?: 0)
+    val effectiveFoulsCommitted: Int get() = maxOf(player.matchFoulsCommitted, matchedProfile?.currentMatchStats?.foulsCommitted ?: 0)
+    val effectiveAccuratePasses: Int get() = matchedProfile?.currentMatchStats?.accuratePasses ?: 0
+    val effectiveTackles: Int get() = matchedProfile?.currentMatchStats?.tackles ?: 0
+
+    fun computeLiveRating(): Double? {
+        val hasAnyActivity = goals > 0 || assists > 0 || effectiveShots > 0 || effectiveSaves > 0 ||
+            yellowCards > 0 || redCards > 0 || effectiveFoulsCommitted > 0 || effectiveAccuratePasses > 0 ||
+            effectiveTackles > 0 || subbedOut
+        if (!hasAnyActivity) return null
+        matchedProfile?.currentMatchStats?.let { stats ->
+            return stats.computedRating
+        }
+        val isGk = roleTier(player.position) == 0 || (effectiveSaves > 0 && effectiveShots == 0)
+        val raw = if (isGk) {
+            6.5 + effectiveSaves * 0.34 - yellowCards * 0.25 - redCards * 1.4
+        } else {
+            6.35 + goals * 1.05 + assists * 0.72 + effectiveShotsOnTarget * 0.22 +
+                (effectiveShots - effectiveShotsOnTarget).coerceAtLeast(0) * 0.06 -
+                effectiveFoulsCommitted * 0.05 - yellowCards * 0.30 - redCards * 1.4
+        }
+        return ((raw.coerceIn(5.0, 9.8)) * 10.0).toInt() / 10.0
+    }
+}
 
 @Composable
 fun TacticalLineupPitchSection(
@@ -95,12 +136,14 @@ fun TacticalLineupPitchSection(
     homeTeam: TeamSummary,
     awayTeam: TeamSummary,
     events: List<MatchEvent>,
+    matchPlayers: List<FeaturedPlayerSummary> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     val homeStarters = remember(homeLineup) { homeLineup?.players?.filter { it.isStarter }.orEmpty() }
     val awayStarters = remember(awayLineup) { awayLineup?.players?.filter { it.isStarter }.orEmpty() }
     if (homeStarters.isEmpty() && awayStarters.isEmpty()) return
 
+    val haptics = LocalHapticFeedback.current
     val canShowBoth = homeStarters.isNotEmpty() && awayStarters.isNotEmpty()
     var viewModeIdx by remember(homeLineup?.teamId, awayLineup?.teamId) {
         mutableIntStateOf(
@@ -127,6 +170,12 @@ fun TacticalLineupPitchSection(
     val awayEvents = remember(events, awayTeam.id) {
         events.filter { !it.isHome || it.teamId == awayTeam.id }
     }
+    val homeProfiles = remember(matchPlayers, homeTeam.id) {
+        matchPlayers.filter { it.isHome || it.teamId == homeTeam.id }
+    }
+    val awayProfiles = remember(matchPlayers, awayTeam.id) {
+        matchPlayers.filter { !it.isHome || it.teamId == awayTeam.id }
+    }
 
     val homeResolvedFormation = remember(homeLineup, homeStarters) {
         resolveFormationString(homeLineup?.formation.orEmpty(), homeStarters)
@@ -135,7 +184,7 @@ fun TacticalLineupPitchSection(
         resolveFormationString(awayLineup?.formation.orEmpty(), awayStarters)
     }
 
-    val positionedPlayers = remember(viewMode, homeLineup, awayLineup, events) {
+    val positionedPlayers = remember(viewMode, homeLineup, awayLineup, events, matchPlayers) {
         when (viewMode) {
             PitchViewMode.BOTH -> {
                 val awayNodes = buildPositionedTeamNodes(
@@ -145,7 +194,8 @@ fun TacticalLineupPitchSection(
                     isTopHalf = true,
                     fullPitchSingleTeam = false,
                     accent = TacticalCyan,
-                    events = awayEvents
+                    events = awayEvents,
+                    profiles = awayProfiles
                 )
                 val homeNodes = buildPositionedTeamNodes(
                     starters = homeStarters,
@@ -154,7 +204,8 @@ fun TacticalLineupPitchSection(
                     isTopHalf = false,
                     fullPitchSingleTeam = false,
                     accent = TurfEmerald,
-                    events = homeEvents
+                    events = homeEvents,
+                    profiles = homeProfiles
                 )
                 awayNodes + homeNodes
             }
@@ -165,7 +216,8 @@ fun TacticalLineupPitchSection(
                 isTopHalf = false,
                 fullPitchSingleTeam = true,
                 accent = TurfEmerald,
-                events = homeEvents
+                events = homeEvents,
+                profiles = homeProfiles
             )
             PitchViewMode.AWAY -> buildPositionedTeamNodes(
                 starters = awayStarters,
@@ -174,7 +226,8 @@ fun TacticalLineupPitchSection(
                 isTopHalf = false,
                 fullPitchSingleTeam = true,
                 accent = TacticalCyan,
-                events = awayEvents
+                events = awayEvents,
+                profiles = awayProfiles
             )
         }
     }
@@ -217,7 +270,7 @@ fun TacticalLineupPitchSection(
                     Spacer(Modifier.width(9.dp))
                     Column {
                         Text(
-                            text = "Cancha Táctica de Formaciones",
+                            text = "Pizarra Táctica de Alineaciones",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
@@ -225,11 +278,11 @@ fun TacticalLineupPitchSection(
                         )
                         val subtitle = when (viewMode) {
                             PitchViewMode.BOTH -> "${homeTeam.shortName} ($homeResolvedFormation) vs ${awayTeam.shortName} ($awayResolvedFormation)"
-                            PitchViewMode.HOME -> "${homeTeam.shortName} • Formación $homeResolvedFormation"
-                            PitchViewMode.AWAY -> "${awayTeam.shortName} • Formación $awayResolvedFormation"
+                            PitchViewMode.HOME -> "${homeTeam.shortName} • Esquema $homeResolvedFormation"
+                            PitchViewMode.AWAY -> "${awayTeam.shortName} • Esquema $awayResolvedFormation"
                         }
                         Text(
-                            text = subtitle,
+                            text = "$subtitle • Toca un jugador",
                             style = MaterialTheme.typography.labelSmall,
                             color = TacticalCyan,
                             maxLines = 1,
@@ -278,7 +331,7 @@ fun TacticalLineupPitchSection(
 
             Spacer(Modifier.height(10.dp))
 
-            // Top Team Banner (Away or Target Goal)
+            // Top Team Banner (Away)
             if (viewMode == PitchViewMode.BOTH) {
                 PitchTeamHeaderStrip(
                     teamName = awayTeam.shortName,
@@ -289,8 +342,8 @@ fun TacticalLineupPitchSection(
                 Spacer(Modifier.height(6.dp))
             }
 
-            // Neon Dark Pitch Canvas + Positioned Players Overlay
-            val pitchAspect = if (viewMode == PitchViewMode.BOTH) 0.68f else 0.88f
+            // Green Stadium Pitch Canvas + Positioned Players Overlay
+            val pitchAspect = if (viewMode == PitchViewMode.BOTH) 0.64f else 0.84f
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -301,7 +354,7 @@ fun TacticalLineupPitchSection(
                         brush = cyberPitchBorderBrush(0.75f),
                         shape = RoundedCornerShape(16.dp)
                     )
-                    .background(PitchObsidian)
+                    .background(Color(0xFF0A2417))
             ) {
                 val widthPx = constraints.maxWidth.toFloat()
                 val heightPx = constraints.maxHeight.toFloat()
@@ -312,7 +365,7 @@ fun TacticalLineupPitchSection(
                         .fillMaxSize()
                         .drawWithCache {
                             onDrawBehind {
-                                drawDarkNeonTacticalPitch(isFullPitch = isFullPitchMode)
+                                drawStadiumTacticalPitch(isFullPitch = isFullPitchMode)
                             }
                         }
                 )
@@ -320,8 +373,8 @@ fun TacticalLineupPitchSection(
                 positionedPlayers.forEach { node ->
                     val isSelected = selectedPlayer?.player?.name == node.player.name &&
                         selectedPlayer?.isHome == node.isHome
-                    val nodeWidthDp = 62.dp
-                    val nodeHeightDp = 46.dp
+                    val nodeWidthDp = 66.dp
+                    val nodeHeightDp = 50.dp
                     val centerX = (node.xFraction * widthPx).roundToInt()
                     val centerY = (node.yFraction * heightPx).roundToInt()
 
@@ -335,8 +388,10 @@ fun TacticalLineupPitchSection(
                             }
                             .width(nodeWidthDp)
                             .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 selectedPlayer = if (isSelected) null else node
-                            },
+                            }
+                            .testTag("pitch_player_${node.player.jersey.ifBlank { node.player.name.take(6) }}"),
                         contentAlignment = Alignment.TopCenter
                     ) {
                         TacticalPlayerNode(
@@ -357,87 +412,246 @@ fun TacticalLineupPitchSection(
                 )
             }
 
-            AnimatedVisibility(visible = selectedPlayer != null) {
+            // Rich FotMob / Sofascore Interactive Player Match Stats Card
+            AnimatedVisibility(
+                visible = selectedPlayer != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
                 selectedPlayer?.let { sel ->
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
+                    PitchPlayerMatchStatsCard(
+                        node = sel,
+                        teamName = if (sel.isHome) homeTeam.shortName else awayTeam.shortName,
+                        onDismiss = { selectedPlayer = null }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PitchPlayerMatchStatsCard(
+    node: PositionedPlayer,
+    teamName: String,
+    onDismiss: () -> Unit
+) {
+    val liveRating = remember(node) { node.computeLiveRating() }
+    val ratingColor = when {
+        liveRating == null -> TacticalCyan
+        liveRating >= 7.5 -> TurfEmerald
+        liveRating >= 6.8 -> TacticalCyan
+        liveRating >= 6.1 -> AmberGold
+        else -> LiveCrimson
+    }
+    val roleLabel = mapSpanishRole(node.player.position)
+    val isGk = roleTier(node.player.position) == 0
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = CarbonElevated,
+        border = BorderStroke(1.25.dp, node.accent.copy(alpha = 0.75f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("pitch_player_stats_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = CarbonElevated,
-                        border = BorderStroke(1.dp, sel.accent.copy(alpha = 0.65f)),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = CircleShape,
+                        color = node.accent.copy(alpha = 0.22f),
+                        border = BorderStroke(1.5.dp, node.accent),
+                        modifier = Modifier.size(34.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = node.player.jersey.ifBlank { "•" },
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFeatureSettings = TabularNumFeature
+                                ),
+                                color = Color.White
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = node.player.name,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildString {
+                                append("$teamName • $roleLabel • Titular")
+                                if (node.subbedOut) {
+                                    append(
+                                        if (node.subOutMinute.isNotBlank()) " (Salió ${node.subOutMinute})"
+                                        else " (Sustituido)"
+                                    )
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = node.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (liveRating != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ratingColor.copy(alpha = 0.20f),
+                            border = BorderStroke(1.dp, ratingColor.copy(alpha = 0.85f))
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = sel.accent.copy(alpha = 0.2f),
-                                    border = BorderStroke(1.dp, sel.accent),
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = sel.player.jersey.ifBlank { "•" },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                            color = sel.accent
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Text(
-                                        text = sel.player.name,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val roleLabel = mapSpanishRole(sel.player.position)
-                                    val teamTitle = if (sel.isHome) homeTeam.shortName else awayTeam.shortName
-                                    Text(
-                                        text = "$teamTitle • $roleLabel • Titular",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = sel.accent
-                                    )
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (sel.goals > 0) {
-                                    Text(
-                                        text = if (sel.goals > 1) "⚽x${sel.goals}" else "⚽",
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                }
-                                if (sel.yellowCards > 0) {
-                                    Text(text = "🟨", style = MaterialTheme.typography.labelMedium)
-                                }
-                                if (sel.redCards > 0) {
-                                    Text(text = "🟥", style = MaterialTheme.typography.labelMedium)
-                                }
-                                if (sel.subbedOut) {
-                                    Text(
-                                        text = "▼ Cambio",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = AmberGold
-                                    )
-                                }
-                            }
+                            Text(
+                                text = String.format(Locale.US, "%.1f", liveRating),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFeatureSettings = TabularNumFeature
+                                ),
+                                color = ratingColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("pitch_player_stats_close")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Cerrar estadísticas del jugador",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = BorderSubtle.copy(alpha = 0.65f))
+            Spacer(Modifier.height(10.dp))
+
+            // Real Match Stats Grid
+            val statTiles = buildList {
+                if (isGk) {
+                    add(Triple("Atajadas", "${node.effectiveSaves}", TurfEmerald))
+                    add(Triple("Goles", "${node.goals}", TacticalCyan))
+                    add(Triple("Faltas", "${node.effectiveFoulsCommitted}", AmberGold))
+                    add(Triple("Tarjetas", formatCardsBadge(node.yellowCards, node.redCards), if (node.redCards > 0) LiveCrimson else AmberGold))
+                } else {
+                    add(Triple("Goles", "${node.goals}", TurfEmerald))
+                    add(Triple("Asist.", "${node.assists}", TacticalCyan))
+                    add(Triple("Remates", "${node.effectiveShots} (${node.effectiveShotsOnTarget} arco)", TacticalCyan))
+                    add(Triple("Tarjetas", formatCardsBadge(node.yellowCards, node.redCards), if (node.redCards > 0) LiveCrimson else AmberGold))
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                statTiles.forEach { (label, value, color) ->
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(9.dp),
+                        color = PitchObsidian.copy(alpha = 0.78f),
+                        border = BorderStroke(0.75.dp, BorderSubtle.copy(alpha = 0.75f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = value,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFeatureSettings = TabularNumFeature
+                                ),
+                                color = color,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
+
+            // Secondary row: extra match stats or season summary if available from ESPN
+            val secondaryChips = buildList {
+                if (node.effectiveAccuratePasses > 0) add("Pases precisos: ${node.effectiveAccuratePasses}")
+                if (node.effectiveTackles > 0) add("Entradas: ${node.effectiveTackles}")
+                if (node.effectiveFoulsCommitted > 0 && !isGk) add("Faltas com.: ${node.effectiveFoulsCommitted}")
+                if (node.player.matchFoulsSuffered > 0) add("Faltas rec.: ${node.player.matchFoulsSuffered}")
+                node.matchedProfile?.let { prof ->
+                    if (prof.seasonAppearances > 0) {
+                        add("Temporada: ${prof.seasonGoals}G • ${prof.seasonAssists}A (${prof.seasonAppearances} PJ)")
+                    }
+                }
+            }
+            if (secondaryChips.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = secondaryChips.joinToString("  •  "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Key events recorded for this player in the match
+            if (node.playerEvents.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    node.playerEvents.take(3).forEach { ev ->
+                        val iconTag = when (ev.kind) {
+                            EventKind.GOAL, EventKind.PENALTY_GOAL -> "⚽"
+                            EventKind.OWN_GOAL -> "🔴"
+                            EventKind.YELLOW_CARD -> "🟨"
+                            EventKind.RED_CARD -> "🟥"
+                            EventKind.SUBSTITUTION -> "🔄"
+                            else -> "•"
+                        }
+                        Text(
+                            text = "$iconTag ${ev.minuteDisplay.ifBlank { "${ev.minuteValue}'" }} — ${ev.detailText}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.90f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+private fun formatCardsBadge(yellows: Int, reds: Int): String = when {
+    yellows == 0 && reds == 0 -> "0"
+    else -> buildString {
+        if (yellows > 0) append("🟨".repeat(yellows.coerceAtMost(2)))
+        if (reds > 0) append("🟥")
     }
 }
 
@@ -451,7 +665,7 @@ private fun PitchModeTab(
 ) {
     Surface(
         modifier = modifier
-            .height(34.dp)
+            .height(36.dp)
             .clip(RoundedCornerShape(9.dp))
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(9.dp),
@@ -542,26 +756,33 @@ private fun TacticalPlayerNode(
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.widthIn(max = 62.dp)
+        modifier = Modifier.widthIn(max = 66.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
-            // Neon Outer Halo
+            // Selected Halo
             if (isSelected) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
-                        .background(AmberGold.copy(alpha = 0.25f))
+                        .background(AmberGold.copy(alpha = 0.28f))
                 )
             }
             // Jersey Circle
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
-                    .background(PitchObsidian.copy(alpha = 0.92f))
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF14222D),
+                                PitchObsidian.copy(alpha = 0.96f)
+                            )
+                        )
+                    )
                     .border(
-                        width = if (isSelected) 2.dp else 1.5.dp,
+                        width = if (isSelected) 2.2.dp else 1.75.dp,
                         color = ringColor,
                         shape = CircleShape
                     ),
@@ -571,45 +792,85 @@ private fun TacticalPlayerNode(
                     text = node.player.jersey.ifBlank { "•" },
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 10.sp
+                        fontSize = 10.5.sp,
+                        fontFeatureSettings = TabularNumFeature
                     ),
                     color = if (isSelected) AmberGold else Color.White,
                     maxLines = 1
                 )
             }
 
-            // Event mini dot
-            if (node.goals > 0 || node.redCards > 0 || node.yellowCards > 0) {
-                val badge = when {
-                    node.goals > 0 -> "⚽"
-                    node.redCards > 0 -> "🟥"
-                    else -> "🟨"
-                }
-                Text(
-                    text = badge,
-                    fontSize = 8.sp,
+            // Top-Right Badge: Goal (or multiple goals)
+            if (node.goals > 0) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = PitchObsidian.copy(alpha = 0.92f),
+                    border = BorderStroke(0.75.dp, TurfEmerald),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .offset(x = 5.dp, y = (-3).dp)
+                        .offset(x = 7.dp, y = (-4).dp)
+                ) {
+                    Text(
+                        text = if (node.goals > 1) "⚽${node.goals}" else "⚽",
+                        fontSize = 8.sp,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.5.dp)
+                    )
+                }
+            }
+
+            // Top-Left Badge: Card (Red takes priority over Yellow)
+            if (node.redCards > 0 || node.yellowCards > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = (-4).dp, y = (-3).dp)
+                        .size(width = 7.dp, height = 10.dp)
+                        .clip(RoundedCornerShape(1.5.dp))
+                        .background(if (node.redCards > 0) LiveCrimson else AmberGold)
+                        .border(0.6.dp, PitchObsidian, RoundedCornerShape(1.5.dp))
                 )
+            }
+
+            // Bottom-Right Mini Badge: Subbed Out
+            if (node.subbedOut) {
+                Surface(
+                    shape = CircleShape,
+                    color = PitchObsidian.copy(alpha = 0.92f),
+                    border = BorderStroke(0.6.dp, AmberGold),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 5.dp, y = 2.dp)
+                        .size(12.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "↓",
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = AmberGold
+                        )
+                    }
+                }
             }
         }
 
         Spacer(Modifier.height(2.dp))
 
+        // High-contrast FotMob/Sofascore surname pill
         Surface(
             shape = RoundedCornerShape(5.dp),
-            color = PitchObsidian.copy(alpha = 0.86f),
+            color = Color(0xE00A0F14),
             border = BorderStroke(
-                width = 0.6.dp,
-                color = if (isSelected) AmberGold.copy(alpha = 0.85f) else node.accent.copy(alpha = 0.35f)
+                width = 0.7.dp,
+                color = if (isSelected) AmberGold.copy(alpha = 0.92f) else node.accent.copy(alpha = 0.45f)
             )
         ) {
             Text(
                 text = shortLastName,
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     lineHeight = 10.sp
                 ),
                 color = Color.White,
@@ -617,192 +878,180 @@ private fun TacticalPlayerNode(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                modifier = Modifier.padding(horizontal = 4.5.dp, vertical = 1.5.dp)
             )
         }
     }
 }
 
-private fun DrawScope.drawDarkNeonTacticalPitch(isFullPitch: Boolean) {
+private fun DrawScope.drawStadiumTacticalPitch(isFullPitch: Boolean) {
     val w = size.width
     val h = size.height
 
-    // Deep dark cyber pitch gradient
+    // Rich dark stadium green turf (FotMob / Sofascore cyber-emerald pitch)
     drawRect(
         brush = Brush.verticalGradient(
             colors = listOf(
-                Color(0xFF061310),
-                Color(0xFF0A1D17),
-                Color(0xFF071713),
-                Color(0xFF0A1D17),
-                Color(0xFF061310)
+                Color(0xFF0A2A1A),
+                Color(0xFF0F3823),
+                Color(0xFF0B2E1C),
+                Color(0xFF0F3823),
+                Color(0xFF0A2A1A)
             )
         )
     )
 
-    // Subtle horizontal mowing bands
+    // Stadium mowing stripes
     val bandCount = 10
     val bandH = h / bandCount
     for (i in 0 until bandCount) {
         if (i % 2 == 0) {
             drawRect(
-                color = TurfEmerald.copy(alpha = 0.032f),
+                color = TurfEmerald.copy(alpha = 0.065f),
                 topLeft = Offset(0f, i * bandH),
                 size = Size(w, bandH)
             )
         }
     }
 
-    // Subtle cyber tactical grid lines
-    val gridCols = 6
-    for (c in 1 until gridCols) {
-        val x = w * c / gridCols
-        drawLine(
-            color = TacticalCyan.copy(alpha = 0.055f),
-            start = Offset(x, 0f),
-            end = Offset(x, h),
-            strokeWidth = 1f
-        )
-    }
-
-    val padX = w * 0.045f
-    val padY = h * 0.035f
+    val padX = w * 0.042f
+    val padY = h * 0.032f
     val pitchW = w - padX * 2f
     val pitchH = h - padY * 2f
+    val lineColor = Color(0xCCDCFFE8)
 
-    fun glowLine(start: Offset, end: Offset, color: Color = TurfEmerald) {
+    fun crispPitchLine(start: Offset, end: Offset, color: Color = lineColor) {
         drawLine(
-            color = color.copy(alpha = 0.16f),
+            color = TurfEmerald.copy(alpha = 0.20f),
             start = start,
             end = end,
-            strokeWidth = 6.5f
+            strokeWidth = 5.5f
         )
         drawLine(
-            color = color.copy(alpha = 0.72f),
+            color = color,
             start = start,
             end = end,
-            strokeWidth = 2f
+            strokeWidth = 1.9f
         )
     }
 
-    fun glowRect(topLeft: Offset, rectSize: Size, color: Color = TurfEmerald) {
+    fun crispPitchRect(topLeft: Offset, rectSize: Size, color: Color = lineColor) {
         drawRect(
-            color = color.copy(alpha = 0.15f),
+            color = TurfEmerald.copy(alpha = 0.18f),
             topLeft = topLeft,
             size = rectSize,
-            style = Stroke(width = 6.5f)
+            style = Stroke(width = 5.5f)
         )
         drawRect(
-            color = color.copy(alpha = 0.72f),
+            color = color,
             topLeft = topLeft,
             size = rectSize,
-            style = Stroke(width = 2f)
+            style = Stroke(width = 1.9f)
         )
     }
 
-    fun glowCircle(center: Offset, radius: Float, color: Color = TurfEmerald) {
+    fun crispPitchCircle(center: Offset, radius: Float, color: Color = lineColor) {
         drawCircle(
-            color = color.copy(alpha = 0.15f),
+            color = TurfEmerald.copy(alpha = 0.18f),
             radius = radius,
             center = center,
-            style = Stroke(width = 6.5f)
+            style = Stroke(width = 5.5f)
         )
         drawCircle(
-            color = color.copy(alpha = 0.72f),
+            color = color,
             radius = radius,
             center = center,
-            style = Stroke(width = 2f)
+            style = Stroke(width = 1.9f)
         )
     }
 
     // Outer pitch frame
-    glowRect(Offset(padX, padY), Size(pitchW, pitchH), TurfEmerald)
+    crispPitchRect(Offset(padX, padY), Size(pitchW, pitchH))
 
     if (isFullPitch) {
         val midY = padY + pitchH / 2f
         val center = Offset(w / 2f, midY)
-        val circleR = pitchW * 0.16f
+        val circleR = pitchW * 0.155f
 
         // Halfway line & center circle
-        glowLine(Offset(padX, midY), Offset(padX + pitchW, midY), TacticalCyan)
-        glowCircle(center, circleR, TacticalCyan)
-        drawCircle(color = TurfEmerald, radius = 4.5f, center = center)
+        crispPitchLine(Offset(padX, midY), Offset(padX + pitchW, midY))
+        crispPitchCircle(center, circleR)
+        drawCircle(color = lineColor, radius = 4f, center = center)
 
-        // Penalty boxes (Top = Away goal, Bottom = Home goal)
+        // Penalty boxes
         val boxW = pitchW * 0.56f
         val boxH = pitchH * 0.145f
         val smallBoxW = pitchW * 0.28f
         val smallBoxH = pitchH * 0.055f
 
-        // Top penalty area (Cyan accent for away side)
-        glowRect(Offset(w / 2f - boxW / 2f, padY), Size(boxW, boxH), TacticalCyan)
-        glowRect(Offset(w / 2f - smallBoxW / 2f, padY), Size(smallBoxW, smallBoxH), TacticalCyan)
+        // Top penalty area (Away goal)
+        crispPitchRect(Offset(w / 2f - boxW / 2f, padY), Size(boxW, boxH))
+        crispPitchRect(Offset(w / 2f - smallBoxW / 2f, padY), Size(smallBoxW, smallBoxH))
         drawCircle(
-            color = TacticalCyan.copy(alpha = 0.8f),
-            radius = 3.5f,
+            color = lineColor,
+            radius = 3.2f,
             center = Offset(w / 2f, padY + boxH * 0.68f)
         )
         drawArc(
-            color = TacticalCyan.copy(alpha = 0.65f),
+            color = lineColor.copy(alpha = 0.85f),
             startAngle = 25f,
             sweepAngle = 130f,
             useCenter = false,
             topLeft = Offset(w / 2f - pitchW * 0.14f, padY + boxH - pitchW * 0.08f),
             size = Size(pitchW * 0.28f, pitchW * 0.14f),
-            style = Stroke(width = 2f)
+            style = Stroke(width = 1.9f)
         )
 
-        // Bottom penalty area (Emerald accent for home side)
-        glowRect(Offset(w / 2f - boxW / 2f, padY + pitchH - boxH), Size(boxW, boxH), TurfEmerald)
-        glowRect(Offset(w / 2f - smallBoxW / 2f, padY + pitchH - smallBoxH), Size(smallBoxW, smallBoxH), TurfEmerald)
+        // Bottom penalty area (Home goal)
+        crispPitchRect(Offset(w / 2f - boxW / 2f, padY + pitchH - boxH), Size(boxW, boxH))
+        crispPitchRect(Offset(w / 2f - smallBoxW / 2f, padY + pitchH - smallBoxH), Size(smallBoxW, smallBoxH))
         drawCircle(
-            color = TurfEmerald.copy(alpha = 0.85f),
-            radius = 3.5f,
+            color = lineColor,
+            radius = 3.2f,
             center = Offset(w / 2f, padY + pitchH - boxH * 0.68f)
         )
         drawArc(
-            color = TurfEmerald.copy(alpha = 0.72f),
+            color = lineColor.copy(alpha = 0.85f),
             startAngle = 205f,
             sweepAngle = 130f,
             useCenter = false,
             topLeft = Offset(w / 2f - pitchW * 0.14f, padY + pitchH - boxH - pitchW * 0.06f),
             size = Size(pitchW * 0.28f, pitchW * 0.14f),
-            style = Stroke(width = 2f)
+            style = Stroke(width = 1.9f)
         )
     } else {
-        // Single-team tactical orientation (Goal at bottom, attacking upward toward halfway line at top)
+        // Single-team tactical orientation (Goal at bottom, attacking upward)
         val boxW = pitchW * 0.56f
         val boxH = pitchH * 0.18f
         val smallBoxW = pitchW * 0.28f
         val smallBoxH = pitchH * 0.07f
 
-        // Bottom goal area
-        glowRect(Offset(w / 2f - boxW / 2f, padY + pitchH - boxH), Size(boxW, boxH), TurfEmerald)
-        glowRect(Offset(w / 2f - smallBoxW / 2f, padY + pitchH - smallBoxH), Size(smallBoxW, smallBoxH), TurfEmerald)
+        crispPitchRect(Offset(w / 2f - boxW / 2f, padY + pitchH - boxH), Size(boxW, boxH))
+        crispPitchRect(Offset(w / 2f - smallBoxW / 2f, padY + pitchH - smallBoxH), Size(smallBoxW, smallBoxH))
         drawCircle(
-            color = TurfEmerald.copy(alpha = 0.85f),
-            radius = 4f,
+            color = lineColor,
+            radius = 3.6f,
             center = Offset(w / 2f, padY + pitchH - boxH * 0.68f)
         )
         drawArc(
-            color = TurfEmerald.copy(alpha = 0.72f),
+            color = lineColor.copy(alpha = 0.85f),
             startAngle = 205f,
             sweepAngle = 130f,
             useCenter = false,
             topLeft = Offset(w / 2f - pitchW * 0.15f, padY + pitchH - boxH - pitchW * 0.07f),
             size = Size(pitchW * 0.30f, pitchW * 0.15f),
-            style = Stroke(width = 2f)
+            style = Stroke(width = 1.9f)
         )
 
         // Attacking half-circle at top
         drawArc(
-            color = TacticalCyan.copy(alpha = 0.65f),
+            color = lineColor.copy(alpha = 0.78f),
             startAngle = 0f,
             sweepAngle = 180f,
             useCenter = false,
             topLeft = Offset(w / 2f - pitchW * 0.16f, padY - pitchW * 0.16f),
             size = Size(pitchW * 0.32f, pitchW * 0.32f),
-            style = Stroke(width = 2f)
+            style = Stroke(width = 1.9f)
         )
     }
 }
@@ -833,7 +1082,7 @@ private fun roleTier(rawPos: String): Int {
     val p = rawPos.trim().uppercase()
     return when {
         p in listOf("G", "GK", "POR") -> 0
-        p in listOf("D", "DEF", "CB", "LB", "RB", "LCB", "RCB", "LWB", "RWB", "SW") -> 1
+        p in listOf("D", "DEF", "CB", "LB", "RB", "LCB", "RCB", "LWB", "RWB", "SW", "CD") -> 1
         p in listOf("M", "MID", "CM", "CDM", "CAM", "LM", "RM", "LCM", "RCM", "DM", "AM") -> 2
         p in listOf("F", "FW", "FWD", "ST", "CF", "LW", "RW", "LF", "RF", "SS", "DEL") -> 3
         else -> 2
@@ -852,7 +1101,6 @@ private fun extractShortSurname(fullName: String): String {
     val parts = fullName.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
     if (parts.isEmpty()) return ""
     if (parts.size == 1) return parts.first().take(10)
-    // Prefer last word unless it's a tiny particle, or second-to-last if Spanish double surname is long
     val candidate = parts.last()
     return if (candidate.length <= 2 && parts.size >= 2) {
         "${parts[parts.size - 2]} $candidate".take(11)
@@ -868,19 +1116,30 @@ private fun buildPositionedTeamNodes(
     isTopHalf: Boolean,
     fullPitchSingleTeam: Boolean,
     accent: Color,
-    events: List<MatchEvent>
+    events: List<MatchEvent>,
+    profiles: List<FeaturedPlayerSummary>
 ): List<PositionedPlayer> {
     if (starters.isEmpty()) return emptyList()
 
-    // Identify GK cleanly (either by GK/POR role or fallback to first starter)
-    val gkIndex = starters.indexOfFirst { roleTier(it.position) == 0 }.let { if (it >= 0) it else 0 }
+    // Identify GK cleanly (either by formationPlace == 1, GK/POR role, or first starter)
+    val gkIndex = starters.indexOfFirst { it.formationPlace == 1 }
+        .takeIf { it >= 0 }
+        ?: starters.indexOfFirst { roleTier(it.position) == 0 }.takeIf { it >= 0 }
+        ?: 0
     val goalkeeper = starters[gkIndex]
     val outfieldRaw = starters.filterIndexed { idx, _ -> idx != gkIndex }
 
-    // Stable sort outfielders from defensive to attacking tiers while keeping ESPN horizontal ordering
-    val outfield = outfieldRaw.sortedBy { roleTier(it.position) }
+    // Use official ESPN formationPlace ordering when present, otherwise sort by role tier
+    val hasFormationPlaces = outfieldRaw.count { it.formationPlace > 1 } >= (outfieldRaw.size / 2).coerceAtLeast(1)
+    val outfield = if (hasFormationPlaces) {
+        outfieldRaw.sortedWith(
+            compareBy<LineupPlayer> { if (it.formationPlace > 0) it.formationPlace else 99 }
+                .thenBy { roleTier(it.position) }
+        )
+    } else {
+        outfieldRaw.sortedBy { roleTier(it.position) }
+    }
 
-    // Determine formation line sizes
     val parsedLines = parseNumericFormation(formation)
     val lines: List<Int> = when {
         parsedLines.isNotEmpty() && parsedLines.sum() == outfield.size -> parsedLines
@@ -901,43 +1160,85 @@ private fun buildPositionedTeamNodes(
 
     val nodes = mutableListOf<PositionedPlayer>()
 
-    fun matchBadgesFor(name: String): Triple<Int, Int, Pair<Int, Boolean>> {
-        if (name.isBlank() || events.isEmpty()) return Triple(0, 0, 0 to false)
-        val fullLower = name.lowercase()
-        val lastName = fullLower.split(" ", "-").lastOrNull { it.length >= 3 }.orEmpty()
-        var goals = 0
-        var yellows = 0
-        var reds = 0
-        var subbed = false
-        for (ev in events) {
-            val evP = ev.playerName.lowercase()
-            val evD = ev.detailText.lowercase()
-            val matches = (evP.isNotBlank() && (evP == fullLower || evP.contains(fullLower) || fullLower.contains(evP))) ||
-                (lastName.length >= 4 && (evP.contains(lastName) || evD.contains(lastName)))
-            if (!matches) continue
-            when (ev.kind) {
-                EventKind.GOAL, EventKind.PENALTY_GOAL -> goals++
-                EventKind.YELLOW_CARD -> yellows++
-                EventKind.RED_CARD -> reds++
-                EventKind.SUBSTITUTION -> subbed = true
-                else -> Unit
-            }
+    fun matchProfileFor(player: LineupPlayer): FeaturedPlayerSummary? {
+        if (profiles.isEmpty()) return null
+        if (player.athleteId.isNotBlank()) {
+            profiles.firstOrNull { it.id == player.athleteId }?.let { return it }
         }
-        return Triple(goals, yellows, reds to subbed)
+        val lower = player.name.lowercase()
+        val last = lower.split(" ", "-").lastOrNull { it.length >= 4 }.orEmpty()
+        return profiles.firstOrNull { prof ->
+            val pLower = prof.name.lowercase()
+            pLower == lower ||
+                pLower.contains(lower) ||
+                lower.contains(pLower) ||
+                (player.jersey.isNotBlank() && prof.jersey == player.jersey) ||
+                (last.isNotBlank() && pLower.contains(last))
+        }
     }
 
     fun makeNode(player: LineupPlayer, xFrac: Float, yFrac: Float): PositionedPlayer {
-        val (goals, yellows, redSub) = matchBadgesFor(player.name)
+        val fullLower = player.name.lowercase()
+        val lastName = fullLower.split(" ", "-").lastOrNull { it.length >= 3 }.orEmpty()
+        var evGoals = 0
+        var evAssists = 0
+        var evYellows = 0
+        var evReds = 0
+        var evSubOut = false
+        var subOutMin = ""
+        val relatedEvents = mutableListOf<MatchEvent>()
+
+        for (ev in events) {
+            val evP = ev.playerName.lowercase()
+            val evSec = ev.secondaryPlayerName.lowercase()
+            val evD = ev.detailText.lowercase()
+            val isPrimary = (evP.isNotBlank() && (evP == fullLower || evP.contains(fullLower) || fullLower.contains(evP))) ||
+                (lastName.length >= 4 && evP.contains(lastName))
+            val isSecondary = (evSec.isNotBlank() && (evSec == fullLower || evSec.contains(fullLower) || fullLower.contains(evSec))) ||
+                (lastName.length >= 4 && evSec.contains(lastName))
+            val inDetail = lastName.length >= 4 && evD.contains(lastName)
+
+            if (isPrimary || isSecondary || inDetail) {
+                relatedEvents.add(ev)
+                when (ev.kind) {
+                    EventKind.GOAL, EventKind.PENALTY_GOAL -> {
+                        if (isPrimary || (!isSecondary && inDetail)) evGoals++
+                        else if (isSecondary) evAssists++
+                    }
+                    EventKind.YELLOW_CARD -> if (isPrimary || inDetail) evYellows++
+                    EventKind.RED_CARD -> if (isPrimary || inDetail) evReds++
+                    EventKind.SUBSTITUTION -> {
+                        if (isSecondary || isPrimary || inDetail) {
+                            evSubOut = true
+                            if (subOutMin.isBlank()) subOutMin = ev.minuteDisplay.ifBlank { "${ev.minuteValue}'" }
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+
+        val profile = matchProfileFor(player)
+        val finalGoals = maxOf(player.matchGoals, evGoals, profile?.currentMatchStats?.goals ?: 0)
+        val finalAssists = maxOf(player.matchAssists, evAssists, profile?.currentMatchStats?.assists ?: 0)
+        val finalYellows = maxOf(player.matchYellowCards, evYellows, profile?.currentMatchStats?.yellowCards ?: 0)
+        val finalReds = maxOf(player.matchRedCards, evReds, profile?.currentMatchStats?.redCards ?: 0)
+        val finalSubOut = player.subbedOut || evSubOut
+
         return PositionedPlayer(
             player = player,
             isHome = isHome,
             xFraction = xFrac.coerceIn(0.09f, 0.91f),
             yFraction = yFrac.coerceIn(0.06f, 0.94f),
             accent = accent,
-            goals = goals,
-            yellowCards = yellows,
-            redCards = redSub.first,
-            subbedOut = redSub.second
+            goals = finalGoals,
+            assists = finalAssists,
+            yellowCards = finalYellows,
+            redCards = finalReds,
+            subbedOut = finalSubOut,
+            subOutMinute = subOutMin,
+            matchedProfile = profile,
+            playerEvents = relatedEvents
         )
     }
 

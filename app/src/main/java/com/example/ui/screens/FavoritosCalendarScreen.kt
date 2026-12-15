@@ -66,6 +66,7 @@ import com.example.data.FavoriteTeamCalendarData
 import com.example.data.LeagueTeamOption
 import com.example.data.RecentTeamMatch
 import com.example.data.SupportedLeagues
+import com.example.data.TeamAlertFilter
 import com.example.data.TeamScheduledFixture
 import com.example.ui.components.CompactAiShimmerCard
 import com.example.ui.components.FavoriteClubCalendarShimmerContent
@@ -89,8 +90,12 @@ import com.example.viewmodel.TeamAiSummaryUiState
 fun FavoritosCalendarScreen(
     uiState: FavoritesCalendarUiState,
     favoriteTeamIds: Set<String>,
+    teamAlertFilters: Map<String, TeamAlertFilter> = emptyMap(),
     onSearchChange: (String) -> Unit,
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
+    onToggleTeamAlertGoals: (String) -> Unit = {},
+    onToggleTeamAlertLineup: (String) -> Unit = {},
+    onToggleTeamAlertStartEnd: (String) -> Unit = {},
     onRefreshAll: () -> Unit,
     onRefreshTeam: (LeagueTeamOption) -> Unit,
     onGenerateTeamAiSummary: (String) -> Unit,
@@ -284,9 +289,23 @@ fun FavoritosCalendarScreen(
                     val calendarData = uiState.calendarsByTeamId[team.teamId]
                         ?: FavoriteTeamCalendarData(team = team, isLoading = true)
                     val aiState = uiState.aiSummariesByTeamId[team.teamId] ?: TeamAiSummaryUiState.Idle
+                    val alertFilter = teamAlertFilters[team.teamId] ?: TeamAlertFilter()
                     FavoriteClubCalendarCard(
                         data = calendarData,
                         aiState = aiState,
+                        alertFilter = alertFilter,
+                        onToggleAlertGoals = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleTeamAlertGoals(team.teamId)
+                        },
+                        onToggleAlertLineup = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleTeamAlertLineup(team.teamId)
+                        },
+                        onToggleAlertStartEnd = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleTeamAlertStartEnd(team.teamId)
+                        },
                         onUnfavorite = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             onToggleFavoriteTeam(team)
@@ -423,6 +442,10 @@ private fun ClubSearchResultsCard(
 private fun FavoriteClubCalendarCard(
     data: FavoriteTeamCalendarData,
     aiState: TeamAiSummaryUiState,
+    alertFilter: TeamAlertFilter,
+    onToggleAlertGoals: () -> Unit,
+    onToggleAlertLineup: () -> Unit,
+    onToggleAlertStartEnd: () -> Unit,
     onUnfavorite: () -> Unit,
     onRefreshTeam: () -> Unit,
     onGenerateAiSummary: () -> Unit,
@@ -504,6 +527,47 @@ private fun FavoriteClubCalendarCard(
                             imageVector = Icons.Filled.Star,
                             contentDescription = "Quitar ${team.shortName} de favoritos",
                             tint = AmberGold
+                        )
+                    }
+                }
+
+                // Per-team configurable notification filter chips (persisted in DataStore)
+                Spacer(Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        text = "ALERTAS DEL CLUB",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.sp,
+                            letterSpacing = 0.6.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TeamAlertFilterChip(
+                            label = "⚽ Goles",
+                            selected = alertFilter.notifyGoals,
+                            accentColor = TurfEmerald,
+                            onClick = onToggleAlertGoals,
+                            testTagValue = "fav_alert_goals_${team.teamId}"
+                        )
+                        TeamAlertFilterChip(
+                            label = "📋 XI Titular",
+                            selected = alertFilter.notifyLineup,
+                            accentColor = TacticalCyan,
+                            onClick = onToggleAlertLineup,
+                            testTagValue = "fav_alert_lineup_${team.teamId}"
+                        )
+                        TeamAlertFilterChip(
+                            label = "🏁 Inicio y Final",
+                            selected = alertFilter.notifyStartEnd,
+                            accentColor = AmberGold,
+                            onClick = onToggleAlertStartEnd,
+                            testTagValue = "fav_alert_start_end_${team.teamId}"
                         )
                     }
                 }
@@ -1022,3 +1086,52 @@ private fun ScheduledFixtureRow(
         }
     }
 }
+
+@Composable
+private fun TeamAlertFilterChip(
+    label: String,
+    selected: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    testTagValue: String
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) accentColor.copy(alpha = 0.18f) else PitchObsidian.copy(alpha = 0.7f),
+        border = BorderStroke(
+            width = if (selected) 1.25.dp else 1.dp,
+            color = if (selected) accentColor.copy(alpha = 0.85f) else BorderSubtle
+        ),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTagValue)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                    fontSize = 11.sp
+                ),
+                color = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            if (selected) {
+                Text(
+                    text = "✓",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.5.sp
+                    ),
+                    color = accentColor
+                )
+            }
+        }
+    }
+}
+

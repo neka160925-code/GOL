@@ -15,13 +15,20 @@ class MatchReminderReceiver : BroadcastReceiver() {
         const val EXTRA_MATCH_ID = "extra_match_id"
         const val EXTRA_LEAGUE_SLUG = "extra_league_slug"
         const val EXTRA_LEAGUE_NAME = "extra_league_name"
+        const val EXTRA_SPORT = "extra_sport"
         const val EXTRA_HOME_TEAM_ID = "extra_home_team_id"
         const val EXTRA_AWAY_TEAM_ID = "extra_away_team_id"
         const val EXTRA_HOME_NAME = "extra_home_name"
         const val EXTRA_AWAY_NAME = "extra_away_name"
         const val EXTRA_KICKOFF_TIME = "extra_kickoff_time"
+        const val EXTRA_KICKOFF_EPOCH_MS = "extra_kickoff_epoch_ms"
         const val EXTRA_PICK = "extra_pick"
         const val EXTRA_SCORE = "extra_score"
+        const val EXTRA_WORK_KIND = "extra_work_kind"
+
+        const val WORK_KIND_PRE_XI = "pre_xi"
+        const val WORK_KIND_KICKOFF = "kickoff"
+        const val WORK_KIND_PRE_10M = "pre_10m"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -53,8 +60,6 @@ class MatchReminderReceiver : BroadcastReceiver() {
         }
 
         val appCtx = context.applicationContext
-        val notifId = if (matchId.isNotBlank()) (matchId.hashCode() * 31) + 15 else 15001
-
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -72,7 +77,6 @@ class MatchReminderReceiver : BroadcastReceiver() {
                 if (stillWatched && (prefs?.notificationsEnabled != false)) {
                     MatchAlertNotifier.getInstance(appCtx).postPreMatchReminderIfNotSent(
                         matchId = matchId,
-                        notificationId = notifId,
                         title = title,
                         body = body
                     )

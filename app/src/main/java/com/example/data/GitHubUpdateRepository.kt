@@ -3,6 +3,7 @@ package com.example.data
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.example.data.network.TactiQNetworkClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -136,10 +137,8 @@ class GitHubUpdateRepository {
         }
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient
+        get() = TactiQNetworkClient.apiClient
 
     suspend fun checkForUpdate(
         repoOrUrl: String,

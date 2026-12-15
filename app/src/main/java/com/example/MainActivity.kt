@@ -205,6 +205,8 @@ fun GolMetricsApp(
     val parlayCandidatePool by viewModel.parlayCandidatePool.collectAsStateWithLifecycle()
     val isLoadingParlayCandidates by viewModel.isLoadingParlayCandidates.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val isOnWifi by viewModel.isOnWifi.collectAsStateWithLifecycle()
+    val livePollIntervalMs = if (isOnWifi) 8_000L else 15_000L
 
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -422,7 +424,26 @@ fun GolMetricsApp(
                                 onOpenQuickPreview = viewModel::loadQuickPreviewForm,
                                 onOpenSearchPlayer = viewModel::openSearchPlayerDetail,
                                 onDismissSearchPlayer = viewModel::dismissSearchPlayerDetail,
-                                onAnalyzeSearchPlayerWithAi = viewModel::analyzeSearchPlayerWithAi
+                                onAnalyzeSearchPlayerWithAi = viewModel::analyzeSearchPlayerWithAi,
+                                favoriteTeamsMeta = alertPreferences.favoriteTeamsMeta,
+                                onFavoriteTeamCrestClick = { team ->
+                                    viewModel.resolveFavoriteTeamQuickMatch(
+                                        team = team,
+                                        onMatchReady = { match ->
+                                            viewModel.openMatchDetail(match)
+                                            navController.navigate(ROUTE_MATCH_DETAIL)
+                                        },
+                                        onNoMatchFound = { msg ->
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                msg,
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+                                },
+                                onExpandOnDemandLeague = viewModel::loadLeagueOnDemand,
+                                onLoadAllRemainingLeagues = viewModel::loadAllRemainingLeagues
                             )
                         }
 
@@ -436,7 +457,10 @@ fun GolMetricsApp(
                                 },
                                 favoriteTeamIds = alertPreferences.favoriteTeamIds,
                                 onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
-                                onRequestLiveTacticalReading = viewModel::requestLiveTacticalReadingForMatch
+                                onRequestLiveTacticalReading = viewModel::requestLiveTacticalReadingForMatch,
+                                onPollLiveListOnce = viewModel::pollLiveMatchesListOnce,
+                                livePollIntervalMs = livePollIntervalMs,
+                                isOnWifi = isOnWifi
                             )
                         }
 
@@ -444,8 +468,12 @@ fun GolMetricsApp(
                             FavoritosCalendarScreen(
                                 uiState = favoritesCalendarState,
                                 favoriteTeamIds = alertPreferences.favoriteTeamIds,
+                                teamAlertFilters = alertPreferences.teamAlertFilters,
                                 onSearchChange = viewModel::updateFavoritesClubSearch,
                                 onToggleFavoriteTeam = viewModel::toggleFavoriteTeam,
+                                onToggleTeamAlertGoals = viewModel::toggleTeamAlertGoals,
+                                onToggleTeamAlertLineup = viewModel::toggleTeamAlertLineup,
+                                onToggleTeamAlertStartEnd = viewModel::toggleTeamAlertStartEnd,
                                 onRefreshAll = viewModel::refreshAllFavoriteCalendars,
                                 onRefreshTeam = { team -> viewModel.loadFavoriteTeamCalendar(team, forceRefresh = true) },
                                 onGenerateTeamAiSummary = viewModel::generateFavoriteTeamAiSummary,
@@ -536,7 +564,10 @@ fun GolMetricsApp(
                                 },
                                 onAddToParlay = viewModel::addParlayLeg,
                                 onRequestLiveTacticalReading = viewModel::requestLiveTacticalReadingForDetail,
-                                onGeneratePreMatchScenarios = viewModel::generatePreMatchMarketScenarios
+                                onGeneratePreMatchScenarios = viewModel::generatePreMatchMarketScenarios,
+                                onPollLiveDetailOnce = viewModel::pollLiveMatchDetailOnce,
+                                livePollIntervalMs = livePollIntervalMs,
+                                isOnWifi = isOnWifi
                             )
                         }
 

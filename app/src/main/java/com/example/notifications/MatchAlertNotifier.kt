@@ -27,14 +27,28 @@ import java.util.concurrent.ConcurrentHashMap
 class MatchAlertNotifier(context: Context) {
 
     private val appContext = context.applicationContext
+    private val notifiedStore = NotifiedEventsStore.getInstance(appContext)
 
     companion object {
         private const val CHANNEL_ID = "golmetrics_match_alerts_v2"
         private const val CHANNEL_NAME = "Alertas Instantáneas de Partidos"
-        private const val CHANNEL_DESC = "Notificaciones inmediatas de inicio, goles, touchdowns, medio tiempo y final"
+        private const val CHANNEL_DESC = "Notificaciones inmediatas de alineaciones, inicio, goles, touchdowns, medio tiempo y final"
         const val MONITOR_CHANNEL_ID = "golmetrics_live_monitor"
         private const val MONITOR_CHANNEL_NAME = "Monitor en Vivo (Segundo Plano)"
         private val VIBRATION_PATTERN = longArrayOf(0L, 250L, 120L, 250L)
+
+        fun keyPreLineups(matchId: String): String = "${matchId}_pre_xi"
+        fun keyPreMatch10Min(matchId: String): String = "${matchId}_pre_10m"
+        fun keyKickoff(matchId: String): String = "${matchId}_start"
+        fun keyScore(matchId: String, homeScore: Int, awayScore: Int): String =
+            "${matchId}_score_${homeScore}_${awayScore}"
+        fun keyHalftime(matchId: String): String = "${matchId}_ht"
+        fun keyFulltime(matchId: String): String = "${matchId}_end"
+        fun keyRedCard(matchId: String, redCardsCount: Int): String = "${matchId}_red_$redCardsCount"
+
+        fun notificationIdForMatch(matchId: String): Int {
+            return if (matchId.isNotBlank()) matchId.hashCode() else 9002
+        }
 
         @Volatile
         private var INSTANCE: MatchAlertNotifier? = null
@@ -55,20 +69,14 @@ class MatchAlertNotifier(context: Context) {
     )
 
     private val snapshots = ConcurrentHashMap<String, TrackedSnapshot>()
-    private val pressureAlertsFired = ConcurrentHashMap.newKeySet<String>()
-    private val halftimeAlertsFired = ConcurrentHashMap.newKeySet<String>()
-    private val fulltimeAlertsFired = ConcurrentHashMap.newKeySet<String>()
-    private val preMatchAlertsFired = ConcurrentHashMap.newKeySet<String>()
-    private val lineupPrefs = appContext.getSharedPreferences("golmetrics_lineup_alerts_sent", Context.MODE_PRIVATE)
-    private val lineupAlertsFired = ConcurrentHashMap.newKeySet<String>().apply {
-        addAll(lineupPrefs.all.keys)
-    }
 
     init {
         ensureNotificationChannels()
     }
 
-    fun hasSentLineupAlert(matchId: String): Boolean = matchId in lineupAlertsFired
+    fun hasSentEventKey(eventKey: String): Boolean = notifiedStore.hasKey(eventKey)
+
+    fun hasSentLineupAlert(matchId: String): Boolean = notifiedStore.hasKey(keyPreLineups(matchId))
 
     fun hasNotificationPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -124,28 +132,46 @@ class MatchAlertNotifier(context: Context) {
             )
             snapshots[match.id] = current
 
+            val allowTeamGoals = allowTeamScopedAlert(
+                match = match,
+                prefs = prefs,
+                fallbackFlag = prefs.notifyGoals
+            ) { it.notifyGoals }
+            val allowTeamLineup = allowTeamScopedAlert(
+                match = match,
+                prefs = prefs,
+                fallbackFlag = true
+            ) { it.notifyLineup }
+            val allowTeamStartEnd = allowTeamScopedAlert(
+                match = match,
+                prefs = prefs,
+                fallbackFlag = prefs.notifyKickoff
+            ) { it.notifyStartEnd }
+
             val canNotify = hasNotificationPermission() && (prefs.notificationsEnabled || isFavoriteTeamMatch)
             if (canNotify) {
                 evaluateLineupConfirmationAlert(
                     match = match,
                     isFavoriteTeamMatch = isFavoriteTeamMatch,
-                    isBellWatched = isBellWatched
+                    isBellWatched = isBellWatched,
+                    allowLineupAlert = allowTeamLineup
                 )
                 if (prev != null && isWatched) {
-                    // 1. Inicio del partido
-                    if (prefs.notifyKickoff && prev.status == MatchStatus.PRE && match.status == MatchStatus.LIVE) {
+                    // 1. Inicio del partido (clave persistente "${matchId}_start")
+                    if (allowTeamStartEnd && prev.status == MatchStatus.PRE && match.status == MatchStatus.LIVE) {
                         val favPrefix = if (isFavoriteTeamMatch) "⭐ " else ""
-                        postAlert(
-                            notificationId = (match.id.hashCode() * 31) + 1,
+                        postEventAlertIfNotSent(
+                            matchId = match.id,
+                            eventKey = keyKickoff(match.id),
                             title = "${favPrefix}⏱️ ¡Inició el partido! • ${match.leagueName}",
                             body = "${match.homeTeam.shortName} vs ${match.awayTeam.shortName} ya está en juego."
                         )
                     }
 
-                    // 2. Gol, Touchdown o cambio de marcador (prioridad inmediata en equipos favoritos ⭐)
+                    // 2. Gol, Touchdown o cambio de marcador (clave persistente "${matchId}_score_${home}_${away}")
                     val isActiveOrJustEnded = match.status == MatchStatus.LIVE ||
                         (prev.status == MatchStatus.LIVE && match.status == MatchStatus.POST)
-                    if (prefs.notifyGoals && isActiveOrJustEnded && (homeScore != prev.homeScore || awayScore != prev.awayScore)) {
+                    if (allowTeamGoals && isActiveOrJustEnded && (homeScore != prev.homeScore || awayScore != prev.awayScore)) {
                         val scoreIncreased = homeScore > prev.homeScore || awayScore > prev.awayScore
                         val favPrefix = if (isFavoriteTeamMatch) "⭐ " else ""
                         val clockTag = match.clockDisplay.ifBlank { match.statusDetail }
@@ -166,40 +192,43 @@ class MatchAlertNotifier(context: Context) {
                         } else {
                             "${favPrefix}🔄 Cambio de marcador • $clockTag"
                         }
-                        val scoreAlertId = (match.id.hashCode() * 31) + 20 + (homeScore * 7) + awayScore
-                        postAlert(
-                            notificationId = scoreAlertId,
+                        postEventAlertIfNotSent(
+                            matchId = match.id,
+                            eventKey = keyScore(match.id, homeScore, awayScore),
                             title = title,
                             body = "${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName} · ${match.leagueName}"
                         )
                     }
 
-                    // 3. Medio Tiempo
-                    if (!prev.isHalftime && currentHalftime && halftimeAlertsFired.add(match.id)) {
-                        postAlert(
-                            notificationId = (match.id.hashCode() * 31) + 10,
+                    // 3. Medio Tiempo (clave persistente "${matchId}_ht")
+                    if (allowTeamStartEnd && !prev.isHalftime && currentHalftime) {
+                        postEventAlertIfNotSent(
+                            matchId = match.id,
+                            eventKey = keyHalftime(match.id),
                             title = "⏸️ Medio Tiempo • ${match.leagueName}",
                             body = "${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName}"
                         )
                     }
 
-                    // 4. Final del partido
-                    if ((prev.status == MatchStatus.LIVE || prev.status == MatchStatus.PRE) &&
-                        match.status == MatchStatus.POST &&
-                        fulltimeAlertsFired.add(match.id)
+                    // 4. Final del partido (clave persistente "${matchId}_end")
+                    if (allowTeamStartEnd &&
+                        (prev.status == MatchStatus.LIVE || prev.status == MatchStatus.PRE) &&
+                        match.status == MatchStatus.POST
                     ) {
-                        postAlert(
-                            notificationId = (match.id.hashCode() * 31) + 11,
+                        postEventAlertIfNotSent(
+                            matchId = match.id,
+                            eventKey = keyFulltime(match.id),
                             title = "🏁 Final del partido • ${match.leagueName}",
                             body = "${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName} (${match.statusDetail})"
                         )
                     }
 
-                    // 5. Tarjetas rojas / Turnovers
+                    // 5. Tarjetas rojas / Turnovers (clave persistente "${matchId}_red_${count}")
                     if (prefs.notifyRedCards && match.status == MatchStatus.LIVE && redCardsCount > prev.redCardsCount) {
                         val isAmerican = match.sport == SportMode.AMERICAN_FOOTBALL
-                        postAlert(
-                            notificationId = (match.id.hashCode() * 31) + 3,
+                        postEventAlertIfNotSent(
+                            matchId = match.id,
+                            eventKey = keyRedCard(match.id, redCardsCount),
                             title = if (isAmerican) "🔄 Pérdida de Balón • ${match.statusDetail}" else "🟥 Tarjeta Roja • ${match.statusDetail}",
                             body = if (isAmerican) {
                                 "Turnover clave en ${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName}"
@@ -210,7 +239,7 @@ class MatchAlertNotifier(context: Context) {
                     }
                 }
 
-                // 6. Alertas de presión o Zona Roja
+                // 6. Alertas de presión o Zona Roja (todas protegidas en DataStore)
                 if (prefs.notifyLivePressure && match.status == MatchStatus.LIVE && (isWatched || prefs.pressureScopeAllLive)) {
                     if (match.sport == SportMode.AMERICAN_FOOTBALL) {
                         evaluateAmericanPressureOpportunity(match, homeScore, awayScore)
@@ -222,17 +251,7 @@ class MatchAlertNotifier(context: Context) {
         }
     }
 
-    private fun evaluateLineupConfirmationAlert(
-        match: FootballMatch,
-        isFavoriteTeamMatch: Boolean,
-        isBellWatched: Boolean
-    ) {
-        if (match.status != MatchStatus.PRE) return
-        if (!isFavoriteTeamMatch && !isBellWatched) return
-        if (!match.hasConfirmedLineups()) return
-        if (!lineupAlertsFired.add(match.id)) return
-        lineupPrefs.edit().putLong(match.id, System.currentTimeMillis()).apply()
-
+    fun buildLineupConfirmedMessage(match: FootballMatch): Pair<String, String> {
         val home = match.homeTeam.shortName.ifBlank { match.homeTeam.name }
         val away = match.awayTeam.shortName.ifBlank { match.awayTeam.name }
         val homeForm = match.homeLineup?.formation?.takeIf { it.isNotBlank() && it != "Depth Chart" }
@@ -243,15 +262,45 @@ class MatchAlertNotifier(context: Context) {
             ""
         }
         val timeSuffix = match.localTimeDisplay.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
-        val bodyText = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
+        val title = "⭐ 📋 ¡Alineaciones Confirmadas! • ${match.leagueName}"
+        val body = if (match.sport == SportMode.AMERICAN_FOOTBALL) {
             "$home vs $away$timeSuffix ya publicó sus titulares oficiales$formationsTag. Toca para ver el roster en TactiQ AI."
         } else {
             "$home vs $away$timeSuffix ya publicó su XI titular confirmado$formationsTag. Toca para ver la alineación en TactiQ AI."
         }
-        postAlert(
-            notificationId = (match.id.hashCode() * 31) + 42,
-            title = "⭐ 📋 ¡Alineaciones Confirmadas! • ${match.leagueName}",
-            body = bodyText
+        return title to body
+    }
+
+    private fun allowTeamScopedAlert(
+        match: FootballMatch,
+        prefs: AlertPreferences,
+        fallbackFlag: Boolean,
+        selector: (com.example.data.TeamAlertFilter) -> Boolean
+    ): Boolean {
+        val homeFav = match.homeTeam.id in prefs.favoriteTeamIds
+        val awayFav = match.awayTeam.id in prefs.favoriteTeamIds
+        if (!homeFav && !awayFav) return fallbackFlag
+        val homeAllowed = homeFav && selector(prefs.filterForTeam(match.homeTeam.id))
+        val awayAllowed = awayFav && selector(prefs.filterForTeam(match.awayTeam.id))
+        return homeAllowed || awayAllowed
+    }
+
+    private fun evaluateLineupConfirmationAlert(
+        match: FootballMatch,
+        isFavoriteTeamMatch: Boolean,
+        isBellWatched: Boolean,
+        allowLineupAlert: Boolean = true
+    ) {
+        if (match.status != MatchStatus.PRE) return
+        if (!isFavoriteTeamMatch && !isBellWatched) return
+        if (!allowLineupAlert) return
+        if (!match.hasConfirmedLineups()) return
+        val (title, body) = buildLineupConfirmedMessage(match)
+        postEventAlertIfNotSent(
+            matchId = match.id,
+            eventKey = keyPreLineups(match.id),
+            title = title,
+            body = body
         )
     }
 
@@ -274,35 +323,30 @@ class MatchAlertNotifier(context: Context) {
         if (sit?.isRedZone == true) {
             val possTeam = if (sit.possessionIsHome) match.homeTeam.shortName else match.awayTeam.shortName
             val key = "${match.id}_rz_${sit.quarter}_${sit.possessionIsHome}"
-            if (pressureAlertsFired.add(key)) {
-                postAlert(
-                    notificationId = (match.id.hashCode() * 31) + 7,
-                    title = "🚨 Zona Roja (${match.statusDetail}) • $possTeam",
-                    body = "$possTeam amenaza en Zona Roja (${sit.downDistanceText}). ${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName}."
-                )
-            }
+            postEventAlertIfNotSent(
+                matchId = match.id,
+                eventKey = key,
+                title = "🚨 Zona Roja (${match.statusDetail}) • $possTeam",
+                body = "$possTeam amenaza en Zona Roja (${sit.downDistanceText}). ${match.homeTeam.shortName} $homeScore - $awayScore ${match.awayTeam.shortName}."
+            )
         }
         val ydsStat = match.stats.firstOrNull { it.key == "totalYards" } ?: return
         val ydsH = ydsStat.homeValue.toInt()
         val ydsA = ydsStat.awayValue.toInt()
         if (homeScore <= awayScore && ydsH - ydsA >= 100) {
-            val key = "${match.id}_yds_home"
-            if (pressureAlertsFired.add(key)) {
-                postAlert(
-                    notificationId = (match.id.hashCode() * 31) + 8,
-                    title = "🔥 Dominio en Yardas • ${match.homeTeam.shortName}",
-                    body = "${match.homeTeam.shortName} ($homeScore-$awayScore) domina con $ydsH vs $ydsA yardas totales ante ${match.awayTeam.shortName}."
-                )
-            }
+            postEventAlertIfNotSent(
+                matchId = match.id,
+                eventKey = "${match.id}_yds_home",
+                title = "🔥 Dominio en Yardas • ${match.homeTeam.shortName}",
+                body = "${match.homeTeam.shortName} ($homeScore-$awayScore) domina con $ydsH vs $ydsA yardas totales ante ${match.awayTeam.shortName}."
+            )
         } else if (awayScore <= homeScore && ydsA - ydsH >= 100) {
-            val key = "${match.id}_yds_away"
-            if (pressureAlertsFired.add(key)) {
-                postAlert(
-                    notificationId = (match.id.hashCode() * 31) + 9,
-                    title = "🔥 Dominio en Yardas • ${match.awayTeam.shortName}",
-                    body = "${match.awayTeam.shortName} ($homeScore-$awayScore) domina con $ydsA vs $ydsH yardas totales ante ${match.homeTeam.shortName}."
-                )
-            }
+            postEventAlertIfNotSent(
+                matchId = match.id,
+                eventKey = "${match.id}_yds_away",
+                title = "🔥 Dominio en Yardas • ${match.awayTeam.shortName}",
+                body = "${match.awayTeam.shortName} ($homeScore-$awayScore) domina con $ydsA vs $ydsH yardas totales ante ${match.homeTeam.shortName}."
+            )
         }
     }
 
@@ -328,26 +372,22 @@ class MatchAlertNotifier(context: Context) {
 
         when {
             homePressing -> {
-                val key = "${match.id}_press_home"
-                if (pressureAlertsFired.add(key)) {
-                    val stateTxt = if (homeScore < awayScore) "va abajo $homeScore-$awayScore" else "empata $homeScore-$awayScore"
-                    postAlert(
-                        notificationId = (match.id.hashCode() * 31) + 4,
-                        title = "🔥 Presión en Vivo (${minute}') • ${match.homeTeam.shortName}",
-                        body = "${match.homeTeam.shortName} $stateTxt vs ${match.awayTeam.shortName}, pero domina con ${possH.toInt()}% pos., $shotsH tiros al arco y $cornersH córners."
-                    )
-                }
+                val stateTxt = if (homeScore < awayScore) "va abajo $homeScore-$awayScore" else "empata $homeScore-$awayScore"
+                postEventAlertIfNotSent(
+                    matchId = match.id,
+                    eventKey = "${match.id}_press_home",
+                    title = "🔥 Presión en Vivo (${minute}') • ${match.homeTeam.shortName}",
+                    body = "${match.homeTeam.shortName} $stateTxt vs ${match.awayTeam.shortName}, pero domina con ${possH.toInt()}% pos., $shotsH tiros al arco y $cornersH córners."
+                )
             }
             awayPressing -> {
-                val key = "${match.id}_press_away"
-                if (pressureAlertsFired.add(key)) {
-                    val stateTxt = if (awayScore < homeScore) "va abajo $awayScore-$homeScore" else "empata $awayScore-$homeScore"
-                    postAlert(
-                        notificationId = (match.id.hashCode() * 31) + 5,
-                        title = "🔥 Presión en Vivo (${minute}') • ${match.awayTeam.shortName}",
-                        body = "${match.awayTeam.shortName} $stateTxt vs ${match.homeTeam.shortName}, pero domina con ${possA.toInt()}% pos., $shotsA tiros al arco y $cornersA córners."
-                    )
-                }
+                val stateTxt = if (awayScore < homeScore) "va abajo $awayScore-$homeScore" else "empata $awayScore-$homeScore"
+                postEventAlertIfNotSent(
+                    matchId = match.id,
+                    eventKey = "${match.id}_press_away",
+                    title = "🔥 Presión en Vivo (${minute}') • ${match.awayTeam.shortName}",
+                    body = "${match.awayTeam.shortName} $stateTxt vs ${match.homeTeam.shortName}, pero domina con ${possA.toInt()}% pos., $shotsA tiros al arco y $cornersA córners."
+                )
             }
         }
 
@@ -355,15 +395,45 @@ class MatchAlertNotifier(context: Context) {
         val totalShotsOnTarget = shotsH + shotsA
         val totalCorners = cornersH + cornersA
         if (minute in 55..82 && totalGoals <= 1 && totalShotsOnTarget >= 7 && totalCorners >= 7) {
-            val key = "${match.id}_high_tempo"
-            if (pressureAlertsFired.add(key)) {
-                postAlert(
-                    notificationId = (match.id.hashCode() * 31) + 6,
-                    title = "⚡ Ritmo Alto en Vivo (${minute}') • ${match.leagueName}",
-                    body = "${match.homeTeam.shortName} $homeScore-$awayScore ${match.awayTeam.shortName} suma $totalShotsOnTarget tiros al arco y $totalCorners córners. Alta probabilidad de gol o córner tardío."
-                )
-            }
+            postEventAlertIfNotSent(
+                matchId = match.id,
+                eventKey = "${match.id}_high_tempo",
+                title = "⚡ Ritmo Alto en Vivo (${minute}') • ${match.leagueName}",
+                body = "${match.homeTeam.shortName} $homeScore-$awayScore ${match.awayTeam.shortName} suma $totalShotsOnTarget tiros al arco y $totalCorners córners. Alta probabilidad de gol o córner tardío."
+            )
         }
+    }
+
+    fun postEventAlertIfNotSent(
+        matchId: String,
+        eventKey: String,
+        title: String,
+        body: String
+    ): Boolean {
+        if (!hasNotificationPermission()) return false
+        if (!notifiedStore.tryAcquireKey(eventKey)) return false
+        postAlert(
+            notificationId = notificationIdForMatch(matchId),
+            title = title,
+            body = body
+        )
+        return true
+    }
+
+    suspend fun postEventAlertIfNotSentSuspend(
+        matchId: String,
+        eventKey: String,
+        title: String,
+        body: String
+    ): Boolean {
+        if (!hasNotificationPermission()) return false
+        if (!notifiedStore.tryAcquireKeySuspend(eventKey)) return false
+        postAlert(
+            notificationId = notificationIdForMatch(matchId),
+            title = title,
+            body = body
+        )
+        return true
     }
 
     fun sendTestAlert() {
@@ -372,20 +442,19 @@ class MatchAlertNotifier(context: Context) {
         postAlert(
             notificationId = 9001,
             title = "⚽ Alertas Instantáneas Activas",
-            body = "Recibirás notificaciones en tiempo real de inicio, goles, touchdowns, medio tiempo y final."
+            body = "Recibirás notificaciones puntuales sin duplicados de alineaciones, inicio, goles, medio tiempo y final."
         )
     }
 
     fun postPreMatchReminderIfNotSent(
         matchId: String,
-        notificationId: Int,
         title: String,
         body: String
-    ) {
-        if (matchId.isNotBlank() && !preMatchAlertsFired.add(matchId)) return
-        ensureNotificationChannels()
-        postAlert(
-            notificationId = notificationId,
+    ): Boolean {
+        val safeKey = if (matchId.isNotBlank()) keyPreMatch10Min(matchId) else "pre_match_generic_${title.hashCode()}"
+        return postEventAlertIfNotSent(
+            matchId = matchId,
+            eventKey = safeKey,
             title = title,
             body = body
         )

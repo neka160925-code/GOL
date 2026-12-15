@@ -401,7 +401,10 @@ internal object PlayByPlayTranslator {
             "offside" in lower || "fuera de juego" in lower -> EventKind.OFFSIDE
             "foul" in lower || "falta" in lower || "hand ball" in lower -> EventKind.FOUL
             "var" in lower -> EventKind.VAR
-            "kickoff" in lower || "halftime" in lower || "full time" in lower || "half ends" in lower || "half begins" in lower || "match ends" in lower || "delay" in lower -> EventKind.KICKOFF_OR_STATUS
+            "kickoff" in lower || "kick-off" in lower || "halftime" in lower || "full time" in lower ||
+                "half ends" in lower || "half begins" in lower || "extra time ends" in lower ||
+                "extra time begins" in lower || "end of extra time" in lower || "penalty shootout" in lower ||
+                "match ends" in lower || "match begins" in lower || "delay" in lower -> EventKind.KICKOFF_OR_STATUS
             else -> EventKind.OTHER
         }
     }
@@ -492,20 +495,30 @@ internal object PlayByPlayTranslator {
 
     private val soccerReplacements: List<Pair<Regex, String>> by lazy {
         listOf(
-            // Match & half status messages
-            Regex("\\bFirst Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Finaliza el 1er tiempo: ",
-            Regex("\\bSecond Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Finaliza el 2do tiempo: ",
-            Regex("\\bMatch ends,?\\s*", RegexOption.IGNORE_CASE) to "Final del partido: ",
-            Regex("\\bFirst Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 1er tiempo. ",
-            Regex("\\bSecond Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 2do tiempo: ",
-            Regex("\\bExtra Time First Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 1er tiempo extra. ",
-            Regex("\\bExtra Time Second Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 2do tiempo extra. ",
+            // Match, half, extra time & penalty shootout status messages
+            Regex("\\bExtra Time First Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Fin del 1.er tiempo extra: ",
+            Regex("\\bExtra Time Second Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Fin del 2.º tiempo extra: ",
+            Regex("\\bExtra Time ends,?\\s*", RegexOption.IGNORE_CASE) to "Fin del tiempo extra: ",
+            Regex("\\bEnd of Extra Time,?\\s*", RegexOption.IGNORE_CASE) to "Fin del tiempo extra: ",
+            Regex("\\bExtra Time First Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 1.er tiempo extra. ",
+            Regex("\\bExtra Time Second Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 2.º tiempo extra. ",
+            Regex("\\bExtra Time begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el tiempo extra. ",
             Regex("\\bPenalty Shootout begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza la tanda de penales. ",
+            Regex("\\bPenalty Shootout ends,?\\s*", RegexOption.IGNORE_CASE) to "Fin de la tanda de penales: ",
+            Regex("\\bPenalty Shootout\\b", RegexOption.IGNORE_CASE) to "Tanda de penales",
+            Regex("\\bExtra Time\\b", RegexOption.IGNORE_CASE) to "Tiempo extra",
+            Regex("\\bFirst Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Fin del 1.er tiempo: ",
+            Regex("\\bSecond Half ends,?\\s*", RegexOption.IGNORE_CASE) to "Fin del 2.º tiempo: ",
+            Regex("\\bMatch ends,?\\s*", RegexOption.IGNORE_CASE) to "Fin del partido: ",
+            Regex("\\bMatch begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Inicio del partido. ",
+            Regex("\\bFirst Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 1.er tiempo. ",
+            Regex("\\bSecond Half begins\\.?\\s*", RegexOption.IGNORE_CASE) to "Comienza el 2.º tiempo. ",
             Regex("\\bDelay over\\.\\s*They are ready to continue\\.?", RegexOption.IGNORE_CASE) to "Se reanuda el partido.",
             Regex("\\bDelay in match because of an injury", RegexOption.IGNORE_CASE) to "Juego detenido por lesión",
             Regex("\\bDelay in match", RegexOption.IGNORE_CASE) to "Juego detenido",
-            Regex("\\bHalftime\\b", RegexOption.IGNORE_CASE) to "Entretiempo",
+            Regex("\\bHalftime\\b", RegexOption.IGNORE_CASE) to "Medio Tiempo",
             Regex("\\bKickoff\\b", RegexOption.IGNORE_CASE) to "Inicio del partido",
+            Regex("\\bKick-off\\b", RegexOption.IGNORE_CASE) to "Inicio del partido",
             Regex("\\bFull Time\\b", RegexOption.IGNORE_CASE) to "Final del partido",
             Regex("\\bVAR Decision:", RegexOption.IGNORE_CASE) to "Decisión del VAR:",
 

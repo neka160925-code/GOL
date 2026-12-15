@@ -7,12 +7,15 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.example.data.network.TactiQNetworkClient
+import com.example.notifications.MatchReminderScheduler
 import com.google.firebase.FirebaseApp
 
 class GolMetricsApplication : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
+            .okHttpClient { TactiQNetworkClient.imageClient }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.25)
@@ -33,6 +36,8 @@ class GolMetricsApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        TactiQNetworkClient.init(this)
+        MatchReminderScheduler.ensurePeriodicAlertsWorker(this)
         try {
             if (FirebaseApp.getApps(this).isEmpty()) {
                 val app = FirebaseApp.initializeApp(this)

@@ -396,11 +396,11 @@ fun PlayerComparisonModalSheet(
                         rightWins = ratingB > ratingA
                     )
                     CompareMetricRow(
-                        label = "xG vs Goles",
-                        leftVal = "${String.format(Locale.US, "%.1f", xgA)} / $goalsA",
-                        rightVal = "${String.format(Locale.US, "%.1f", xgB)} / $goalsB",
-                        leftWins = (goalsA + xgA) > (goalsB + xgB),
-                        rightWins = (goalsB + xgB) > (goalsA + xgA)
+                        label = "Goles Oficiales",
+                        leftVal = "$goalsA",
+                        rightVal = "$goalsB",
+                        leftWins = goalsA > goalsB,
+                        rightWins = goalsB > goalsA
                     )
                     CompareMetricRow(
                         label = "Tiros al Arco",

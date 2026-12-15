@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import com.example.data.network.TactiQNetworkClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.xmlpull.v1.XmlPullParser
@@ -57,10 +58,8 @@ class EspnRssNewsRepository {
         )
     }
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient
+        get() = TactiQNetworkClient.rssClient
 
     private val feedCache = ConcurrentHashMap<String, Pair<Long, List<ParsedRssItem>>>()
 
@@ -135,7 +134,6 @@ class EspnRssNewsRepository {
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/rss+xml, application/xml, text/xml")
-            .header("User-Agent", "TactiQAI/1.0")
             .build()
         val xmlBody = client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()

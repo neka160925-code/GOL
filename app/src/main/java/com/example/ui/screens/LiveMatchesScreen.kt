@@ -41,7 +41,13 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.background
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +73,8 @@ import com.example.data.unifiedPossessionPct
 import com.example.ui.components.AmericanFootballLinesRow
 import com.example.ui.components.AmericanFootballLiveSituationStrip
 import com.example.ui.components.AmericanFootballQuarterTable
+import com.example.ui.components.AnimatedLiveClockBadge
+import com.example.ui.components.AnimatedLiveScoreDisplay
 import com.example.ui.components.KnockoutStageBadge
 import com.example.ui.components.LiveMomentumThermometerBar
 import com.example.ui.components.LivePulseBadge
@@ -97,9 +105,27 @@ fun LiveMatchesScreen(
     favoriteTeamIds: Set<String> = emptySet(),
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     onRequestLiveTacticalReading: (FootballMatch) -> Unit = {},
+    onPollLiveListOnce: suspend () -> Unit = {},
+    livePollIntervalMs: Long = 8_000L,
+    isOnWifi: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val hasLiveNow = uiState.matches.any { it.status == MatchStatus.LIVE }
+    val pollSeconds = (livePollIntervalMs / 1000L).coerceAtLeast(8L)
+    val networkLabel = if (isOnWifi) "Wi-Fi" else "Datos"
+
+    LaunchedEffect(uiState.selectedSport, hasLiveNow, livePollIntervalMs, lifecycleOwner) {
+        if (!hasLiveNow) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                delay(livePollIntervalMs)
+                onPollLiveListOnce()
+            }
+        }
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         // Header
         Row(
@@ -128,13 +154,12 @@ fun LiveMatchesScreen(
                     }
                 }
                 Spacer(Modifier.height(2.dp))
-                val hasLiveNow = uiState.matches.any { it.status == MatchStatus.LIVE }
                 Text(
                     text = when {
                         hasLiveNow && uiState.lastUpdatedText.isNotBlank() ->
-                            "Auto-refresco en vivo (20s) • ${uiState.lastUpdatedText}"
+                            "Auto-refresco (${pollSeconds}s • $networkLabel) • ${uiState.lastUpdatedText}"
                         hasLiveNow ->
-                            "Monitoreando partidos en directo cada 20s"
+                            "Monitoreando en directo cada ${pollSeconds}s ($networkLabel)"
                         uiState.lastUpdatedText.isNotBlank() ->
                             "Sin juegos activos • Actualización manual (${uiState.lastUpdatedText})"
                         else ->
@@ -367,7 +392,7 @@ private fun LiveMatchCard(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
-                LivePulseBadge(label = match.statusDetail)
+                AnimatedLiveClockBadge(label = match.statusDetail)
             }
 
             if (match.isKnockoutStage && match.stageLabel.isNotBlank()) {
@@ -455,23 +480,14 @@ private fun LiveMatchCard(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = PitchObsidian.copy(alpha = 0.90f),
-                    border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.65f)),
+                AnimatedLiveScoreDisplay(
+                    homeScore = match.homeTeam.score ?: 0,
+                    awayScore = match.awayTeam.score ?: 0,
+                    isLive = match.status == MatchStatus.LIVE,
+                    separator = " - ",
+                    showContainer = true,
                     modifier = Modifier.padding(horizontal = 4.dp)
-                ) {
-                    Text(
-                        text = "${match.homeTeam.score ?: 0} - ${match.awayTeam.score ?: 0}",
-                        style = MaterialTheme.typography.headlineSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 23.sp,
-                            letterSpacing = 1.sp
-                        ),
-                        color = LiveCrimson,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
-                }
+                )
 
                 Column(
                     modifier = Modifier.weight(1f),

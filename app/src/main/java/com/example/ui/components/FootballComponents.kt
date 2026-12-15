@@ -1,10 +1,20 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.TextStyle
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -284,6 +294,188 @@ fun LivePulseBadge(label: String = "EN VIVO") {
                 ),
                 color = LiveCrimson
             )
+        }
+    }
+}
+
+@Composable
+fun AnimatedLiveClockBadge(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    val transition = rememberInfiniteTransition(label = "liveClockDot")
+    val dotAlpha by transition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "liveClockDotAlpha"
+    )
+    var previousLabel by remember { mutableStateOf(label) }
+    var flashActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(label) {
+        if (label != previousLabel) {
+            previousLabel = label
+            flashActive = true
+            delay(850L)
+            flashActive = false
+        }
+    }
+
+    val containerColor by animateColorAsState(
+        targetValue = if (flashActive) TacticalCyan.copy(alpha = 0.28f) else LiveCrimsonContainer,
+        animationSpec = tween(durationMillis = 360),
+        label = "clockFlashContainer"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (flashActive) TacticalCyan.copy(alpha = 0.90f) else LiveCrimson.copy(alpha = 0.50f),
+        animationSpec = tween(durationMillis = 360),
+        label = "clockFlashBorder"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (flashActive) TacticalCyan else LiveCrimson,
+        animationSpec = tween(durationMillis = 320),
+        label = "clockFlashText"
+    )
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .alpha(dotAlpha)
+                    .clip(CircleShape)
+                    .background(if (flashActive) TacticalCyan else LiveCrimson)
+            )
+            Spacer(Modifier.width(5.dp))
+            AnimatedContent(
+                targetState = label,
+                transitionSpec = {
+                    (fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 3 })
+                        .togetherWith(fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 3 })
+                },
+                label = "animatedLiveClock"
+            ) { targetLabel ->
+                Text(
+                    text = targetLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFeatureSettings = TabularNumFeature
+                    ),
+                    color = textColor,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun AnimatedLiveScoreDisplay(
+    homeScore: Int,
+    awayScore: Int,
+    isLive: Boolean,
+    separator: String = " - ",
+    textStyle: TextStyle = MaterialTheme.typography.headlineSmall.copy(
+        fontWeight = FontWeight.ExtraBold,
+        fontSize = 23.sp,
+        letterSpacing = 1.sp,
+        fontFeatureSettings = TabularNumFeature
+    ),
+    showContainer: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val scoreKey = "$homeScore:$awayScore"
+    var previousScoreKey by remember { mutableStateOf(scoreKey) }
+    var flashActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(scoreKey, isLive) {
+        if (scoreKey != previousScoreKey) {
+            previousScoreKey = scoreKey
+            if (isLive) {
+                flashActive = true
+                delay(1_150L)
+                flashActive = false
+            }
+        }
+    }
+
+    val containerColor by animateColorAsState(
+        targetValue = when {
+            flashActive -> TurfEmerald.copy(alpha = 0.28f)
+            isLive -> PitchObsidian.copy(alpha = 0.90f)
+            else -> PitchObsidian.copy(alpha = 0.72f)
+        },
+        animationSpec = tween(durationMillis = 400),
+        label = "scoreFlashBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            flashActive -> TurfEmerald
+            isLive -> LiveCrimson.copy(alpha = 0.65f)
+            else -> BorderSubtle
+        },
+        animationSpec = tween(durationMillis = 400),
+        label = "scoreFlashBorder"
+    )
+    val scoreColor by animateColorAsState(
+        targetValue = when {
+            flashActive -> TurfEmerald
+            isLive -> LiveCrimson
+            else -> MaterialTheme.colorScheme.onSurface
+        },
+        animationSpec = tween(durationMillis = 360),
+        label = "scoreFlashText"
+    )
+
+    val scoreContent: @Composable () -> Unit = {
+        AnimatedContent(
+            targetState = "$homeScore$separator$awayScore",
+            transitionSpec = {
+                (fadeIn(tween(260)) + slideInVertically(tween(260)) { -it / 2 })
+                    .togetherWith(fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 2 })
+            },
+            label = "animatedLiveScore"
+        ) { targetScore ->
+            Text(
+                text = targetScore,
+                style = textStyle.copy(fontFeatureSettings = TabularNumFeature),
+                color = scoreColor,
+                maxLines = 1,
+                modifier = if (showContainer) Modifier.padding(horizontal = 12.dp, vertical = 7.dp) else Modifier
+            )
+        }
+    }
+
+    if (showContainer) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = containerColor,
+            border = BorderStroke(if (flashActive) 1.5.dp else 1.dp, borderColor),
+            modifier = modifier
+        ) {
+            scoreContent()
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (flashActive) TurfEmerald.copy(alpha = 0.22f) else Color.Transparent)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            scoreContent()
         }
     }
 }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import com.example.data.network.TactiQNetworkClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -28,14 +29,8 @@ class AmericanFootballRepository {
         private const val BASE_STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/football"
     }
 
-    private val client = OkHttpClient.Builder()
-        .dispatcher(okhttp3.Dispatcher().apply {
-            maxRequests = 48
-            maxRequestsPerHost = 20
-        })
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient
+        get() = TactiQNetworkClient.apiClient
 
     private val standingsCache = ConcurrentHashMap<String, List<StandingRow>>()
     private val recentFormCache = ConcurrentHashMap<String, TeamRecentFormSummary>()
@@ -1031,11 +1026,11 @@ class AmericanFootballRepository {
         val builder = Request.Builder()
             .url(targetUrl)
             .header("Accept", "application/json")
-            .header("User-Agent", "GolMetricsAndroid/1.0")
         if (forceNetwork) {
             builder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-            builder.header("Cache-Control", "no-cache")
+            builder.header("Cache-Control", "no-cache, no-store, must-revalidate")
             builder.header("Pragma", "no-cache")
+            builder.header("Expires", "0")
         }
         client.newCall(builder.build()).execute().use { response ->
             response.headers.getDate("Date")?.let { serverDate ->

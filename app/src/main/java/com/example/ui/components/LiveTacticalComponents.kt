@@ -103,30 +103,40 @@ fun LiveMomentumThermometerBar(
                 vertical = if (compact) 8.dp else 10.dp
             )
         ) {
+            val highPressureTeamAbbr = when {
+                momentum.isHomeHighPressure -> match.homeTeam.abbreviation
+                momentum.isAwayHighPressure -> match.awayTeam.abbreviation
+                else -> null
+            }
+            if (highPressureTeamAbbr != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    HighPressureIndicatorBadge(
+                        teamAbbr = highPressureTeamAbbr,
+                        pulseAlpha = highPressurePulse
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = "${match.homeTeam.abbreviation} ${momentum.homePushPct}%",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (compact) 10.5.sp else 11.5.sp
-                        ),
-                        color = TurfEmerald
-                    )
-                    if (momentum.isHomeHighPressure) {
-                        HighPressureIndicatorBadge(
-                            teamAbbr = match.homeTeam.abbreviation,
-                            pulseAlpha = highPressurePulse
-                        )
-                    }
-                }
+                Text(
+                    text = "${match.homeTeam.abbreviation} ${momentum.homePushPct}%",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = if (compact) 10.5.sp else 11.5.sp
+                    ),
+                    color = TurfEmerald,
+                    maxLines = 1,
+                    softWrap = false
+                )
 
                 Text(
                     text = "MOMENTUM",
@@ -135,28 +145,21 @@ fun LiveMomentumThermometerBar(
                         fontSize = 9.5.sp,
                         letterSpacing = 0.7.sp
                     ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (momentum.isAwayHighPressure) {
-                        HighPressureIndicatorBadge(
-                            teamAbbr = match.awayTeam.abbreviation,
-                            pulseAlpha = highPressurePulse
-                        )
-                    }
-                    Text(
-                        text = "${momentum.awayPushPct}% ${match.awayTeam.abbreviation}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (compact) 10.5.sp else 11.5.sp
-                        ),
-                        color = TacticalCyan
-                    )
-                }
+                Text(
+                    text = "${momentum.awayPushPct}% ${match.awayTeam.abbreviation}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = if (compact) 10.5.sp else 11.5.sp
+                    ),
+                    color = TacticalCyan,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             Spacer(Modifier.height(6.dp))
@@ -214,27 +217,17 @@ private fun HighPressureIndicatorBadge(
         border = BorderStroke(1.dp, LiveCrimson.copy(alpha = pulseAlpha)),
         modifier = Modifier.testTag("high_pressure_badge_$teamAbbr")
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.LocalFireDepartment,
-                contentDescription = "Alta presión",
-                tint = AmberGold,
-                modifier = Modifier.size(11.dp)
-            )
-            Text(
-                text = "🔥 Presión: $teamAbbr",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 9.5.sp
-                ),
-                color = LiveCrimson,
-                maxLines = 1
-            )
-        }
+        Text(
+            text = "🔥 Presión: $teamAbbr",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 10.sp
+            ),
+            color = LiveCrimson,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp)
+        )
     }
 }
 

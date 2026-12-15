@@ -233,14 +233,28 @@ data class MatchEvent(
     val isHome: Boolean,
     val playerName: String,
     val detailText: String,
-    val isKeyEvent: Boolean = false
+    val isKeyEvent: Boolean = false,
+    val secondaryPlayerName: String = ""
 )
 
 data class LineupPlayer(
     val name: String,
     val jersey: String,
     val position: String,
-    val isStarter: Boolean
+    val isStarter: Boolean,
+    val athleteId: String = "",
+    val formationPlace: Int = 0,
+    val subbedIn: Boolean = false,
+    val subbedOut: Boolean = false,
+    val matchGoals: Int = 0,
+    val matchAssists: Int = 0,
+    val matchShots: Int = 0,
+    val matchShotsOnTarget: Int = 0,
+    val matchSaves: Int = 0,
+    val matchYellowCards: Int = 0,
+    val matchRedCards: Int = 0,
+    val matchFoulsCommitted: Int = 0,
+    val matchFoulsSuffered: Int = 0
 )
 
 data class TeamLineup(
@@ -332,7 +346,12 @@ data class StandingRow(
     val goalDiff: Int,
     val points: Int,
     val form: String = "",
-    val groupName: String = ""
+    val groupName: String = "",
+    val noteDescription: String = "",
+    val noteColorHex: String = "",
+    val rankChange: Int = 0,
+    val isLivePlaying: Boolean = false,
+    val liveMatchScoreBadge: String = ""
 ) {
     val goalsForPerGame: Double get() = if (played > 0) goalsFor.toDouble() / played else 1.35
     val goalsAgainstPerGame: Double get() = if (played > 0) goalsAgainst.toDouble() / played else 1.25
@@ -797,6 +816,12 @@ data class WatchedMatchTarget(
     }
 }
 
+data class TeamAlertFilter(
+    val notifyGoals: Boolean = true,
+    val notifyLineup: Boolean = true,
+    val notifyStartEnd: Boolean = true
+)
+
 data class AlertPreferences(
     val notificationsEnabled: Boolean = true,
     val notifyKickoff: Boolean = true,
@@ -809,8 +834,12 @@ data class AlertPreferences(
     val favoriteLeagueSlugs: Set<String> = emptySet(),
     val favoriteTeamsMeta: List<LeagueTeamOption> = emptyList(),
     val scheduledAlertMatchIds: Set<String> = emptySet(),
-    val watchedMatchesMeta: List<WatchedMatchTarget> = emptyList()
-)
+    val watchedMatchesMeta: List<WatchedMatchTarget> = emptyList(),
+    val teamAlertFilters: Map<String, TeamAlertFilter> = emptyMap()
+) {
+    fun filterForTeam(teamId: String): TeamAlertFilter =
+        teamAlertFilters[teamId] ?: TeamAlertFilter()
+}
 
 enum class PredictionSource(val label: String) {
     POISSON("Modelo Poisson"),
@@ -878,6 +907,21 @@ data class MatchMarketOdds(
         get() = has1X2Odds || overUnderLine != null || spreadDetails.isNotBlank() || spreadValue != null
 }
 
+data class PenaltyShootoutKick(
+    val round: Int,
+    val teamId: String,
+    val isHome: Boolean,
+    val playerName: String,
+    val scored: Boolean
+)
+
+data class PenaltyShootoutData(
+    val homeScore: Int,
+    val awayScore: Int,
+    val homeKicks: List<PenaltyShootoutKick> = emptyList(),
+    val awayKicks: List<PenaltyShootoutKick> = emptyList()
+)
+
 data class FootballMatch(
     val id: String,
     val leagueSlug: String,
@@ -921,7 +965,8 @@ data class FootballMatch(
     val isKnockoutStage: Boolean = false,
     val broadcastChannels: List<String> = emptyList(),
     val sport: SportMode = SportMode.SOCCER,
-    val gridironSituation: GridironSituation? = null
+    val gridironSituation: GridironSituation? = null,
+    val penaltyShootout: PenaltyShootoutData? = null
 )
 
 fun FootballMatch.formatBroadcastLabel(): String {

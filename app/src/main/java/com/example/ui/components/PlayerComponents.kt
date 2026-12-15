@@ -2106,9 +2106,10 @@ fun PlayerAdvancedStatsStrip(
                 modifier = Modifier.weight(1f)
             )
         } else {
+            val actualShotsOnTarget = if (useSeasonGoals) player.seasonShotsOnTarget else recent5.sumOf { it.shotsOnTarget }
             MiniPlayerStatBox(
-                label = "xG vs Gol",
-                value = "${String.format(Locale.US, "%.1f", xgVal)} vs $actualGoals",
+                label = "Gol / Arco",
+                value = "$actualGoals / $actualShotsOnTarget",
                 accent = TurfEmerald,
                 modifier = Modifier.weight(1.25f)
             )
