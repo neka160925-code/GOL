@@ -214,30 +214,12 @@ data class MatchesUiState(
     val isShowingCachedData: Boolean = false,
     val cachedDataTimestampText: String = "",
     val loadingQuickPreviewMatchId: String? = null,
-    val savedPreMatchTrends: Map<String, SavedPreMatchTrend> = emptyMap(),
-    val isPrioritizedFastMode: Boolean = false,
-    val loadedOnDemandLeaguesByDate: Map<DateFilterOption, Set<String>> = emptyMap(),
-    val loadingOnDemandLeagues: Set<String> = emptySet(),
-    val isLoadingRemainingLeagues: Boolean = false
+    val savedPreMatchTrends: Map<String, SavedPreMatchTrend> = emptyMap()
 ) {
     private fun isFavoriteMatch(match: FootballMatch): Boolean =
         match.homeTeam.id in favoriteTeamIds ||
             match.awayTeam.id in favoriteTeamIds ||
             match.leagueSlug in favoriteLeagueSlugs
-
-    fun unloadedRemainingLeaguesFor(dateOption: DateFilterOption): List<LeagueInfo> {
-        if (!isPrioritizedFastMode || selectedSport != SportMode.SOCCER || selectedLeagueSlug != "all") {
-            return emptyList()
-        }
-        val alreadyLoaded = loadedOnDemandLeaguesByDate[dateOption].orEmpty()
-        val presentSlugs = rawMatchesFor(dateOption).map { it.leagueSlug }.toSet()
-        return SupportedLeagues.leaguesFor(SportMode.SOCCER, selectedLeagueCategory)
-            .filter { league ->
-                league.slug != "all" &&
-                    league.slug !in alreadyLoaded &&
-                    league.slug !in presentSlugs
-            }
-    }
 
     val isGlobalSearchActive: Boolean
         get() = searchQuery.trim().isNotEmpty()
@@ -2796,27 +2778,11 @@ class FootballViewModel(
                 }
             }
             try {
-                val usePrioritizedStartup = targetSport == SportMode.SOCCER &&
-                    league == "all" &&
-                    dateOpt in setOf(DateFilterOption.TODAY, DateFilterOption.TOMORROW, DateFilterOption.YESTERDAY)
-                val prioritySlugs = if (usePrioritizedStartup) {
-                    buildPriorityLeagueSlugs()
+                // Carga automática en paralelo de todas las ligas configuradas (incluyendo FIFA Intercontinental, UEFA, CONMEBOL, CONCACAF y ligas nacionales)
+                val fetched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                    americanRepository.fetchMatches(league, dateOpt)
                 } else {
-                    emptyList()
-                }
-                val rawFetched = when {
-                    targetSport == SportMode.AMERICAN_FOOTBALL ->
-                        americanRepository.fetchMatches(league, dateOpt)
-                    usePrioritizedStartup ->
-                        repository.fetchMatchesForLeagueSlugs(prioritySlugs, dateOpt)
-                    else ->
-                        repository.fetchMatches(league, dateOpt)
-                }
-                val usedFastMode = usePrioritizedStartup && rawFetched.isNotEmpty()
-                val fetched = if (usePrioritizedStartup && rawFetched.isEmpty()) {
                     repository.fetchMatches(league, dateOpt)
-                } else {
-                    rawFetched
                 }
                 if (_selectedSport.value != targetSport) return@launchSafe
                 loadedMatchesScopeKey = scopeKey
@@ -2830,11 +2796,6 @@ class FootballViewModel(
                     storeDayInMemory(targetSport, league, dateOpt, fetched, updatedStr)
                     _matchesState.update { state ->
                         val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == league
-                        val updatedLoadedLeagues = if (usedFastMode) {
-                            state.loadedOnDemandLeaguesByDate + (dateOpt to (state.loadedOnDemandLeaguesByDate[dateOpt].orEmpty() + prioritySlugs))
-                        } else {
-                            state.loadedOnDemandLeaguesByDate
-                        }
                         state.copy(
                             matches = if (isStillOnDate) fetched else state.matches,
                             matchesByDate = if (state.selectedLeagueSlug == league) {
@@ -2849,9 +2810,7 @@ class FootballViewModel(
                             errorMessage = if (isStillOnDate) null else state.errorMessage,
                             lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
                             isShowingCachedData = if (isStillOnDate) false else state.isShowingCachedData,
-                            cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText,
-                            isPrioritizedFastMode = if (isStillOnDate) usedFastMode else state.isPrioritizedFastMode,
-                            loadedOnDemandLeaguesByDate = updatedLoadedLeagues
+                            cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
                         )
                     }
                     prefetchActiveLiveMatches(fetched)
@@ -2948,114 +2907,6 @@ class FootballViewModel(
                 }
             }
             evaluatePollingState()
-        }
-    }
-
-    private fun buildPriorityLeagueSlugs(): List<String> {
-        val prefs = alertPreferences.value
-        val pinned = prefs.favoriteLeagueSlugs.filter { it.isNotBlank() && it != "all" }
-        val favTeamLeagues = prefs.favoriteTeamsMeta
-            .map { it.leagueSlug }
-            .filter { it.isNotBlank() && it != "all" && SupportedLeagues.sportOf(it) == SportMode.SOCCER }
-        val defaults = listOf("mex.1", "esp.1", "eng.1", "uefa.champions", "ita.1")
-        val combined = (pinned + favTeamLeagues).distinct()
-        return if (combined.size >= 3) {
-            combined.take(8)
-        } else {
-            (combined + defaults).distinct().take(6)
-        }
-    }
-
-    fun loadLeagueOnDemand(leagueSlug: String) {
-        if (leagueSlug.isBlank() || leagueSlug == "all") return
-        val currentState = _matchesState.value
-        if (leagueSlug in currentState.loadingOnDemandLeagues) return
-        val dateOpt = currentState.selectedDateOption
-        val targetSport = _selectedSport.value
-        if (targetSport != SportMode.SOCCER) return
-
-        launchSafe {
-            _matchesState.update { it.copy(loadingOnDemandLeagues = it.loadingOnDemandLeagues + leagueSlug) }
-            try {
-                val extraMatches = repository.fetchMatchesForLeagueSlugs(listOf(leagueSlug), dateOpt)
-                if (_selectedSport.value != targetSport) return@launchSafe
-                val updatedStr = nowTimeString()
-                _matchesState.update { state ->
-                    val existing = state.matchesByDate[dateOpt] ?: state.matches
-                    val merged = (existing + extraMatches).distinctBy { it.id }
-                    val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == "all"
-                    storeDayInMemory(targetSport, "all", dateOpt, merged, updatedStr)
-                    state.copy(
-                        matches = if (isStillOnDate) merged else state.matches,
-                        matchesByDate = if (state.selectedLeagueSlug == "all") {
-                            state.matchesByDate + (dateOpt to merged)
-                        } else {
-                            state.matchesByDate
-                        },
-                        loadedOnDemandLeaguesByDate = state.loadedOnDemandLeaguesByDate + (
-                            dateOpt to (state.loadedOnDemandLeaguesByDate[dateOpt].orEmpty() + leagueSlug)
-                            ),
-                        loadingOnDemandLeagues = state.loadingOnDemandLeagues - leagueSlug,
-                        lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "On-demand league load failed for $leagueSlug: ${e.message}")
-                _matchesState.update { it.copy(loadingOnDemandLeagues = it.loadingOnDemandLeagues - leagueSlug) }
-            }
-        }
-    }
-
-    fun loadAllRemainingLeagues() {
-        val currentState = _matchesState.value
-        if (currentState.isLoadingRemainingLeagues) return
-        val dateOpt = currentState.selectedDateOption
-        val targetSport = _selectedSport.value
-        if (targetSport != SportMode.SOCCER) return
-        val unloadedSlugs = currentState.unloadedRemainingLeaguesFor(dateOpt).map { it.slug }
-        if (unloadedSlugs.isEmpty()) {
-            _matchesState.update { it.copy(isPrioritizedFastMode = false) }
-            return
-        }
-
-        launchSafe {
-            _matchesState.update { it.copy(isLoadingRemainingLeagues = true) }
-            try {
-                val extraMatches = repository.fetchMatchesForLeagueSlugs(unloadedSlugs, dateOpt)
-                if (_selectedSport.value != targetSport) return@launchSafe
-                val updatedStr = nowTimeString()
-                _matchesState.update { state ->
-                    val existing = state.matchesByDate[dateOpt] ?: state.matches
-                    val merged = (existing + extraMatches).distinctBy { it.id }
-                    val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == "all"
-                    storeDayInMemory(targetSport, "all", dateOpt, merged, updatedStr)
-                    state.copy(
-                        matches = if (isStillOnDate) merged else state.matches,
-                        matchesByDate = if (state.selectedLeagueSlug == "all") {
-                            state.matchesByDate + (dateOpt to merged)
-                        } else {
-                            state.matchesByDate
-                        },
-                        loadedOnDemandLeaguesByDate = state.loadedOnDemandLeaguesByDate + (
-                            dateOpt to (state.loadedOnDemandLeaguesByDate[dateOpt].orEmpty() + unloadedSlugs)
-                            ),
-                        isPrioritizedFastMode = false,
-                        isLoadingRemainingLeagues = false,
-                        lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText
-                    )
-                }
-                val mergedAll = _matchesState.value.matchesByDate[dateOpt].orEmpty()
-                if (mergedAll.isNotEmpty()) {
-                    matchesCacheRepository.saveMatches(targetSport, "all", dateOpt, mergedAll)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Load all remaining leagues failed: ${e.message}")
-                _matchesState.update { it.copy(isLoadingRemainingLeagues = false) }
-            }
         }
     }
 

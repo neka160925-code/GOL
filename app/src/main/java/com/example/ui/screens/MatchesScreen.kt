@@ -205,8 +205,6 @@ fun MatchesScreen(
     onAnalyzeSearchPlayerWithAi: (FeaturedPlayerSummary) -> Unit = {},
     favoriteTeamsMeta: List<LeagueTeamOption> = emptyList(),
     onFavoriteTeamCrestClick: (LeagueTeamOption) -> Unit = {},
-    onExpandOnDemandLeague: (String) -> Unit = {},
-    onLoadAllRemainingLeagues: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -853,9 +851,7 @@ fun MatchesScreen(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             quickPreviewMatchId = match.id
                             onOpenQuickPreview(match)
-                        },
-                        onExpandOnDemandLeague = onExpandOnDemandLeague,
-                        onLoadAllRemainingLeagues = onLoadAllRemainingLeagues
+                        }
                     )
                 }
             } else {
@@ -879,9 +875,7 @@ fun MatchesScreen(
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             quickPreviewMatchId = match.id
                             onOpenQuickPreview(match)
-                        },
-                        onExpandOnDemandLeague = onExpandOnDemandLeague,
-                        onLoadAllRemainingLeagues = onLoadAllRemainingLeagues
+                        }
                     )
                 }
             }
@@ -938,9 +932,7 @@ private fun MatchesDayPageContent(
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
     onToggleMatchFavorite: (FootballMatch) -> Unit,
     onTogglePinLeague: (String) -> Unit,
-    onMatchRowClick: (FootballMatch) -> Unit,
-    onExpandOnDemandLeague: (String) -> Unit = {},
-    onLoadAllRemainingLeagues: () -> Unit = {}
+    onMatchRowClick: (FootballMatch) -> Unit
 ) {
     val pullToRefreshState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
@@ -1224,37 +1216,6 @@ private fun MatchesDayPageContent(
                                 onTogglePinLeague = { onTogglePinLeague(group.leagueSlug) },
                                 onMatchRowClick = onMatchRowClick,
                                 subtitleOverride = "Próximo encuentro"
-                            )
-                        }
-                    }
-
-                    val unloadedLeagues = uiState.unloadedRemainingLeaguesFor(pageDate)
-                    if (!isSearchActive &&
-                        uiState.selectedStatusFilter != MatchStatusFilter.LIVE &&
-                        uiState.selectedStatusFilter != MatchStatusFilter.NEXT_2_HOURS &&
-                        unloadedLeagues.isNotEmpty()
-                    ) {
-                        item(
-                            key = "ondemand_leagues_header_${pageDate.name}",
-                            contentType = "ondemand_leagues_header"
-                        ) {
-                            OnDemandLeaguesHeaderBar(
-                                remainingCount = unloadedLeagues.size,
-                                isLoadingAll = uiState.isLoadingRemainingLeagues,
-                                onLoadAll = onLoadAllRemainingLeagues,
-                                modifier = Modifier.padding(top = 10.dp, bottom = 6.dp)
-                            )
-                        }
-                        items(
-                            items = unloadedLeagues,
-                            key = { league -> "ondemand_league_${pageDate.name}_${league.slug}" },
-                            contentType = { "ondemand_league_row" }
-                        ) { league ->
-                            OnDemandLeagueExpandRow(
-                                league = league,
-                                isLoading = league.slug in uiState.loadingOnDemandLeagues || uiState.isLoadingRemainingLeagues,
-                                onExpand = { onExpandOnDemandLeague(league.slug) },
-                                modifier = Modifier.padding(bottom = 6.dp)
                             )
                         }
                     }
@@ -1606,10 +1567,53 @@ private fun buildLeagueGroups(
     val distinctMatches = matches.distinctBy {
         it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
     }
-    val grouped = distinctMatches.groupBy { it.leagueSlug.ifBlank { "all" } }
+
+    fun resolveGroupKey(match: FootballMatch): String {
+        val rawSlug = match.leagueSlug.trim()
+        if (rawSlug.isNotBlank() && !rawSlug.equals("all", ignoreCase = true)) {
+            return rawSlug
+        }
+        val cleanName = match.leagueName.trim().takeIf {
+            it.isNotBlank() &&
+                !it.equals("Todas las Ligas", ignoreCase = true) &&
+                !it.equals("ALL", ignoreCase = true)
+        }
+        if (cleanName != null) {
+            val hint = "${cleanName.lowercase()} ${match.stageLabel.lowercase()}"
+            return when {
+                "intercontinental" in hint || "challenger" in hint -> "fifa.intercontinental"
+                "derbi de las am" in hint || "derby of the americas" in hint -> "fifa.derby_americas"
+                "mundial de clubes" in hint || "club world cup" in hint -> "fifa.cwc"
+                else -> "ext_${cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
+            }
+        }
+        return "ext_internacional"
+    }
+
+    val grouped = distinctMatches.groupBy(::resolveGroupKey)
     val globalOrder = SupportedLeagues.TOP_GLOBAL_SLUGS
+    val catalogSlugs = rememberCatalogSlugs()
     return grouped.entries.map { (slug, leagueMatches) ->
-        val info = SupportedLeagues.bySlug(slug)
+        val realMatchLeagueName = leagueMatches.firstNotNullOfOrNull { m ->
+            m.leagueName.trim().takeIf {
+                it.isNotBlank() &&
+                    !it.equals("Todas las Ligas", ignoreCase = true) &&
+                    !it.equals("ALL", ignoreCase = true)
+            }
+        }
+        val info = if (slug in catalogSlugs) {
+            SupportedLeagues.bySlug(slug)
+        } else {
+            val safeTitle = realMatchLeagueName ?: "Fútbol Internacional"
+            LeagueInfo(
+                slug = slug,
+                name = safeTitle,
+                shortName = safeTitle,
+                region = "Internacional",
+                category = LeagueCategory.INTERNATIONAL,
+                sport = leagueMatches.firstOrNull()?.sport ?: SportMode.SOCCER
+            )
+        }
         val sortedMatches = leagueMatches.sortedWith(
             compareBy<FootballMatch>(
                 {
@@ -1641,6 +1645,9 @@ private fun buildLeagueGroups(
             .thenBy { it.leagueInfo.name }
     )
 }
+
+private fun rememberCatalogSlugs(): Set<String> =
+    (SupportedLeagues.LEAGUES + SupportedLeagues.AMERICAN_LEAGUES).map { it.slug }.toSet()
 
 @Composable
 private fun SofascoreTopControlBar(
@@ -3343,137 +3350,4 @@ private fun FavoriteTeamsQuickCrestsRow(
     }
 }
 
-@Composable
-private fun OnDemandLeaguesHeaderBar(
-    remainingCount: Int,
-    isLoadingAll: Boolean,
-    onLoadAll: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = CarbonElevated,
-        border = BorderStroke(1.dp, TacticalCyan.copy(alpha = 0.35f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Otras ligas bajo demanda ($remainingCount)",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Toca cualquier torneo para cargar sus partidos al instante",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = TacticalCyan.copy(alpha = 0.16f),
-                border = BorderStroke(0.8.dp, TacticalCyan.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable(enabled = !isLoadingAll) { onLoadAll() }
-                    .testTag("matches_load_all_leagues_btn")
-            ) {
-                Text(
-                    text = if (isLoadingAll) "Cargando..." else "Cargar todas",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = TacticalCyan,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun OnDemandLeagueExpandRow(
-    league: LeagueInfo,
-    isLoading: Boolean,
-    onExpand: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = !isLoading) { onExpand() }
-            .testTag("ondemand_league_expand_${league.slug}"),
-        shape = RoundedCornerShape(12.dp),
-        color = CarbonSurface,
-        border = BorderStroke(1.dp, BorderSubtle.copy(alpha = 0.65f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Public,
-                    contentDescription = null,
-                    tint = TacticalCyan,
-                    modifier = Modifier.size(16.dp)
-                )
-                Column {
-                    Text(
-                        text = league.name,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = league.category.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-            }
-            if (isLoading) {
-                ShimmerBlock(
-                    modifier = Modifier
-                        .width(56.dp)
-                        .height(14.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    accentColor = TurfEmerald
-                )
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Cargar",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = TurfEmerald
-                    )
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Expandir ${league.shortName}",
-                        tint = TurfEmerald,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-    }
-}
 

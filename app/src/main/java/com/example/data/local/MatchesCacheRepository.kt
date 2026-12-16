@@ -44,16 +44,16 @@ class MatchesCacheRepository(private val context: Context) {
     }
 
     private fun bucketKey(sport: SportMode, leagueSlug: String, dateOption: DateFilterOption) =
-        stringPreferencesKey("cache_${sport.name}_${leagueSlug}_${dateOption.name}")
+        stringPreferencesKey("cache_v2_${sport.name}_${leagueSlug}_${dateOption.name}")
 
     private fun poolKey(sport: SportMode) =
-        stringPreferencesKey("cache_pool_${sport.name}")
+        stringPreferencesKey("cache_v2_pool_${sport.name}")
 
     private fun lastViewedSnapshotKey(sport: SportMode) =
-        stringPreferencesKey("cache_last_viewed_${sport.name}")
+        stringPreferencesKey("cache_v2_last_viewed_${sport.name}")
 
     private fun liveSnapshotKey(sport: SportMode) =
-        stringPreferencesKey("cache_live_snapshot_${sport.name}")
+        stringPreferencesKey("cache_v2_live_snapshot_${sport.name}")
 
     suspend fun saveMatches(
         sport: SportMode,
@@ -61,16 +61,17 @@ class MatchesCacheRepository(private val context: Context) {
         dateOption: DateFilterOption,
         matches: List<FootballMatch>
     ) {
-        if (matches.isEmpty()) return
+        val realMatches = matches.filterNot { it.id.startsWith("sim_") }
+        if (realMatches.isEmpty()) return
         val nowMs = System.currentTimeMillis()
-        val encoded = encodePayload(matches, nowMs)
+        val encoded = encodePayload(realMatches, nowMs)
         runCatching {
             context.matchesCacheDataStore.edit { prefs ->
                 prefs[bucketKey(sport, leagueSlug, dateOption)] = encoded
                 prefs[lastViewedSnapshotKey(sport)] = encoded
 
                 val existingPool = decodePayload(prefs[poolKey(sport)].orEmpty())?.matches.orEmpty()
-                val mergedPool = (matches + existingPool)
+                val mergedPool = (realMatches + existingPool)
                     .distinctBy { "${it.leagueSlug}_${it.id}" }
                     .take(MAX_POOL_ITEMS)
                 prefs[poolKey(sport)] = encodePayload(mergedPool, nowMs)
@@ -146,15 +147,12 @@ class MatchesCacheRepository(private val context: Context) {
                 pool.matches.filter { it.leagueSlug == leagueSlug }
             }
             val filtered = LocalDateWindowHelper.filterMatchesForDateOption(
-                matches = byLeague,
+                matches = byLeague.filterNot { it.id.startsWith("sim_") },
                 option = dateOption,
                 nowMs = System.currentTimeMillis()
             )
-            val usable = filtered.ifEmpty {
-                if (dateOption == DateFilterOption.TODAY) byLeague.take(30) else emptyList()
-            }
-            if (usable.isEmpty()) return@runCatching null
-            refreshLocalDisplays(pool.copy(matches = usable))
+            if (filtered.isEmpty()) return@runCatching null
+            refreshLocalDisplays(pool.copy(matches = filtered))
         }.getOrNull()
     }
 
@@ -162,9 +160,10 @@ class MatchesCacheRepository(private val context: Context) {
         sport: SportMode,
         liveMatches: List<FootballMatch>
     ) {
-        if (liveMatches.isEmpty()) return
+        val realLive = liveMatches.filterNot { it.id.startsWith("sim_") }
+        if (realLive.isEmpty()) return
         val nowMs = System.currentTimeMillis()
-        val encoded = encodePayload(liveMatches, nowMs)
+        val encoded = encodePayload(realLive, nowMs)
         runCatching {
             context.matchesCacheDataStore.edit { prefs ->
                 prefs[liveSnapshotKey(sport)] = encoded
@@ -235,7 +234,7 @@ class MatchesCacheRepository(private val context: Context) {
             val arr = root.optJSONArray("matches") ?: return@runCatching null
             val list = (0 until arr.length()).mapNotNull { idx ->
                 arr.optJSONObject(idx)?.let(::decodeMatch)
-            }
+            }.filterNot { it.id.startsWith("sim_") }
             if (list.isEmpty()) return@runCatching null
             val fmt = SimpleDateFormat("dd MMM HH:mm", Locale("es", "ES"))
             val savedText = if (savedAtMs > 0L) fmt.format(Date(savedAtMs)) else "reciente"

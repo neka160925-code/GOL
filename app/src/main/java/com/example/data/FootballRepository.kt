@@ -243,18 +243,14 @@ class FootballRepository {
             "uefa.europa.conf"
         )
 
+        val allConfiguredSoccerSlugs = (SupportedLeagues.TOP_GLOBAL_SLUGS +
+            SupportedLeagues.LEAGUES.map { it.slug }).distinct()
+
         val targetSlugs = when (leagueSlug) {
-            "all" -> if (dateOption == DateFilterOption.TODAY) {
-                SupportedLeagues.TOP_GLOBAL_SLUGS
-            } else {
-                // Multi-day views query top domestic leagues + all international club cups
-                listOf(
-                    "esp.1", "eng.1", "uefa.champions", "uefa.europa", "ita.1", "ger.1", "fra.1",
-                    "mex.1", "bra.1", "arg.1", "usa.1",
-                    "conmebol.libertadores", "conmebol.sudamericana",
-                    "concacaf.champions", "concacaf.leagues.cup",
-                    "fifa.intercontinental", "fifa.derby_americas", "fifa.cwc", "fifa.world"
-                )
+            "all" -> when (dateOption) {
+                DateFilterOption.YESTERDAY, DateFilterOption.TODAY, DateFilterOption.TOMORROW ->
+                    allConfiguredSoccerSlugs
+                else -> SupportedLeagues.TOP_GLOBAL_SLUGS
             }
             "fifa.intercontinental", "fifa.derby_americas" ->
                 listOf("fifa.intercontinental", "fifa.derby_americas", "fifa.cwc", "mex.1", "bra.1")
@@ -353,11 +349,11 @@ class FootballRepository {
             // Strictly filter by local calendar day & status so off-season/default scoreboards never leak stale dates
             val allMatches = filterMatchesForDateOption(rawMatches, dateOption)
 
-            // Fetch standings for active leagues found (capped to keep latency low)
-            val standingsSlugs = (targetSlugs + allMatches.map { it.leagueSlug })
-                .filter { it.isNotBlank() && it != "all" }
+            // Fetch standings for active leagues found first (so every league playing today gets standings)
+            val standingsSlugs = (allMatches.map { it.leagueSlug } + targetSlugs)
+                .filter { it.isNotBlank() && it != "all" && !it.startsWith("ext_") }
                 .distinct()
-                .take(22)
+                .take(28)
             val standingsMap = standingsSlugs.map { slug ->
                 async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
             }.awaitAll().toMap()
@@ -2382,7 +2378,18 @@ class FootballRepository {
         defaultSlug: String,
         defaultName: String
     ): Pair<String, String> {
-        if (defaultSlug != "all") return defaultSlug to defaultName
+        fun cleanLeagueTitle(raw: String): String = raw.trim().takeIf {
+            it.isNotBlank() &&
+                !it.equals("Todas las Ligas", ignoreCase = true) &&
+                !it.equals("All", ignoreCase = true) &&
+                !it.equals("Soccer", ignoreCase = true)
+        }.orEmpty()
+
+        if (defaultSlug != "all") {
+            val knownName = SupportedLeagues.bySlug(defaultSlug).name
+            val safeName = cleanLeagueTitle(defaultName).ifBlank { knownName }
+            return defaultSlug to safeName
+        }
 
         val oddsSlug = comp.optJSONArray("odds")
             ?.optJSONObject(0)
@@ -2393,39 +2400,112 @@ class FootballRepository {
             ?.optJSONObject("tracking")
             ?.optJSONObject("tags")
             ?.optString("league")
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && !it.equals("all", ignoreCase = true) }
 
-        val resolvedSlug = ev.optJSONObject("league")?.optString("slug")?.takeIf { it.isNotBlank() }
-            ?: oddsSlug
-            ?: defaultSlug
+        val evLeagueObj = ev.optJSONObject("league")
+        val evLeagueSlug = evLeagueObj?.optString("slug")?.takeIf { it.isNotBlank() && !it.equals("all", ignoreCase = true) }
+        val linkSlug = run {
+            val links = ev.optJSONArray("links")
+            var found: String? = null
+            if (links != null) {
+                for (i in 0 until links.length()) {
+                    val href = links.optJSONObject(i)?.optString("href").orEmpty()
+                    val match = Regex("/soccer/league/_/name/([a-z0-9._-]+)", RegexOption.IGNORE_CASE).find(href)
+                    if (match != null) {
+                        val candidate = match.groupValues[1].lowercase(Locale.US)
+                        if (candidate != "all") {
+                            found = candidate
+                            break
+                        }
+                    }
+                }
+            }
+            found
+        }
+
+        val resolvedSlug = evLeagueSlug ?: oddsSlug ?: linkSlug ?: "all"
 
         val seasonSlug = ev.optJSONObject("season")?.optString("slug").orEmpty()
         val formattedSeason = seasonSlug
-            .removePrefix("2025-26-")
-            .removePrefix("2026-27-")
-            .removePrefix("2026-")
+            .replace(Regex("^20\\d{2}-\\d{2}-"), "")
+            .replace(Regex("^20\\d{2}-"), "")
             .replace("-", " ")
             .trim()
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+            .split(" ")
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { w ->
+                w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+            }
 
-        val resolvedName = comp.optString("altGameNote").takeIf { it.isNotBlank() }
-            ?: ev.optJSONObject("league")?.optString("name")?.takeIf { it.isNotBlank() }
-            ?: formattedSeason.takeIf { it.isNotBlank() }
-            ?: SupportedLeagues.bySlug(resolvedSlug).name
+        val noteHeadline = comp.optJSONArray("notes")
+            ?.optJSONObject(0)
+            ?.optString("headline")
+            .orEmpty()
 
-        val combinedHint = "$resolvedSlug $seasonSlug $resolvedName".lowercase(Locale.US)
+        val rawCandidateName = cleanLeagueTitle(evLeagueObj?.optString("name").orEmpty())
+            .ifBlank { cleanLeagueTitle(comp.optString("altGameNote")) }
+            .ifBlank { cleanLeagueTitle(formattedSeason) }
+            .ifBlank { cleanLeagueTitle(noteHeadline) }
+
+        val combinedHint = "$resolvedSlug $seasonSlug $rawCandidateName $noteHeadline".lowercase(Locale.US)
         val canonicalSlug = when {
             resolvedSlug != "all" -> resolvedSlug
-            "intercontinental" in combinedHint || "derby of the americas" in combinedHint || "derbi de las am" in combinedHint -> "fifa.intercontinental"
+            "intercontinental" in combinedHint || "challenger cup" in combinedHint -> "fifa.intercontinental"
+            "derby of the americas" in combinedHint || "derbi de las am" in combinedHint -> "fifa.derby_americas"
             "club world cup" in combinedHint || "mundial de clubes" in combinedHint -> "fifa.cwc"
+            "world cup" in combinedHint && "qualif" in combinedHint && "conmebol" in combinedHint -> "fifa.worldq.conmebol"
+            "world cup" in combinedHint && "qualif" in combinedHint && "uefa" in combinedHint -> "fifa.worldq.uefa"
+            "world cup" in combinedHint && "qualif" in combinedHint && "concacaf" in combinedHint -> "fifa.worldq.concacaf"
+            "world cup" in combinedHint || "copa del mundo" in combinedHint -> "fifa.world"
+            "champions league" in combinedHint && "afc" in combinedHint -> "afc.champions"
+            "champions league" in combinedHint -> "uefa.champions"
+            "europa conference" in combinedHint || "conference league" in combinedHint -> "uefa.europa.conf"
+            "europa league" in combinedHint -> "uefa.europa"
+            "nations league" in combinedHint && "concacaf" in combinedHint -> "concacaf.nations.league"
+            "nations league" in combinedHint -> "uefa.nations"
             "concacaf champions" in combinedHint || "concachampions" in combinedHint -> "concacaf.champions"
             "leagues cup" in combinedHint -> "concacaf.leagues.cup"
+            "gold cup" in combinedHint || "copa oro" in combinedHint -> "concacaf.gold"
             "libertadores" in combinedHint -> "conmebol.libertadores"
             "sudamericana" in combinedHint -> "conmebol.sudamericana"
-            else -> resolvedSlug
+            "copa america" in combinedHint || "copa américa" in combinedHint -> "conmebol.america"
+            "liga mx" in combinedHint || "liga bbva mx" in combinedHint -> "mex.1"
+            "laliga" in combinedHint || "la liga" in combinedHint -> "esp.1"
+            "copa del rey" in combinedHint -> "esp.copa_del_rey"
+            "premier league" in combinedHint -> "eng.1"
+            "fa cup" in combinedHint -> "eng.fa"
+            "serie a" in combinedHint && "bra" !in combinedHint && "brasileir" !in combinedHint -> "ita.1"
+            "coppa italia" in combinedHint -> "ita.coppa_italia"
+            "bundesliga" in combinedHint -> "ger.1"
+            "dfb" in combinedHint -> "ger.dfb_pokal"
+            "ligue 1" in combinedHint || "french ligue" in combinedHint -> "fra.1"
+            "eredivisie" in combinedHint -> "ned.1"
+            "primeira liga" in combinedHint -> "por.1"
+            "major league soccer" in combinedHint || " mls" in combinedHint -> "usa.1"
+            "brasileir" in combinedHint -> "bra.1"
+            "liga profesional" in combinedHint -> "arg.1"
+            "friendly" in combinedHint || "amistoso" in combinedHint -> "fifa.friendly"
+            else -> "all"
         }
 
-        return canonicalSlug to resolvedName
+        val finalName = if (canonicalSlug != "all") {
+            val catalogInfo = SupportedLeagues.LEAGUES.firstOrNull { it.slug == canonicalSlug }
+            catalogInfo?.name ?: rawCandidateName.ifBlank { SupportedLeagues.bySlug(canonicalSlug).name }
+        } else {
+            rawCandidateName.ifBlank { "Fútbol Internacional" }
+        }
+
+        val finalSlug = if (canonicalSlug != "all") {
+            canonicalSlug
+        } else {
+            val normSlug = finalName.lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .take(36)
+            if (normSlug.isNotBlank()) "ext_$normSlug" else "ext_internacional"
+        }
+
+        return finalSlug to finalName
     }
 
     private fun extractKnockoutStage(

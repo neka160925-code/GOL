@@ -441,9 +441,7 @@ fun GolMetricsApp(
                                             ).show()
                                         }
                                     )
-                                },
-                                onExpandOnDemandLeague = viewModel::loadLeagueOnDemand,
-                                onLoadAllRemainingLeagues = viewModel::loadAllRemainingLeagues
+                                }
                             )
                         }
 
