@@ -92,6 +92,7 @@ fun FavoritesAlertsScreen(
     onSetNotifyLivePressure: (Boolean) -> Unit = {},
     onSetPressureScopeAllLive: (Boolean) -> Unit = {},
     onSetBackgroundInstantAlerts: (Boolean) -> Unit = {},
+    onSetAutoPinFavoriteLiveBar: (Boolean) -> Unit = {},
     onNotificationPermissionGranted: () -> Unit = {},
     onSendTestAlert: () -> Unit,
     appUpdateState: AppUpdateUiState = AppUpdateUiState(),
@@ -317,6 +318,21 @@ fun FavoritesAlertsScreen(
                                 }
                             },
                             testTag = "switch_alerts_background"
+                        )
+                        HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
+                        AlertToggleRow(
+                            title = "📌 Marcador Fijo automático (⭐ Favoritos)",
+                            subtitle = "Fija un marcador oscuro en vivo (actualizado cada 12s) al iniciar un partido de tus equipos favoritos y se cierra 3 min después del final",
+                            checked = prefs.autoPinFavoriteLiveBar,
+                            enabled = prefs.notificationsEnabled,
+                            onCheckedChange = { want ->
+                                if (want && !permissionGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onSetAutoPinFavoriteLiveBar(want)
+                                }
+                            },
+                            testTag = "switch_auto_pin_favorite_live_bar"
                         )
 
                         if (permissionGranted && prefs.notificationsEnabled) {

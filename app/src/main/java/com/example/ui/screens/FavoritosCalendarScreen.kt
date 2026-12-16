@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SportsSoccer
@@ -45,6 +46,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -96,6 +99,8 @@ fun FavoritosCalendarScreen(
     onToggleTeamAlertGoals: (String) -> Unit = {},
     onToggleTeamAlertLineup: (String) -> Unit = {},
     onToggleTeamAlertStartEnd: (String) -> Unit = {},
+    autoPinFavoriteLiveBar: Boolean = true,
+    onSetAutoPinFavoriteLiveBar: (Boolean) -> Unit = {},
     onRefreshAll: () -> Unit,
     onRefreshTeam: (LeagueTeamOption) -> Unit,
     onGenerateTeamAiSummary: (String) -> Unit,
@@ -280,6 +285,56 @@ fun FavoritosCalendarScreen(
                     }
                 }
             } else {
+                item(key = "fav_auto_pin_live_bar_card", contentType = "fav_auto_pin_live_bar_card") {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = CarbonSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (autoPinFavoriteLiveBar) TurfEmerald.copy(alpha = 0.55f) else BorderSubtle
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = null,
+                                tint = if (autoPinFavoriteLiveBar) TurfEmerald else TacticalCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "📌 Marcador Fijo automático (⭐)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Fija el marcador oscuro en la barra al iniciar un juego de tus favoritos",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = autoPinFavoriteLiveBar,
+                                onCheckedChange = onSetAutoPinFavoriteLiveBar,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = PitchObsidian,
+                                    checkedTrackColor = TurfEmerald,
+                                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    uncheckedTrackColor = CarbonElevated
+                                ),
+                                modifier = Modifier.testTag("fav_tab_auto_pin_live_bar_switch")
+                            )
+                        }
+                    }
+                }
+
                 val safeFavoriteTeams = uiState.favoriteTeams.distinctBy { it.teamId.ifBlank { it.name } }
                 itemsIndexed(
                     items = safeFavoriteTeams,

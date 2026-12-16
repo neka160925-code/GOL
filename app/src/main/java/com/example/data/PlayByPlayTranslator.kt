@@ -482,8 +482,15 @@ internal object PlayByPlayTranslator {
         val lower = translated.lowercase()
         return when (kind) {
             EventKind.GOAL -> if ("¡gol" in lower) "⚽ $translated" else "⚽ ¡GOL! $translated"
+            EventKind.PENALTY_GOAL -> if ("penal" in lower) "⚽ $translated" else "⚽ ¡Gol de Penal! $translated"
+            EventKind.OWN_GOAL -> if ("autogol" in lower) "⚽ $translated" else "⚽ Autogol: $translated"
+            EventKind.VAR -> if ("var" in lower) "📺 $translated" else "📺 Revisión VAR: $translated"
             EventKind.CORNER -> if ("tiro de esquina" in lower) "🚩 $translated" else "🚩 Tiro de esquina: $translated"
-            EventKind.SHOT -> if (lower.startsWith("remate") || lower.startsWith("intento")) "🎯 $translated" else "🎯 Tiro al arco: $translated"
+            EventKind.SHOT -> when {
+                "atajad" in lower -> "🧤 $translated"
+                lower.startsWith("remate") || lower.startsWith("intento") -> "🎯 $translated"
+                else -> "🎯 Remate: $translated"
+            }
             EventKind.YELLOW_CARD -> if ("amarilla" in lower) "🟨 $translated" else "🟨 Amonestación: $translated"
             EventKind.RED_CARD -> if ("roja" in lower) "🟥 $translated" else "🟥 Expulsión: $translated"
             EventKind.OFFSIDE -> if ("fuera de juego" in lower) "⚑ $translated" else "⚑ Fuera de juego: $translated"
@@ -603,7 +610,40 @@ internal object PlayByPlayTranslator {
             Regex("\\bfollowing a fast break\\b", RegexOption.IGNORE_CASE) to "en contragolpe",
             Regex("\\bfrom a direct free kick\\b", RegexOption.IGNORE_CASE) to "de tiro libre directo",
             Regex("\\bwins a free kick\\b", RegexOption.IGNORE_CASE) to "recibe falta",
-            Regex("\\bis shown the yellow card for a bad foul\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta amarilla por falta fuerte",
+            Regex("\\bVAR Decision:\\s*No Goal\\b", RegexOption.IGNORE_CASE) to "Decisión VAR: Gol anulado",
+            Regex("\\bVAR Decision:\\s*Goal\\b", RegexOption.IGNORE_CASE) to "Decisión VAR: Gol validado",
+            Regex("\\bVAR Decision:\\s*Penalty\\b", RegexOption.IGNORE_CASE) to "Decisión VAR: Penal señalado",
+            Regex("\\bVAR Decision:\\s*No Penalty\\b", RegexOption.IGNORE_CASE) to "Decisión VAR: No hay penal",
+            Regex("\\bVAR Decision:\\s*Card Upgraded\\b", RegexOption.IGNORE_CASE) to "Decisión VAR: Tarjeta roja tras revisión",
+            Regex("\\bVAR Decision:\\s*Red Card\\b", RegexOption.IGNORE_CASE) to "Decisión VAR: Tarjeta roja",
+            Regex("\\bVAR Decision:", RegexOption.IGNORE_CASE) to "Decisión VAR:",
+            Regex("\\bVAR Review\\b", RegexOption.IGNORE_CASE) to "Revisión VAR",
+            Regex("\\bGoal overturned\\b", RegexOption.IGNORE_CASE) to "Gol anulado por el VAR",
+            Regex("\\bGoal stands\\b", RegexOption.IGNORE_CASE) to "El gol es válido",
+            Regex("\\bGoal cancelled\\b", RegexOption.IGNORE_CASE) to "Gol anulado",
+            Regex("\\bPenalty awarded\\b", RegexOption.IGNORE_CASE) to "Penal señalado",
+            Regex("\\bPenalty conceded by\\b", RegexOption.IGNORE_CASE) to "Penal cometido por",
+            Regex("\\bPenalty drawn by\\b", RegexOption.IGNORE_CASE) to "Penal provocado por",
+            Regex("\\bPenalty overturned\\b", RegexOption.IGNORE_CASE) to "Penal anulado por el VAR",
+            Regex("\\bFourth official has announced (\\d+) minutes of added time\\.?\\b", RegexOption.IGNORE_CASE) to "Se añaden $1 minutos de compensación.",
+            Regex("\\b(\\d+) minutes of added time\\b", RegexOption.IGNORE_CASE) to "$1 minutos añadidos",
+            Regex("\\bAdded time\\b", RegexOption.IGNORE_CASE) to "Tiempo añadido",
+            Regex("\\bStoppage time\\b", RegexOption.IGNORE_CASE) to "Tiempo de compensación",
+            Regex("\\bfor a bad foul\\b", RegexOption.IGNORE_CASE) to "por falta fuerte",
+            Regex("\\bfor unsporting behaviour\\b", RegexOption.IGNORE_CASE) to "por conducta antideportiva",
+            Regex("\\bfor time wasting\\b", RegexOption.IGNORE_CASE) to "por hacer tiempo",
+            Regex("\\bfor dissent\\b", RegexOption.IGNORE_CASE) to "por reclamar al árbitro",
+            Regex("\\bfor serious foul play\\b", RegexOption.IGNORE_CASE) to "por juego brusco grave",
+            Regex("\\bfor violent conduct\\b", RegexOption.IGNORE_CASE) to "por conducta violenta",
+            Regex("\\bfor hand ball\\b", RegexOption.IGNORE_CASE) to "por mano",
+            Regex("\\bfor diving\\b", RegexOption.IGNORE_CASE) to "por simulación",
+            Regex("\\bdangerous play\\b", RegexOption.IGNORE_CASE) to "jugada peligrosa",
+            Regex("\\bsave by\\b", RegexOption.IGNORE_CASE) to "atajada de",
+            Regex("\\bGreat save\\b", RegexOption.IGNORE_CASE) to "Gran atajada",
+            Regex("\\bblocked by\\b", RegexOption.IGNORE_CASE) to "bloqueado por",
+            Regex("\\bcleared by\\b", RegexOption.IGNORE_CASE) to "despejado por",
+            Regex("\\bShot blocked\\b", RegexOption.IGNORE_CASE) to "Remate bloqueado",
+            Regex("\\bFree kick\\b", RegexOption.IGNORE_CASE) to "Tiro libre",
             Regex("\\bis shown the yellow card\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta amarilla",
             Regex("\\bis shown the red card\\b", RegexOption.IGNORE_CASE) to "recibe tarjeta roja",
             Regex("\\bsecond yellow card\\b", RegexOption.IGNORE_CASE) to "segunda tarjeta amarilla",

@@ -66,9 +66,11 @@ import com.example.ui.components.buildPreMatchTopTrendSnapshot
 import com.example.ui.components.computeDailyRadarTrends
 import com.example.ui.components.isStrictUpcomingPreMatch
 import com.example.notifications.LiveAlertMonitorService
+import com.example.notifications.LiveMatchDynamicBarService
 import com.example.notifications.MatchAlertNotifier
 import com.example.notifications.MatchReminderScheduler
 import com.example.notifications.ReminderActionResult
+import com.example.widget.TactiQWidgetUpdateWorker
 import com.example.update.ApkDownloadProgress
 import com.example.update.ApkDownloadStage
 import com.example.update.ApkInstallLaunchResult
@@ -3368,6 +3370,77 @@ class FootballViewModel(
         }
     }
 
+    fun openMatchDetailById(
+        matchId: String,
+        leagueSlug: String,
+        sport: SportMode = SportMode.SOCCER,
+        homeName: String = "",
+        awayName: String = "",
+        leagueName: String = ""
+    ) {
+        if (matchId.isBlank()) return
+        val existing = collectKnownMatches().firstOrNull { it.id == matchId }
+        if (existing != null) {
+            openMatchDetail(existing)
+            return
+        }
+        val effectiveSlug = leagueSlug.ifBlank {
+            if (sport == SportMode.AMERICAN_FOOTBALL) "nfl" else "all"
+        }
+        val placeholder = FootballMatch(
+            id = matchId,
+            leagueSlug = effectiveSlug,
+            leagueName = leagueName.ifBlank {
+                SupportedLeagues.allLeaguesFor(sport)
+                    .firstOrNull { it.slug == effectiveSlug }
+                    ?.name
+                    ?.takeIf { !it.equals("Todas las Ligas", ignoreCase = true) }
+                    ?: "Partido en Vivo"
+            },
+            dateIso = "",
+            localTimeDisplay = "--:--",
+            localDateDisplay = "",
+            status = MatchStatus.LIVE,
+            statusDetail = "Cargando...",
+            clockDisplay = "",
+            currentMinute = 0,
+            venue = "",
+            homeTeam = TeamSummary(
+                id = "",
+                name = homeName.ifBlank { "Local" },
+                shortName = homeName.ifBlank { "Local" },
+                abbreviation = homeName.take(3).uppercase().ifBlank { "LOC" },
+                logoUrl = "",
+                colorHex = "00E676"
+            ),
+            awayTeam = TeamSummary(
+                id = "",
+                name = awayName.ifBlank { "Visitante" },
+                shortName = awayName.ifBlank { "Visitante" },
+                abbreviation = awayName.take(3).uppercase().ifBlank { "VIS" },
+                logoUrl = "",
+                colorHex = "00B0FF"
+            ),
+            prediction = MatchPrediction(
+                homeWinProb = 40,
+                drawProb = 28,
+                awayWinProb = 32,
+                expectedHomeGoals = 1.4,
+                expectedAwayGoals = 1.1,
+                over25Prob = 50,
+                bttsProb = 50,
+                topScoreline = "1 - 1",
+                topScorelineProb = 14,
+                doubleChance1X = 68,
+                doubleChanceX2 = 60,
+                recommendedMarket = "Analizando...",
+                confidenceLabel = "Media"
+            ),
+            sport = sport
+        )
+        openMatchDetail(placeholder)
+    }
+
     fun refreshMatchDetailNow() {
         val current = _detailState.value.match ?: return
         val isAmerican = current.sport == SportMode.AMERICAN_FOOTBALL ||
@@ -3938,6 +4011,7 @@ class FootballViewModel(
                     }
                 }
             }
+            TactiQWidgetUpdateWorker.enqueueImmediateRefresh(getApplication())
         }
     }
 
@@ -3968,6 +4042,7 @@ class FootballViewModel(
                 val matching = known.filter { it.leagueSlug == leagueSlug }
                 scheduleOrActivateForMatchingMatches(matching)
             }
+            TactiQWidgetUpdateWorker.enqueueImmediateRefresh(getApplication())
         }
     }
 
@@ -4043,6 +4118,43 @@ class FootballViewModel(
     fun setBackgroundInstantAlerts(enabled: Boolean) {
         launchSafe {
             favoritesRepository.setBackgroundInstantAlerts(enabled)
+        }
+    }
+
+    val pinnedDynamicBarMatchId: StateFlow<String?> = LiveMatchDynamicBarService.pinnedMatchIdFlow
+
+    fun togglePinMatchInDynamicBar(match: FootballMatch): String {
+        val currentPinned = LiveMatchDynamicBarService.pinnedMatchIdFlow.value
+        return if (currentPinned == match.id) {
+            LiveMatchDynamicBarService.unpin(getApplication(), markDismissed = true)
+            "Marcador fijo retirado de la barra."
+        } else {
+            val started = LiveMatchDynamicBarService.pinMatch(
+                context = getApplication(),
+                match = match,
+                isAutoFavorite = false
+            )
+            if (started) {
+                "📌 Marcador fijado en la barra · Actualizando cada 12s."
+            } else {
+                "Activa el permiso de notificaciones para fijar el marcador en la barra."
+            }
+        }
+    }
+
+    fun setAutoPinFavoriteLiveBar(enabled: Boolean) {
+        launchSafe {
+            favoritesRepository.setAutoPinFavoriteLiveBar(enabled)
+            if (enabled) {
+                val liveFav = collectKnownMatches().firstOrNull { m ->
+                    m.status == MatchStatus.LIVE &&
+                        (m.homeTeam.id in latestAlertPrefs.favoriteTeamIds ||
+                            m.awayTeam.id in latestAlertPrefs.favoriteTeamIds)
+                }
+                if (liveFav != null) {
+                    LiveMatchDynamicBarService.startAutoForFavoriteIfEligible(getApplication(), liveFav)
+                }
+            }
         }
     }
 

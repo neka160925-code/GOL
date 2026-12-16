@@ -11,6 +11,7 @@ import com.example.data.MatchStatus
 import com.example.data.SportMode
 import com.example.data.SupportedLeagues
 import com.example.data.local.FavoritesPreferencesRepository
+import com.example.widget.TactiQWidgetUpdateWorker
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -102,6 +103,11 @@ class FavoriteMatchesSyncWorker(
 
                     if (match.status == MatchStatus.LIVE) {
                         shouldStartLiveService = true
+                        val isFavTeam = match.homeTeam.id in prefs.favoriteTeamIds ||
+                            match.awayTeam.id in prefs.favoriteTeamIds
+                        if (isFavTeam && prefs.autoPinFavoriteLiveBar) {
+                            LiveMatchDynamicBarService.startAutoForFavoriteIfEligible(applicationContext, match)
+                        }
                     } else if (match.status == MatchStatus.PRE &&
                         match.dateEpochMs > nowMs &&
                         (match.dateEpochMs - nowMs) <= PRE_SCHEDULE_HORIZON_MS
@@ -116,6 +122,7 @@ class FavoriteMatchesSyncWorker(
                 if (shouldStartLiveService && prefs.backgroundInstantAlerts) {
                     LiveAlertMonitorService.startIfEligible(applicationContext)
                 }
+                TactiQWidgetUpdateWorker.enqueueImmediateRefresh(applicationContext)
             }
             Result.success()
         }.getOrElse { err ->

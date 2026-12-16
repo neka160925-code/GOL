@@ -109,9 +109,14 @@ import com.example.ui.theme.TacticalCyan
 import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import com.example.ui.theme.cyberPitchBorderBrush
+import com.example.data.MatchStatus
+import com.example.data.SportMode
 import com.example.viewmodel.FootballViewModel
 import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private const val ROUTE_MATCHES = "matches"
 private const val ROUTE_LIVE = "live"
@@ -163,7 +168,20 @@ private val TopDestinations = listOf(
     )
 )
 
+data class PendingMatchDeepLink(
+    val matchId: String,
+    val leagueSlug: String,
+    val sport: SportMode,
+    val homeName: String,
+    val awayName: String,
+    val leagueName: String,
+    val nonce: Long = System.nanoTime()
+)
+
 class MainActivity : ComponentActivity() {
+    private val _pendingDeepLink = MutableStateFlow<PendingMatchDeepLink?>(null)
+    private val pendingDeepLink: StateFlow<PendingMatchDeepLink?> = _pendingDeepLink.asStateFlow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -171,18 +189,50 @@ class MainActivity : ComponentActivity() {
             FirebaseApp.initializeApp(this)
         }
 
+        handleDeepLinkIntent(intent)
         enableEdgeToEdge()
         setContent {
             GolMetricsTheme {
-                GolMetricsApp()
+                GolMetricsApp(
+                    pendingDeepLinkFlow = pendingDeepLink,
+                    onConsumeDeepLink = { _pendingDeepLink.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val matchId = intent?.getStringExtra(MatchDeepLink.EXTRA_OPEN_MATCH_ID).orEmpty()
+        if (matchId.isBlank()) return
+        val leagueSlug = intent?.getStringExtra(MatchDeepLink.EXTRA_OPEN_LEAGUE_SLUG).orEmpty()
+        val sport = runCatching {
+            SportMode.valueOf(intent?.getStringExtra(MatchDeepLink.EXTRA_OPEN_SPORT).orEmpty())
+        }.getOrDefault(SportMode.SOCCER)
+        val homeName = intent?.getStringExtra(MatchDeepLink.EXTRA_OPEN_HOME_NAME).orEmpty()
+        val awayName = intent?.getStringExtra(MatchDeepLink.EXTRA_OPEN_AWAY_NAME).orEmpty()
+        val leagueName = intent?.getStringExtra(MatchDeepLink.EXTRA_OPEN_LEAGUE_NAME).orEmpty()
+        _pendingDeepLink.value = PendingMatchDeepLink(
+            matchId = matchId,
+            leagueSlug = leagueSlug,
+            sport = sport,
+            homeName = homeName,
+            awayName = awayName,
+            leagueName = leagueName
+        )
     }
 }
 
 @Composable
 fun GolMetricsApp(
-    viewModel: FootballViewModel = viewModel()
+    viewModel: FootballViewModel = viewModel(),
+    pendingDeepLinkFlow: StateFlow<PendingMatchDeepLink?>? = null,
+    onConsumeDeepLink: () -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -206,7 +256,9 @@ fun GolMetricsApp(
     val isLoadingParlayCandidates by viewModel.isLoadingParlayCandidates.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val isOnWifi by viewModel.isOnWifi.collectAsStateWithLifecycle()
+    val pinnedDynamicBarMatchId by viewModel.pinnedDynamicBarMatchId.collectAsStateWithLifecycle()
     val livePollIntervalMs = if (isOnWifi) 8_000L else 15_000L
+    val pendingDeepLink by (pendingDeepLinkFlow ?: remember { MutableStateFlow(null) }).collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -228,10 +280,28 @@ fun GolMetricsApp(
         viewModel.onRouteChanged(currentRoute)
     }
 
-    var showSplash by remember { mutableStateOf(true) }
+    var showSplash by remember { mutableStateOf(pendingDeepLink == null) }
     LaunchedEffect(Unit) {
-        delay(1050L)
+        if (showSplash) {
+            delay(1050L)
+            showSplash = false
+        }
+    }
+    LaunchedEffect(pendingDeepLink?.nonce) {
+        val req = pendingDeepLink ?: return@LaunchedEffect
         showSplash = false
+        viewModel.openMatchDetailById(
+            matchId = req.matchId,
+            leagueSlug = req.leagueSlug,
+            sport = req.sport,
+            homeName = req.homeName,
+            awayName = req.awayName,
+            leagueName = req.leagueName
+        )
+        navController.navigate(ROUTE_MATCH_DETAIL) {
+            launchSingleTop = true
+        }
+        onConsumeDeepLink()
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -472,6 +542,8 @@ fun GolMetricsApp(
                                 onToggleTeamAlertGoals = viewModel::toggleTeamAlertGoals,
                                 onToggleTeamAlertLineup = viewModel::toggleTeamAlertLineup,
                                 onToggleTeamAlertStartEnd = viewModel::toggleTeamAlertStartEnd,
+                                autoPinFavoriteLiveBar = alertPreferences.autoPinFavoriteLiveBar,
+                                onSetAutoPinFavoriteLiveBar = viewModel::setAutoPinFavoriteLiveBar,
                                 onRefreshAll = viewModel::refreshAllFavoriteCalendars,
                                 onRefreshTeam = { team -> viewModel.loadFavoriteTeamCalendar(team, forceRefresh = true) },
                                 onGenerateTeamAiSummary = viewModel::generateFavoriteTeamAiSummary,
@@ -537,6 +609,21 @@ fun GolMetricsApp(
                                     viewModel.stopMatchDetailPolling()
                                 }
                             }
+                            val currentMatchId = detailState.match?.id
+                            val otherLiveMatches = remember(
+                                currentMatchId,
+                                liveMatchesState.matches,
+                                matchesState.matches,
+                                matchesState.matchesByDate
+                            ) {
+                                (liveMatchesState.matches +
+                                    matchesState.matches +
+                                    matchesState.matchesByDate.values.flatten())
+                                    .asSequence()
+                                    .filter { it.status == MatchStatus.LIVE && it.id != currentMatchId }
+                                    .distinctBy { it.id }
+                                    .toList()
+                            }
                             MatchDetailScreen(
                                 uiState = detailState,
                                 onBack = {
@@ -565,7 +652,13 @@ fun GolMetricsApp(
                                 onGeneratePreMatchScenarios = viewModel::generatePreMatchMarketScenarios,
                                 onPollLiveDetailOnce = viewModel::pollLiveMatchDetailOnce,
                                 livePollIntervalMs = livePollIntervalMs,
-                                isOnWifi = isOnWifi
+                                isOnWifi = isOnWifi,
+                                pinnedDynamicBarMatchId = pinnedDynamicBarMatchId,
+                                onTogglePinDynamicBar = viewModel::togglePinMatchInDynamicBar,
+                                otherLiveMatches = otherLiveMatches,
+                                onSelectLiveMatch = { nextMatch ->
+                                    viewModel.openMatchDetail(nextMatch)
+                                }
                             )
                         }
 
@@ -582,6 +675,7 @@ fun GolMetricsApp(
                                 onSetNotifyLivePressure = viewModel::setNotifyLivePressure,
                                 onSetPressureScopeAllLive = viewModel::setPressureScopeAllLive,
                                 onSetBackgroundInstantAlerts = viewModel::setBackgroundInstantAlerts,
+                                onSetAutoPinFavoriteLiveBar = viewModel::setAutoPinFavoriteLiveBar,
                                 onNotificationPermissionGranted = { viewModel.syncBackgroundAlertService() },
                                 onSendTestAlert = viewModel::sendTestNotification,
                                 appUpdateState = appUpdateState,

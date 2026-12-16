@@ -10,4 +10,8 @@
     <string name="pitch_title">Radar Táctico 2D en Vivo</string>
     <string name="analyze_with_ai">Generar Predicción con IA</string>
     <string name="refresh_now">Actualizar ahora</string>
+    <string name="widget_tactiq_description">Marcador en vivo y próximos partidos de tus equipos favoritos en TactiQ AI.</string>
+    <string name="live_bar_pin">Fijar en Barra</string>
+    <string name="live_bar_pinned">Fijado en Barra</string>
+    <string name="live_bar_close">Cerrar</string>
 </resources>

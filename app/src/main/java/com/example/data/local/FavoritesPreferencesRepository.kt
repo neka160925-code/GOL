@@ -32,6 +32,7 @@ class FavoritesPreferencesRepository(private val context: Context) {
         val NOTIFY_LIVE_PRESSURE = booleanPreferencesKey("notify_live_pressure")
         val PRESSURE_SCOPE_ALL_LIVE = booleanPreferencesKey("pressure_scope_all_live")
         val BACKGROUND_INSTANT_ALERTS = booleanPreferencesKey("background_instant_alerts")
+        val AUTO_PIN_FAVORITE_LIVE_BAR = booleanPreferencesKey("auto_pin_favorite_live_bar")
         val FAVORITE_TEAM_IDS = stringSetPreferencesKey("favorite_team_ids")
         val FAVORITE_LEAGUE_SLUGS = stringSetPreferencesKey("favorite_league_slugs")
         val FAVORITE_TEAMS_META_JSON = stringPreferencesKey("favorite_teams_meta_json")
@@ -59,6 +60,7 @@ class FavoritesPreferencesRepository(private val context: Context) {
             notifyLivePressure = prefs[Keys.NOTIFY_LIVE_PRESSURE] ?: true,
             pressureScopeAllLive = prefs[Keys.PRESSURE_SCOPE_ALL_LIVE] ?: false,
             backgroundInstantAlerts = prefs[Keys.BACKGROUND_INSTANT_ALERTS] ?: true,
+            autoPinFavoriteLiveBar = prefs[Keys.AUTO_PIN_FAVORITE_LIVE_BAR] ?: true,
             favoriteTeamIds = teamIds,
             favoriteLeagueSlugs = leagueSlugs,
             favoriteTeamsMeta = metaList,
@@ -142,6 +144,10 @@ class FavoritesPreferencesRepository(private val context: Context) {
 
     suspend fun setBackgroundInstantAlerts(enabled: Boolean) {
         context.favoritesDataStore.edit { it[Keys.BACKGROUND_INSTANT_ALERTS] = enabled }
+    }
+
+    suspend fun setAutoPinFavoriteLiveBar(enabled: Boolean) {
+        context.favoritesDataStore.edit { it[Keys.AUTO_PIN_FAVORITE_LIVE_BAR] = enabled }
     }
 
     suspend fun setMatchReminderScheduled(matchId: String, scheduled: Boolean) {

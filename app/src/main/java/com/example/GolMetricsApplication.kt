@@ -9,6 +9,7 @@ import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import com.example.data.network.TactiQNetworkClient
 import com.example.notifications.MatchReminderScheduler
+import com.example.widget.TactiQWidgetUpdateWorker
 import com.google.firebase.FirebaseApp
 
 class GolMetricsApplication : Application(), ImageLoaderFactory {
@@ -38,6 +39,7 @@ class GolMetricsApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         TactiQNetworkClient.init(this)
         MatchReminderScheduler.ensurePeriodicAlertsWorker(this)
+        TactiQWidgetUpdateWorker.ensurePeriodicUpdate(this)
         try {
             if (FirebaseApp.getApps(this).isEmpty()) {
                 val app = FirebaseApp.initializeApp(this)

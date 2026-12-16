@@ -150,6 +150,9 @@ class MatchAlertNotifier(context: Context) {
 
             val canNotify = hasNotificationPermission() && (prefs.notificationsEnabled || isFavoriteTeamMatch)
             if (canNotify) {
+                if (isFavoriteTeamMatch && prefs.autoPinFavoriteLiveBar && match.status == MatchStatus.LIVE) {
+                    LiveMatchDynamicBarService.startAutoForFavoriteIfEligible(appContext, match)
+                }
                 evaluateLineupConfirmationAlert(
                     match = match,
                     isFavoriteTeamMatch = isFavoriteTeamMatch,

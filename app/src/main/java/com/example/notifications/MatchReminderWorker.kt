@@ -12,6 +12,7 @@ import com.example.data.SportMode
 import com.example.data.SupportedLeagues
 import com.example.data.hasConfirmedLineups
 import com.example.data.local.FavoritesPreferencesRepository
+import com.example.widget.TactiQWidgetUpdateWorker
 import kotlinx.coroutines.flow.first
 
 class MatchReminderWorker(
@@ -72,6 +73,7 @@ class MatchReminderWorker(
                 isAmerican = isAmerican,
                 isFavoriteTeamMatch = isFavoriteTeamMatch,
                 notifyKickoff = prefs.notifyKickoff,
+                autoPinFavoriteLiveBar = prefs.autoPinFavoriteLiveBar,
                 startMonitorIfActive = prefs.backgroundInstantAlerts
             )
 
@@ -129,6 +131,7 @@ class MatchReminderWorker(
         isAmerican: Boolean,
         isFavoriteTeamMatch: Boolean,
         notifyKickoff: Boolean,
+        autoPinFavoriteLiveBar: Boolean,
         startMonitorIfActive: Boolean
     ): Result {
         val kickoffKey = MatchAlertNotifier.keyKickoff(matchId)
@@ -136,6 +139,9 @@ class MatchReminderWorker(
         if (freshMatch != null) {
             notifier.seedMatchSnapshot(freshMatch)
             if (freshMatch.status == MatchStatus.POST) return Result.success()
+            if (isFavoriteTeamMatch && autoPinFavoriteLiveBar && freshMatch.status == MatchStatus.LIVE) {
+                LiveMatchDynamicBarService.startAutoForFavoriteIfEligible(applicationContext, freshMatch)
+            }
         }
 
         if (notifyKickoff && !notifier.hasSentEventKey(kickoffKey)) {
@@ -162,6 +168,7 @@ class MatchReminderWorker(
         if (startMonitorIfActive) {
             LiveAlertMonitorService.startIfEligible(applicationContext)
         }
+        TactiQWidgetUpdateWorker.enqueueImmediateRefresh(applicationContext)
         return Result.success()
     }
 

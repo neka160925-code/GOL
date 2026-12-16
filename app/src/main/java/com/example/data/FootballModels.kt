@@ -847,6 +847,7 @@ data class AlertPreferences(
     val notifyLivePressure: Boolean = true,
     val pressureScopeAllLive: Boolean = false,
     val backgroundInstantAlerts: Boolean = true,
+    val autoPinFavoriteLiveBar: Boolean = true,
     val favoriteTeamIds: Set<String> = emptySet(),
     val favoriteLeagueSlugs: Set<String> = emptySet(),
     val favoriteTeamsMeta: List<LeagueTeamOption> = emptyList(),

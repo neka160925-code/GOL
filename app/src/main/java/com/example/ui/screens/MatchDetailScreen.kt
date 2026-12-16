@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sports
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -143,11 +145,14 @@ import com.example.ui.components.AnimatedLiveClockBadge
 import com.example.ui.components.AnimatedLiveScoreDisplay
 import com.example.ui.components.LiveGraphicalGridironScreen
 import com.example.ui.components.LiveGraphicalPitchScreen
+import com.example.ui.components.LiveMultiviewCarouselBar
 import com.example.ui.components.PenaltyShootoutScoreboardCard
 import com.example.ui.components.LivePulseBadge
 import com.example.ui.components.MatchAiQuickAssistantCard
 import com.example.ui.components.MatchDetailShimmerSkeleton
 import com.example.ui.components.MetricPill
+import com.example.ui.components.SeasonAttackDefenseComparatorCard
+import com.example.ui.components.SpanishLiveCommentaryCard
 import com.example.ui.components.PlayerAvatar
 import com.example.ui.components.PlayerComparisonModalSheet
 import com.example.ui.components.PlayerDetailStatCard
@@ -207,6 +212,10 @@ fun MatchDetailScreen(
     onPollLiveDetailOnce: suspend (String, String) -> Unit = { _, _ -> },
     livePollIntervalMs: Long = 8_000L,
     isOnWifi: Boolean = true,
+    pinnedDynamicBarMatchId: String? = null,
+    onTogglePinDynamicBar: (FootballMatch) -> String = { "" },
+    otherLiveMatches: List<FootballMatch> = emptyList(),
+    onSelectLiveMatch: (FootballMatch) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -224,6 +233,7 @@ fun MatchDetailScreen(
     var showComparePlayersSheet by remember(match?.id) { mutableStateOf(false) }
     var isSharingCard by remember { mutableStateOf(false) }
     var pendingBellMatch by remember { mutableStateOf<FootballMatch?>(null) }
+    var pendingPinBarMatch by remember { mutableStateOf<FootballMatch?>(null) }
 
     LaunchedEffect(match?.id, match?.leagueSlug, match?.status, livePollIntervalMs, lifecycleOwner) {
         val currentMatch = match ?: return@LaunchedEffect
@@ -265,17 +275,30 @@ fun MatchDetailScreen(
         }
     }
 
+    fun executePinBarToggle(target: FootballMatch) {
+        val message = onTogglePinDynamicBar(target)
+        if (message.isNotBlank()) {
+            scope.launch {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(message)
+            }
+        }
+    }
+
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        val target = pendingBellMatch
+        val bellTarget = pendingBellMatch
         pendingBellMatch = null
-        if (granted && target != null) {
-            executeBellToggle(target)
-        } else if (!granted) {
+        val pinTarget = pendingPinBarMatch
+        pendingPinBarMatch = null
+        if (granted) {
+            if (bellTarget != null) executeBellToggle(bellTarget)
+            if (pinTarget != null) executePinBarToggle(pinTarget)
+        } else {
             scope.launch {
                 snackbarHostState.currentSnackbarData?.dismiss()
-                snackbarHostState.showSnackbar("Activa el permiso de notificaciones para programar la alerta local.")
+                snackbarHostState.showSnackbar("Activa el permiso de notificaciones para alertas y marcador fijo en barra.")
             }
         }
     }
@@ -297,6 +320,29 @@ fun MatchDetailScreen(
             executeBellToggle(target)
         } else {
             pendingBellMatch = target
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    fun handlePinDynamicBarClick(target: FootballMatch) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (pinnedDynamicBarMatchId == target.id) {
+            executePinBarToggle(target)
+            return
+        }
+        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else true
+
+        if (hasPerm) {
+            executePinBarToggle(target)
+        } else {
+            pendingPinBarMatch = target
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
@@ -421,6 +467,13 @@ fun MatchDetailScreen(
             )
         }
 
+        if (otherLiveMatches.isNotEmpty()) {
+            LiveMultiviewCarouselBar(
+                otherLiveMatches = otherLiveMatches,
+                onSelectLiveMatch = onSelectLiveMatch
+            )
+        }
+
         if (match == null) {
             MatchDetailShimmerSkeleton()
             return@Column
@@ -450,8 +503,10 @@ fun MatchDetailScreen(
                     favoriteTeamIds = favoriteTeamIds,
                     onToggleFavoriteTeam = onToggleFavoriteTeam,
                     isReminderScheduled = match.id in scheduledAlertMatchIds,
+                    isPinnedInBar = pinnedDynamicBarMatchId == match.id,
                     isSharingCard = isSharingCard,
                     onBellClick = { handleBellClick(match) },
+                    onPinBarClick = { handlePinDynamicBarClick(match) },
                     onShareClick = { triggerShareForecast(match) }
                 )
             }
@@ -618,6 +673,9 @@ fun MatchDetailScreen(
                                 onSelectEventIndex = { selectedPitchEventIdx = it }
                             )
                         }
+                        item(key = "detail_spanish_commentary", contentType = "spanish_commentary_card") {
+                            SpanishLiveCommentaryCard(match = match)
+                        }
                     }
                     if (match.hasConfirmedLineups()) {
                         item(key = "detail_tab0_confirmed_lineups", contentType = "confirmed_lineups_card") {
@@ -659,6 +717,9 @@ fun MatchDetailScreen(
                             )
                         }
                     }
+                    item(key = "detail_tab0_attack_defense_comp", contentType = "attack_defense_comparator") {
+                        SeasonAttackDefenseComparatorCard(match = match)
+                    }
                     item(key = "detail_tab0_prematch_center", contentType = "prematch_statistical_center") {
                         PreMatchStatisticalCenterCard(
                             match = match,
@@ -685,9 +746,12 @@ fun MatchDetailScreen(
                 }
 
                 1 -> {
-                    // Estadísticas Completas + Cara a Cara + Tendencias Local/Visita + Goles Anteriores
+                    // Estadísticas Completas + Comparador Visual Temporada + Cara a Cara + Tendencias Local/Visita + Goles Anteriores
                     item(key = "detail_tab1_stats", contentType = "match_stats_section") {
                         MatchStatsSection(match = match)
+                    }
+                    item(key = "detail_tab1_attack_defense_comp", contentType = "attack_defense_comparator") {
+                        SeasonAttackDefenseComparatorCard(match = match)
                     }
                     item(key = "detail_tab1_h2h", contentType = "h2h_section") {
                         HeadToHeadSection(match = match)
@@ -1089,8 +1153,10 @@ private fun MatchScoreboardHeader(
     favoriteTeamIds: Set<String> = emptySet(),
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit = {},
     isReminderScheduled: Boolean = false,
+    isPinnedInBar: Boolean = false,
     isSharingCard: Boolean = false,
     onBellClick: () -> Unit = {},
+    onPinBarClick: () -> Unit = {},
     onShareClick: () -> Unit = {}
 ) {
     val homeIsFav = match.homeTeam.id in favoriteTeamIds
@@ -1338,6 +1404,43 @@ private fun MatchScoreboardHeader(
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = BorderSubtle.copy(alpha = 0.6f))
             Spacer(Modifier.height(10.dp))
+
+            if (match.status != MatchStatus.POST || isPinnedInBar) {
+                OutlinedButton(
+                    onClick = onPinBarClick,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPinnedInBar) TurfEmerald else TacticalCyan.copy(alpha = 0.70f)
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (isPinnedInBar) TurfEmerald.copy(alpha = 0.16f) else CarbonElevated.copy(alpha = 0.65f),
+                        contentColor = if (isPinnedInBar) TurfEmerald else TacticalCyan
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("scoreboard_pin_bar_button")
+                ) {
+                    Icon(
+                        imageVector = if (isPinnedInBar) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isPinnedInBar) {
+                            "📌 Fijado en Barra (Toca para desanclar)"
+                        } else {
+                            "📌 Fijar en Barra (Marcador en Vivo)"
+                        },
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
