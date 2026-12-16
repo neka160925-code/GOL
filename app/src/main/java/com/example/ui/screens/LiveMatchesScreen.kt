@@ -322,11 +322,11 @@ fun LiveMatchesScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    itemsIndexed(
+                    items(
                         items = safeMatches,
-                        key = { idx, m -> "live_${m.leagueSlug}_${m.id.ifBlank { "${m.homeTeam.id}_${m.awayTeam.id}" }}_$idx" },
-                        contentType = { _, _ -> "live_match_card" }
-                    ) { _, match ->
+                        key = { m -> m.id.ifBlank { "${m.leagueSlug}_${m.homeTeam.id}_${m.awayTeam.id}" } },
+                        contentType = { "match_card" }
+                    ) { match ->
                         LiveMatchCard(
                             match = match,
                             favoriteTeamIds = favoriteTeamIds,
@@ -365,8 +365,7 @@ private fun LiveMatchCard(
             .testTag("live_match_card_${match.id}"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,
-        border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.68f)),
-        tonalElevation = 4.dp
+        border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.68f))
     ) {
         Box(
             modifier = Modifier

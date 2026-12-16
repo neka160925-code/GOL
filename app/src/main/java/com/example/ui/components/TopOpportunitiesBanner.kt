@@ -24,10 +24,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -47,6 +48,7 @@ import com.example.ui.theme.TurfEmerald
 import com.example.ui.theme.TurfEmeraldContainer
 import java.util.Locale
 
+@Immutable
 data class TopDailyOpportunity(
     val rank: Int,
     val match: FootballMatch,
@@ -108,23 +110,19 @@ fun TopDailyOpportunitiesCard(
 ) {
     if (opportunities.isEmpty()) return
 
-    val neonBorderBrush = Brush.linearGradient(
-        colors = listOf(
-            TurfEmerald,
-            TacticalCyan.copy(alpha = 0.85f),
-            TurfEmerald
+    val neonBorderBrush = remember {
+        Brush.linearGradient(
+            colors = listOf(
+                TurfEmerald,
+                TacticalCyan.copy(alpha = 0.85f),
+                TurfEmerald
+            )
         )
-    )
+    }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 10.dp,
-                shape = MaterialTheme.shapes.large,
-                ambientColor = TurfEmerald.copy(alpha = 0.45f),
-                spotColor = TurfEmerald.copy(alpha = 0.55f)
-            )
             .testTag("top_opportunities_section"),
         shape = MaterialTheme.shapes.large,
         color = CarbonSurface,

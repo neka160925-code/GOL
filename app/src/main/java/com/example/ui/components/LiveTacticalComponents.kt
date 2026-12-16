@@ -2,11 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -35,12 +31,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,21 +66,13 @@ fun LiveMomentumThermometerBar(
     compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val momentum: LiveMomentumMetrics = LiveMomentumCalculator.calculate(match)
+    val momentum: LiveMomentumMetrics = remember(match) { LiveMomentumCalculator.calculate(match) }
     val animatedShare by animateFloatAsState(
         targetValue = (momentum.homePushPct / 100f).coerceIn(0.08f, 0.92f),
         animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
         label = "momentumShare"
     )
-    val highPressurePulse by rememberInfiniteTransition(label = "highPressurePulse").animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(750, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pressureAlpha"
-    )
+    val sharedPulse = LocalSharedLivePulse.current
 
     val containerBorderColor = when {
         momentum.isHomeHighPressure -> TurfEmerald.copy(alpha = 0.65f)
@@ -117,7 +108,7 @@ fun LiveMomentumThermometerBar(
                 ) {
                     HighPressureIndicatorBadge(
                         teamAbbr = highPressureTeamAbbr,
-                        pulseAlpha = highPressurePulse
+                        sharedPulse = sharedPulse
                     )
                 }
             }
@@ -209,13 +200,15 @@ fun LiveMomentumThermometerBar(
 @Composable
 private fun HighPressureIndicatorBadge(
     teamAbbr: String,
-    pulseAlpha: Float
+    sharedPulse: State<Float>
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = LiveCrimsonContainer,
-        border = BorderStroke(1.dp, LiveCrimson.copy(alpha = pulseAlpha)),
-        modifier = Modifier.testTag("high_pressure_badge_$teamAbbr")
+        border = BorderStroke(1.dp, LiveCrimson.copy(alpha = 0.85f)),
+        modifier = Modifier
+            .graphicsLayer { alpha = (0.55f + (sharedPulse.value - 0.25f) * 0.6f).coerceIn(0.55f, 1f) }
+            .testTag("high_pressure_badge_$teamAbbr")
     ) {
         Text(
             text = "🔥 Presión: $teamAbbr",

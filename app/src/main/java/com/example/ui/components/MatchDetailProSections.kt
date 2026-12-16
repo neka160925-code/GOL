@@ -140,7 +140,8 @@ fun LiveMultiviewCarouselBar(
 
             items(
                 items = otherLiveMatches,
-                key = { "multiview_${it.id}" }
+                key = { "multiview_${it.id}" },
+                contentType = { "multiview_live_chip" }
             ) { liveMatch ->
                 val homeAbbr = liveMatch.homeTeam.abbreviation
                     .ifBlank { liveMatch.homeTeam.shortName.take(3).uppercase(Locale.ROOT) }

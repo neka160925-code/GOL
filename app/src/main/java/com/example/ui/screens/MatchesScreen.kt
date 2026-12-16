@@ -6,11 +6,6 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -103,11 +98,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -127,10 +122,12 @@ import com.example.data.FootballMatch
 import com.example.data.formatBroadcastLabel
 import com.example.data.formatVenueWithOwnership
 import com.example.data.LeagueCategory
-import com.example.data.LeagueInfo
+import com.example.data.LeagueMatchGroup
 import com.example.data.LeagueTeamOption
 import com.example.data.LiveMomentumCalculator
 import com.example.data.MatchStatus
+import com.example.data.MatchesScreenRenderState
+import com.example.data.PrecomputedMatchesDay
 import com.example.data.SportMode
 import com.example.data.SupportedLeagues
 import com.example.data.latestLiveGoalHighlight
@@ -139,6 +136,7 @@ import com.example.data.normalizeSearchText
 import com.example.data.separatedCardHighlights
 import com.example.notifications.ReminderActionResult
 import com.example.ui.components.GlobalSearchPlayerCard
+import com.example.ui.components.LocalSharedLivePulse
 import com.example.ui.components.MatchQuickPreviewBottomSheet
 import com.example.ui.components.MatchesListShimmerSkeleton
 import com.example.ui.components.PostMatchTrendVerificationBadge
@@ -173,17 +171,11 @@ private val PAGER_QUICK_DAYS = listOf(
     DateFilterOption.TOMORROW
 )
 
-private data class LeagueMatchGroup(
-    val leagueSlug: String,
-    val leagueInfo: LeagueInfo,
-    val isPinned: Boolean,
-    val matches: List<FootballMatch>
-)
-
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun MatchesScreen(
     uiState: MatchesUiState,
+    renderState: MatchesScreenRenderState = MatchesScreenRenderState(),
     onSelectSport: (SportMode) -> Unit = {},
     onSelectLeagueCategory: (LeagueCategory) -> Unit = {},
     onSelectLeague: (String) -> Unit,
@@ -618,9 +610,9 @@ fun MatchesScreen(
                 selectedLeagueSlug = uiState.selectedLeagueSlug,
                 favoriteLeagueSlugs = uiState.favoriteLeagueSlugs,
                 isLiveFilterActive = uiState.selectedStatusFilter == MatchStatusFilter.LIVE,
-                liveCount = uiState.liveCount,
+                liveCount = renderState.liveCount,
                 isNext2HoursFilterActive = uiState.selectedStatusFilter == MatchStatusFilter.NEXT_2_HOURS,
-                next2HoursCount = uiState.next2HoursCount,
+                next2HoursCount = renderState.next2HoursCount,
                 selectedDateOption = uiState.selectedDateOption,
                 onSelectSport = { sport ->
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -817,6 +809,7 @@ fun MatchesScreen(
             if (isDebouncedSearchActive) {
                 GlobalSearchResultsContent(
                     uiState = uiState,
+                    renderState = renderState,
                     debouncedQuery = debouncedQuery,
                     onToggleFavoriteTeam = ::toggleFavoriteWithHaptic,
                     onToggleMatchFavorite = ::toggleMatchFavoriteDiscreet,
@@ -852,6 +845,7 @@ fun MatchesScreen(
                     val pageDate = PAGER_QUICK_DAYS[page]
                     MatchesDayPageContent(
                         uiState = uiState,
+                        renderState = renderState,
                         pageDate = pageDate,
                         debouncedQuery = debouncedQuery,
                         onRefresh = {
@@ -876,6 +870,7 @@ fun MatchesScreen(
                 ) {
                     MatchesDayPageContent(
                         uiState = uiState,
+                        renderState = renderState,
                         pageDate = uiState.selectedDateOption,
                         debouncedQuery = debouncedQuery,
                         onRefresh = {
@@ -940,6 +935,7 @@ fun MatchesScreen(
 @Composable
 private fun MatchesDayPageContent(
     uiState: MatchesUiState,
+    renderState: MatchesScreenRenderState,
     pageDate: DateFilterOption,
     debouncedQuery: String,
     onRefresh: () -> Unit,
@@ -959,85 +955,20 @@ private fun MatchesDayPageContent(
     val isPageLoading = uiState.isDateLoading(pageDate)
     val pageError = uiState.errorFor(pageDate)
     val pageRawMatches = uiState.rawMatchesFor(pageDate)
-    val currentUiState by rememberUpdatedState(uiState)
-    val currentDebouncedQuery by rememberUpdatedState(debouncedQuery)
 
-    val pageFilteredMatches by remember(pageDate) {
-        derivedStateOf {
-            currentUiState.filteredMatchesFor(pageDate, queryOverride = currentDebouncedQuery)
-        }
-    }
-
-    val isSearchActive by remember {
-        derivedStateOf { normalizeSearchText(currentDebouncedQuery).length >= 2 }
-    }
+    // Todos los agrupamientos, filtrados y ordenamientos vienen precalculados en Dispatchers.Default
+    val precomputedDay = renderState.days[pageDate] ?: PrecomputedMatchesDay(dateOption = pageDate)
+    val isSearchActive = debouncedQuery.trim().length >= 2
     val hasSearchExtras = isSearchActive && pageDate == uiState.selectedDateOption && (
         uiState.searchMatchedTeams.isNotEmpty() ||
-            uiState.extraSearchUpcomingMatches.isNotEmpty() ||
+            renderState.searchUpcomingGroups.isNotEmpty() ||
             uiState.isSearchingMatchesAndTeams
         )
-
-    val favoriteMatchesForDay by remember(pageDate) {
-        derivedStateOf {
-            val favTeams = currentUiState.favoriteTeamIds
-            if (favTeams.isEmpty()) emptyList()
-            else pageFilteredMatches
-                .filter { it.homeTeam.id in favTeams || it.awayTeam.id in favTeams }
-                .distinctBy {
-                    it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
-                }
-                .sortedWith(
-                    compareBy<FootballMatch>(
-                        {
-                            when (it.status) {
-                                MatchStatus.LIVE -> 0
-                                MatchStatus.PRE -> 1
-                                MatchStatus.POST -> 2
-                            }
-                        },
-                        { it.dateEpochMs },
-                        { it.homeTeam.shortName }
-                    )
-                )
-        }
-    }
-
+    val favoriteMatchesForDay = precomputedDay.favoriteMatches
     val isTodayPriorityMode = pageDate == DateFilterOption.TODAY
-    val activeAndUpcomingMatches by remember(isTodayPriorityMode) {
-        derivedStateOf {
-            if (isTodayPriorityMode) {
-                pageFilteredMatches.filter { it.status != MatchStatus.POST }
-            } else {
-                pageFilteredMatches
-            }
-        }
-    }
-    val finishedTodayMatches by remember(isTodayPriorityMode) {
-        derivedStateOf {
-            if (isTodayPriorityMode) {
-                pageFilteredMatches.filter { it.status == MatchStatus.POST }
-            } else {
-                emptyList()
-            }
-        }
-    }
-
-    val groupedLeagues by remember(pageDate) {
-        derivedStateOf {
-            buildLeagueGroups(
-                matches = activeAndUpcomingMatches,
-                favoriteLeagueSlugs = currentUiState.favoriteLeagueSlugs
-            )
-        }
-    }
-    val finishedTodayGroups by remember(pageDate) {
-        derivedStateOf {
-            buildLeagueGroups(
-                matches = finishedTodayMatches,
-                favoriteLeagueSlugs = currentUiState.favoriteLeagueSlugs
-            )
-        }
-    }
+    val groupedLeagues = precomputedDay.activeAndUpcomingGroups
+    val finishedTodayGroups = precomputedDay.finishedGroups
+    val finishedTodayCount = precomputedDay.finishedCount
 
     val emptySportIcon = if (uiState.selectedSport == SportMode.AMERICAN_FOOTBALL) {
         Icons.Default.SportsFootball
@@ -1197,7 +1128,7 @@ private fun MatchesDayPageContent(
                             contentType = "finished_matches_header"
                         ) {
                             Box(modifier = Modifier.padding(bottom = 8.dp)) {
-                                FinishedMatchesSectionHeader(count = finishedTodayMatches.size)
+                                FinishedMatchesSectionHeader(count = finishedTodayCount)
                             }
                         }
                         finishedTodayGroups.forEach { group ->
@@ -1214,12 +1145,8 @@ private fun MatchesDayPageContent(
                         }
                     }
 
-                    if (isSearchActive && uiState.extraSearchUpcomingMatches.isNotEmpty()) {
-                        val searchUpcomingGroups = buildLeagueGroups(
-                            matches = uiState.extraSearchUpcomingMatches,
-                            favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
-                        )
-                        searchUpcomingGroups.forEach { group ->
+                    if (isSearchActive && renderState.searchUpcomingGroups.isNotEmpty()) {
+                        renderState.searchUpcomingGroups.forEach { group ->
                             leagueGroupMatchItems(
                                 group = group,
                                 headerKey = "search_upcoming_hdr_${group.leagueSlug}",
@@ -1255,7 +1182,6 @@ private fun MatchesDayPageContent(
                 shape = CircleShape,
                 color = CarbonElevated.copy(alpha = 0.94f),
                 border = BorderStroke(1.25.dp, TurfEmerald.copy(alpha = 0.75f)),
-                shadowElevation = 6.dp,
                 modifier = Modifier
                     .size(48.dp)
                     .clip(CircleShape)
@@ -1281,6 +1207,7 @@ private fun MatchesDayPageContent(
 @Composable
 private fun GlobalSearchResultsContent(
     uiState: MatchesUiState,
+    renderState: MatchesScreenRenderState,
     debouncedQuery: String,
     onToggleFavoriteTeam: (LeagueTeamOption) -> Unit,
     onToggleMatchFavorite: (FootballMatch) -> Unit,
@@ -1290,27 +1217,11 @@ private fun GlobalSearchResultsContent(
     onClearSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val currentUiState by rememberUpdatedState(uiState)
-    val currentDebouncedQuery by rememberUpdatedState(debouncedQuery)
     val query = debouncedQuery.trim()
-
-    val daySections by remember {
-        derivedStateOf {
-            currentUiState.globalSearchSections(queryOverride = currentDebouncedQuery)
-        }
-    }
-    val totalMatchesCount by remember {
-        derivedStateOf { daySections.sumOf { it.second.size } }
-    }
+    val daySections = renderState.globalSearchDayGroups
+    val totalMatchesCount = renderState.globalSearchTotalMatches
     val matchedPlayers = uiState.searchMatchedPlayers
-    val matchdayTeamIds = remember(uiState.globalSearchMatchesByDate, uiState.matches) {
-        buildSet {
-            (uiState.globalSearchMatchesByDate.values.flatten() + uiState.matches).forEach { m ->
-                if (m.homeTeam.id.isNotBlank()) add(m.homeTeam.id)
-                if (m.awayTeam.id.isNotBlank()) add(m.awayTeam.id)
-            }
-        }
-    }
+    val matchdayTeamIds = renderState.matchdayTeamIds
 
     val isAnythingSearching = uiState.isLoadingGlobalSearchDays ||
         uiState.isSearchingMatchesAndTeams ||
@@ -1507,7 +1418,8 @@ private fun GlobalSearchResultsContent(
             }
         }
 
-        daySections.forEach { (dayOption, dayMatches) ->
+        daySections.forEach { dayGroup ->
+            val dayOption = dayGroup.dateOption
             val dayHeaderTitle = when (dayOption) {
                 DateFilterOption.TODAY -> "🔴 Hoy"
                 DateFilterOption.TOMORROW -> "📅 Mañana"
@@ -1540,7 +1452,7 @@ private fun GlobalSearchResultsContent(
                         border = BorderStroke(0.75.dp, dayAccent.copy(alpha = 0.45f))
                     ) {
                         Text(
-                            text = "${dayMatches.size} ${if (dayMatches.size == 1) "juego" else "juegos"}",
+                            text = "${dayGroup.totalMatchesCount} ${if (dayGroup.totalMatchesCount == 1) "juego" else "juegos"}",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = TabularNumFeature
@@ -1552,11 +1464,7 @@ private fun GlobalSearchResultsContent(
                 }
             }
 
-            val leagueGroups = buildLeagueGroups(
-                matches = dayMatches,
-                favoriteLeagueSlugs = uiState.favoriteLeagueSlugs
-            )
-            leagueGroups.forEach { group ->
+            dayGroup.leagueGroups.forEach { group ->
                 leagueGroupMatchItems(
                     group = group,
                     headerKey = "global_hdr_${dayOption.name}_${group.leagueSlug}",
@@ -1572,96 +1480,6 @@ private fun GlobalSearchResultsContent(
         }
     }
 }
-
-private fun buildLeagueGroups(
-    matches: List<FootballMatch>,
-    favoriteLeagueSlugs: Set<String>
-): List<LeagueMatchGroup> {
-    if (matches.isEmpty()) return emptyList()
-    val distinctMatches = matches.distinctBy {
-        it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
-    }
-
-    fun resolveGroupKey(match: FootballMatch): String {
-        val rawSlug = match.leagueSlug.trim()
-        if (rawSlug.isNotBlank() && !rawSlug.equals("all", ignoreCase = true)) {
-            return rawSlug
-        }
-        val cleanName = match.leagueName.trim().takeIf {
-            it.isNotBlank() &&
-                !it.equals("Todas las Ligas", ignoreCase = true) &&
-                !it.equals("ALL", ignoreCase = true)
-        }
-        if (cleanName != null) {
-            val hint = "${cleanName.lowercase()} ${match.stageLabel.lowercase()}"
-            return when {
-                "intercontinental" in hint || "challenger" in hint -> "fifa.intercontinental"
-                "derbi de las am" in hint || "derby of the americas" in hint -> "fifa.derby_americas"
-                "mundial de clubes" in hint || "club world cup" in hint -> "fifa.cwc"
-                else -> "ext_${cleanName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
-            }
-        }
-        return "ext_internacional"
-    }
-
-    val grouped = distinctMatches.groupBy(::resolveGroupKey)
-    val globalOrder = SupportedLeagues.TOP_GLOBAL_SLUGS
-    val catalogSlugs = rememberCatalogSlugs()
-    return grouped.entries.map { (slug, leagueMatches) ->
-        val realMatchLeagueName = leagueMatches.firstNotNullOfOrNull { m ->
-            m.leagueName.trim().takeIf {
-                it.isNotBlank() &&
-                    !it.equals("Todas las Ligas", ignoreCase = true) &&
-                    !it.equals("ALL", ignoreCase = true)
-            }
-        }
-        val info = if (slug in catalogSlugs) {
-            SupportedLeagues.bySlug(slug)
-        } else {
-            val safeTitle = realMatchLeagueName ?: "Fútbol Internacional"
-            LeagueInfo(
-                slug = slug,
-                name = safeTitle,
-                shortName = safeTitle,
-                region = "Internacional",
-                category = LeagueCategory.INTERNATIONAL,
-                sport = leagueMatches.firstOrNull()?.sport ?: SportMode.SOCCER
-            )
-        }
-        val sortedMatches = leagueMatches.sortedWith(
-            compareBy<FootballMatch>(
-                {
-                    when (it.status) {
-                        MatchStatus.LIVE -> 0
-                        MatchStatus.PRE -> 1
-                        MatchStatus.POST -> 2
-                    }
-                },
-                { it.dateEpochMs },
-                { it.dateIso },
-                { it.homeTeam.shortName }
-            )
-        )
-        LeagueMatchGroup(
-            leagueSlug = slug,
-            leagueInfo = info,
-            isPinned = slug in favoriteLeagueSlugs,
-            matches = sortedMatches
-        )
-    }.sortedWith(
-        compareByDescending<LeagueMatchGroup> { it.isPinned }
-            .thenByDescending { group -> group.matches.any { it.status == MatchStatus.LIVE } }
-            .thenByDescending { group -> group.matches.any { it.status == MatchStatus.PRE } }
-            .thenBy { group ->
-                val idx = globalOrder.indexOf(group.leagueSlug)
-                if (idx >= 0) idx else Int.MAX_VALUE
-            }
-            .thenBy { it.leagueInfo.name }
-    )
-}
-
-private fun rememberCatalogSlugs(): Set<String> =
-    (SupportedLeagues.LEAGUES + SupportedLeagues.AMERICAN_LEAGUES).map { it.slug }.toSet()
 
 @Composable
 private fun SofascoreTopControlBar(
@@ -1696,16 +1514,7 @@ private fun SofascoreTopControlBar(
         listOf(SupportedLeagues.allChipFor(selectedSport)) + pinned + others
     }
 
-    val livePulse = rememberInfiniteTransition(label = "top_bar_live_dot")
-    val dotAlpha by livePulse.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 750),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "live_dot_alpha"
-    )
+    val sharedPulse = LocalSharedLivePulse.current
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -1953,7 +1762,9 @@ private fun SofascoreTopControlBar(
                     Box(
                         modifier = Modifier
                             .size(8.dp)
-                            .alpha(if (isLiveFilterActive || liveCount > 0) dotAlpha else 0.7f)
+                            .graphicsLayer {
+                                alpha = if (isLiveFilterActive || liveCount > 0) sharedPulse.value else 0.7f
+                            }
                             .clip(CircleShape)
                             .background(LiveCrimson)
                     )
@@ -2451,7 +2262,7 @@ private fun LazyListScope.leagueGroupMatchItems(
         key = { _, match ->
             match.id.ifBlank { "${match.leagueSlug}_${match.homeTeam.id}_${match.awayTeam.id}_${match.dateEpochMs}" }
         },
-        contentType = { _, _ -> "compact_match_row" }
+        contentType = { _, _ -> "match_card" }
     ) { index, match ->
         val isLast = index == uniqueMatches.lastIndex
         val prevMatch = uniqueMatches.getOrNull(index - 1)
@@ -2656,21 +2467,7 @@ private fun CompactSofascoreMatchRow(
         else -> FontWeight.Medium
     }
 
-    val liveDotAlpha = if (isLive) {
-        val pulseTransition = rememberInfiniteTransition(label = "row_live_pulse_${match.id}")
-        val animatedAlpha by pulseTransition.animateFloat(
-            initialValue = 1f,
-            targetValue = 0.25f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 700),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "row_live_dot_alpha"
-        )
-        animatedAlpha
-    } else {
-        1f
-    }
+    val sharedPulse = LocalSharedLivePulse.current
 
     val latestLiveGoal = remember(match.events, match.homeTeam, match.awayTeam, isLive) {
         if (isLive) match.latestLiveGoalHighlight() else null
@@ -2713,7 +2510,7 @@ private fun CompactSofascoreMatchRow(
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
-                                .alpha(liveDotAlpha)
+                                .graphicsLayer { alpha = sharedPulse.value }
                                 .clip(CircleShape)
                                 .background(LiveCrimson)
                         )

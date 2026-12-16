@@ -89,6 +89,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.ui.components.AppUpdateDialog
+import com.example.ui.components.ProvideSharedLivePulse
 import com.example.ui.components.ShimmerBlock
 import com.example.ui.screens.AccuracyHistoryScreen
 import com.example.ui.screens.FavoritosCalendarScreen
@@ -193,10 +194,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             GolMetricsTheme {
-                GolMetricsApp(
-                    pendingDeepLinkFlow = pendingDeepLink,
-                    onConsumeDeepLink = { _pendingDeepLink.value = null }
-                )
+                ProvideSharedLivePulse {
+                    GolMetricsApp(
+                        pendingDeepLinkFlow = pendingDeepLink,
+                        onConsumeDeepLink = { _pendingDeepLink.value = null }
+                    )
+                }
             }
         }
     }
@@ -242,22 +245,9 @@ fun GolMetricsApp(
         currentRoute != ROUTE_ACCURACY &&
         currentRoute != ROUTE_PARLAY
 
-    val matchesState by viewModel.matchesState.collectAsStateWithLifecycle()
-    val liveMatchesState by viewModel.liveMatchesState.collectAsStateWithLifecycle()
-    val detailState by viewModel.detailState.collectAsStateWithLifecycle()
-    val standingsState by viewModel.standingsState.collectAsStateWithLifecycle()
-    val predictorState by viewModel.predictorState.collectAsStateWithLifecycle()
-    val playersState by viewModel.playersState.collectAsStateWithLifecycle()
     val alertPreferences by viewModel.alertPreferences.collectAsStateWithLifecycle()
-    val favoritesCalendarState by viewModel.favoritesCalendarState.collectAsStateWithLifecycle()
-    val accuracyState by viewModel.accuracyState.collectAsStateWithLifecycle()
     val parlayLegs by viewModel.parlayLegs.collectAsStateWithLifecycle()
-    val parlayCandidatePool by viewModel.parlayCandidatePool.collectAsStateWithLifecycle()
-    val isLoadingParlayCandidates by viewModel.isLoadingParlayCandidates.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
-    val isOnWifi by viewModel.isOnWifi.collectAsStateWithLifecycle()
-    val pinnedDynamicBarMatchId by viewModel.pinnedDynamicBarMatchId.collectAsStateWithLifecycle()
-    val livePollIntervalMs = if (isOnWifi) 8_000L else 15_000L
     val pendingDeepLink by (pendingDeepLinkFlow ?: remember { MutableStateFlow(null) }).collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -465,8 +455,11 @@ fun GolMetricsApp(
                             .widthIn(max = 840.dp)
                     ) {
                         composable(ROUTE_MATCHES) {
+                            val matchesState by viewModel.matchesState.collectAsStateWithLifecycle()
+                            val matchesRenderState by viewModel.matchesRenderState.collectAsStateWithLifecycle()
                             MatchesScreen(
                                 uiState = matchesState,
+                                renderState = matchesRenderState,
                                 onSelectSport = viewModel::selectSport,
                                 onSelectLeagueCategory = viewModel::selectMatchesLeagueCategory,
                                 onSelectLeague = viewModel::selectLeague,
@@ -516,6 +509,9 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_LIVE) {
+                            val liveMatchesState by viewModel.liveMatchesState.collectAsStateWithLifecycle()
+                            val isOnWifi by viewModel.isOnWifi.collectAsStateWithLifecycle()
+                            val livePollIntervalMs = if (isOnWifi) 8_000L else 15_000L
                             LiveMatchesScreen(
                                 uiState = liveMatchesState,
                                 onRefresh = viewModel::refreshLiveMatches,
@@ -533,6 +529,7 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_FAVORITES_CALENDAR) {
+                            val favoritesCalendarState by viewModel.favoritesCalendarState.collectAsStateWithLifecycle()
                             FavoritosCalendarScreen(
                                 uiState = favoritesCalendarState,
                                 favoriteTeamIds = alertPreferences.favoriteTeamIds,
@@ -558,6 +555,7 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_PREDICTOR) {
+                            val predictorState by viewModel.predictorState.collectAsStateWithLifecycle()
                             PredictorLabScreen(
                                 uiState = predictorState,
                                 onSelectLeagueCategory = viewModel::selectPredictorLeagueCategory,
@@ -580,6 +578,7 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_PLAYERS) {
+                            val playersState by viewModel.playersState.collectAsStateWithLifecycle()
                             PlayersScreen(
                                 uiState = playersState,
                                 onSelectLeagueCategory = viewModel::selectPlayersLeagueCategory,
@@ -593,6 +592,7 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_STANDINGS) {
+                            val standingsState by viewModel.standingsState.collectAsStateWithLifecycle()
                             StandingsScreen(
                                 uiState = standingsState,
                                 onSelectLeagueCategory = viewModel::selectStandingsLeagueCategory,
@@ -604,6 +604,12 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_MATCH_DETAIL) {
+                            val detailState by viewModel.detailState.collectAsStateWithLifecycle()
+                            val liveMatchesState by viewModel.liveMatchesState.collectAsStateWithLifecycle()
+                            val matchesState by viewModel.matchesState.collectAsStateWithLifecycle()
+                            val isOnWifi by viewModel.isOnWifi.collectAsStateWithLifecycle()
+                            val pinnedDynamicBarMatchId by viewModel.pinnedDynamicBarMatchId.collectAsStateWithLifecycle()
+                            val livePollIntervalMs = if (isOnWifi) 8_000L else 15_000L
                             DisposableEffect(Unit) {
                                 onDispose {
                                     viewModel.stopMatchDetailPolling()
@@ -685,6 +691,7 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_ACCURACY) {
+                            val accuracyState by viewModel.accuracyState.collectAsStateWithLifecycle()
                             AccuracyHistoryScreen(
                                 uiState = accuracyState,
                                 onBack = { navController.popBackStack() },
@@ -695,9 +702,16 @@ fun GolMetricsApp(
                         }
 
                         composable(ROUTE_PARLAY) {
+                            val liveMatchesState by viewModel.liveMatchesState.collectAsStateWithLifecycle()
+                            val matchesState by viewModel.matchesState.collectAsStateWithLifecycle()
+                            val parlayCandidatePool by viewModel.parlayCandidatePool.collectAsStateWithLifecycle()
+                            val isLoadingParlayCandidates by viewModel.isLoadingParlayCandidates.collectAsStateWithLifecycle()
+                            val availableMatches = remember(liveMatchesState.matches, matchesState.matches, parlayCandidatePool) {
+                                (liveMatchesState.matches + matchesState.matches + parlayCandidatePool).distinctBy { it.id }
+                            }
                             ParlayBuilderScreen(
                                 legs = parlayLegs,
-                                availableMatches = (liveMatchesState.matches + matchesState.matches + parlayCandidatePool).distinctBy { it.id },
+                                availableMatches = availableMatches,
                                 isLoadingCandidates = isLoadingParlayCandidates,
                                 onEnsureCandidates = viewModel::ensureParlayCandidatesLoaded,
                                 onBack = { navController.popBackStack() },

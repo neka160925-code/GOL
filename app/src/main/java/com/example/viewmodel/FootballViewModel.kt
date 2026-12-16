@@ -85,10 +85,19 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import androidx.compose.runtime.Immutable
+import com.example.data.GlobalSearchDayGroup
+import com.example.data.LeagueMatchGroup
+import com.example.data.MatchesScreenRenderState
+import com.example.data.PrecomputedMatchesDay
+import com.example.data.buildLeagueMatchGroups
+import com.example.data.reuseUnchangedMatchInstances
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -166,6 +175,7 @@ sealed interface LiveTacticalUiState {
     data class Error(val message: String) : LiveTacticalUiState
 }
 
+@Immutable
 data class AppUpdateUiState(
     val configuredRepo: String = "",
     val installedVersion: String = BuildConfig.VERSION_NAME,
@@ -178,6 +188,7 @@ data class AppUpdateUiState(
     val statusMessage: String = ""
 )
 
+@Immutable
 data class FavoritesCalendarUiState(
     val favoriteTeams: List<LeagueTeamOption> = emptyList(),
     val calendarsByTeamId: Map<String, FavoriteTeamCalendarData> = emptyMap(),
@@ -188,6 +199,7 @@ data class FavoritesCalendarUiState(
     val isRefreshingAll: Boolean = false
 )
 
+@Immutable
 data class MatchesUiState(
     val selectedSport: SportMode = SportMode.SOCCER,
     val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
@@ -407,12 +419,14 @@ data class MatchesUiState(
     val favoriteCount: Int get() = matches.count { isFavoriteMatch(it) }
 }
 
+@Immutable
 data class AccuracyHistoryUiState(
     val records: List<PredictionRecordEntity> = emptyList(),
     val stats: AccuracySummaryStats = AccuracySummaryStats(),
     val isVerifying: Boolean = false
 )
 
+@Immutable
 data class MatchDetailUiState(
     val match: FootballMatch? = null,
     val isLoading: Boolean = false,
@@ -433,6 +447,7 @@ data class MatchDetailUiState(
     val savedPreMatchTrend: SavedPreMatchTrend? = null
 )
 
+@Immutable
 data class LiveMatchesUiState(
     val selectedSport: SportMode = SportMode.SOCCER,
     val matches: List<FootballMatch> = emptyList(),
@@ -446,6 +461,7 @@ data class LiveMatchesUiState(
     val liveCardTacticalStates: Map<String, LiveTacticalUiState> = emptyMap()
 )
 
+@Immutable
 data class StandingsUiState(
     val selectedSport: SportMode = SportMode.SOCCER,
     val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
@@ -458,6 +474,7 @@ data class StandingsUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class PredictorLabUiState(
     val selectedSport: SportMode = SportMode.SOCCER,
     val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
@@ -494,6 +511,7 @@ enum class PlayerPositionFilter(val label: String) {
     }
 }
 
+@Immutable
 data class PlayersUiState(
     val selectedSport: SportMode = SportMode.SOCCER,
     val selectedLeagueCategory: LeagueCategory = LeagueCategory.ALL,
@@ -592,6 +610,115 @@ class FootballViewModel(
 
     private val _matchesState = MutableStateFlow(MatchesUiState())
     val matchesState: StateFlow<MatchesUiState> = _matchesState.asStateFlow()
+
+    val matchesRenderState: StateFlow<MatchesScreenRenderState> = _matchesState
+        .map { state -> computeMatchesScreenRenderState(state) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = MatchesScreenRenderState()
+        )
+
+    private fun computeMatchesScreenRenderState(state: MatchesUiState): MatchesScreenRenderState {
+        val datesToCompute = linkedSetOf(
+            DateFilterOption.YESTERDAY,
+            DateFilterOption.TODAY,
+            DateFilterOption.TOMORROW,
+            state.selectedDateOption
+        )
+        val daysMap = LinkedHashMap<DateFilterOption, PrecomputedMatchesDay>(datesToCompute.size)
+        for (dateOpt in datesToCompute) {
+            val filtered = state.filteredMatchesFor(dateOpt)
+            val favMatches = if (state.favoriteTeamIds.isEmpty()) {
+                emptyList()
+            } else {
+                filtered
+                    .filter { it.homeTeam.id in state.favoriteTeamIds || it.awayTeam.id in state.favoriteTeamIds }
+                    .distinctBy {
+                        it.id.ifBlank { "${it.leagueSlug}_${it.homeTeam.id}_${it.awayTeam.id}_${it.dateEpochMs}" }
+                    }
+                    .sortedWith(
+                        compareBy<FootballMatch>(
+                            {
+                                when (it.status) {
+                                    MatchStatus.LIVE -> 0
+                                    MatchStatus.PRE -> 1
+                                    MatchStatus.POST -> 2
+                                }
+                            },
+                            { it.dateEpochMs },
+                            { it.homeTeam.shortName }
+                        )
+                    )
+            }
+            val isTodayPriority = dateOpt == DateFilterOption.TODAY
+            val activeOrUpcoming = if (isTodayPriority) {
+                filtered.filter { it.status != MatchStatus.POST }
+            } else {
+                filtered
+            }
+            val finished = if (isTodayPriority) {
+                filtered.filter { it.status == MatchStatus.POST }
+            } else {
+                emptyList()
+            }
+            daysMap[dateOpt] = PrecomputedMatchesDay(
+                dateOption = dateOpt,
+                favoriteMatches = favMatches,
+                activeAndUpcomingGroups = buildLeagueMatchGroups(activeOrUpcoming, state.favoriteLeagueSlugs),
+                finishedGroups = buildLeagueMatchGroups(finished, state.favoriteLeagueSlugs),
+                finishedCount = finished.size
+            )
+        }
+
+        val searchUpcomingGroups = if (state.searchQuery.trim().length >= 2) {
+            buildLeagueMatchGroups(state.extraSearchUpcomingMatches, state.favoriteLeagueSlugs)
+        } else {
+            emptyList()
+        }
+
+        val globalSearchDayGroups: List<GlobalSearchDayGroup>
+        val globalSearchTotalMatches: Int
+        val matchdayTeamIds: Set<String>
+        if (state.isGlobalSearchActive) {
+            val sections = state.globalSearchSections()
+            globalSearchDayGroups = sections.map { (dayOpt, dayMatches) ->
+                GlobalSearchDayGroup(
+                    dateOption = dayOpt,
+                    totalMatchesCount = dayMatches.size,
+                    leagueGroups = buildLeagueMatchGroups(dayMatches, state.favoriteLeagueSlugs)
+                )
+            }
+            globalSearchTotalMatches = sections.sumOf { it.second.size }
+            matchdayTeamIds = buildSet {
+                state.globalSearchMatchesByDate.values.forEach { dayList ->
+                    dayList.forEach { m ->
+                        if (m.homeTeam.id.isNotBlank()) add(m.homeTeam.id)
+                        if (m.awayTeam.id.isNotBlank()) add(m.awayTeam.id)
+                    }
+                }
+                state.matches.forEach { m ->
+                    if (m.homeTeam.id.isNotBlank()) add(m.homeTeam.id)
+                    if (m.awayTeam.id.isNotBlank()) add(m.awayTeam.id)
+                }
+            }
+        } else {
+            globalSearchDayGroups = emptyList()
+            globalSearchTotalMatches = 0
+            matchdayTeamIds = emptySet()
+        }
+
+        return MatchesScreenRenderState(
+            days = daysMap,
+            searchUpcomingGroups = searchUpcomingGroups,
+            globalSearchDayGroups = globalSearchDayGroups,
+            globalSearchTotalMatches = globalSearchTotalMatches,
+            matchdayTeamIds = matchdayTeamIds,
+            liveCount = state.liveCount,
+            next2HoursCount = state.next2HoursCount
+        )
+    }
 
     private val _liveMatchesState = MutableStateFlow(LiveMatchesUiState(isLoading = false))
     val liveMatchesState: StateFlow<LiveMatchesUiState> = _liveMatchesState.asStateFlow()
@@ -2761,9 +2888,12 @@ class FootballViewModel(
                     matchesCacheRepository.saveLiveSnapshot(targetSport, liveList)
                     alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
                     syncWatchedStatusesAndService(liveList)
+                    val stabilizedLive = withContext(Dispatchers.Default) {
+                        reuseUnchangedMatchInstances(_liveMatchesState.value.matches, liveList)
+                    }
                     _liveMatchesState.update {
                         it.copy(
-                            matches = liveList,
+                            matches = stabilizedLive,
                             isLoading = false,
                             isRefreshing = false,
                             errorMessage = null,
@@ -2870,9 +3000,12 @@ class FootballViewModel(
                 }
                 alertNotifier.evaluateLiveAlerts(refreshed, alertPreferences.value)
                 syncWatchedStatusesAndService(refreshed)
+                val stabilizedLive = withContext(Dispatchers.Default) {
+                    reuseUnchangedMatchInstances(_liveMatchesState.value.matches, refreshed)
+                }
                 _liveMatchesState.update {
                     it.copy(
-                        matches = refreshed,
+                        matches = stabilizedLive,
                         isRefreshing = false,
                         errorMessage = null,
                         lastUpdatedText = nowTimeString(),
@@ -3067,13 +3200,16 @@ class FootballViewModel(
                     alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
                     syncWatchedStatusesAndService(fetched)
                     runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
-                    storeDayInMemory(targetSport, league, dateOpt, fetched, updatedStr)
+                    val stabilizedFetched = withContext(Dispatchers.Default) {
+                        reuseUnchangedMatchInstances(_matchesState.value.rawMatchesFor(dateOpt), fetched)
+                    }
+                    storeDayInMemory(targetSport, league, dateOpt, stabilizedFetched, updatedStr)
                     _matchesState.update { state ->
                         val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == league
                         state.copy(
-                            matches = if (isStillOnDate) fetched else state.matches,
+                            matches = if (isStillOnDate) stabilizedFetched else state.matches,
                             matchesByDate = if (state.selectedLeagueSlug == league) {
-                                state.matchesByDate + (dateOpt to fetched)
+                                state.matchesByDate + (dateOpt to stabilizedFetched)
                             } else {
                                 state.matchesByDate
                             },
@@ -3095,7 +3231,7 @@ class FootballViewModel(
                             league = league,
                             dateOpt = dateOpt,
                             primarySlugs = primarySlugs.toSet(),
-                            phase1Matches = fetched,
+                            phase1Matches = stabilizedFetched,
                             delayMs = 500L
                         )
                     }
@@ -3418,7 +3554,10 @@ class FootballViewModel(
 
                 if (!isActive || _selectedSport.value != targetSport) return@launch
 
-                val merged = (phase1Matches + secondaryMatches).distinctBy { it.id }
+                val merged = withContext(Dispatchers.Default) {
+                    val combined = (phase1Matches + secondaryMatches).distinctBy { it.id }
+                    reuseUnchangedMatchInstances(_matchesState.value.rawMatchesFor(dateOpt), combined)
+                }
                 val updatedStr = nowTimeString()
                 if (merged.isNotEmpty()) {
                     matchesCacheRepository.saveMatches(targetSport, league, dateOpt, merged)
@@ -3502,11 +3641,14 @@ class FootballViewModel(
 
                     if (_selectedSport.value == targetSport && refreshedLiveLeagues.isNotEmpty()) {
                         val updatedStr = nowTimeString()
-                        val refreshedById = refreshedLiveLeagues.associateBy { it.id }
-                        val existingIds = currentList.map { it.id }.toSet()
-                        val mergedList = currentList.map { existing ->
-                            refreshedById[existing.id] ?: existing
-                        } + refreshedLiveLeagues.filter { it.id !in existingIds }
+                        val mergedList = withContext(Dispatchers.Default) {
+                            val refreshedById = refreshedLiveLeagues.associateBy { it.id }
+                            val existingIds = currentList.map { it.id }.toSet()
+                            val rawMerged = currentList.map { existing ->
+                                refreshedById[existing.id] ?: existing
+                            } + refreshedLiveLeagues.filter { it.id !in existingIds }
+                            reuseUnchangedMatchInstances(currentList, rawMerged)
+                        }
 
                         matchesCacheRepository.saveMatches(targetSport, league, dateOpt, mergedList)
                         alertNotifier.evaluateLiveAlerts(refreshedLiveLeagues, alertPreferences.value)

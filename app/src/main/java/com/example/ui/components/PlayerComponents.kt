@@ -76,7 +76,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.example.data.AiPlayerProjection
 import com.example.data.AmericanFootballPosGroup
@@ -116,17 +118,20 @@ fun PlayerAvatar(
 
     if (headshotUrl.isNotBlank()) {
         val context = LocalContext.current
-        val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(48) }
-        val request = remember(headshotUrl, sizePx) {
+        val cacheKey = remember(headshotUrl) { "${headshotUrl}_64" }
+        val request = remember(headshotUrl, cacheKey) {
             ImageRequest.Builder(context)
                 .data(headshotUrl)
-                .size(sizePx)
-                .memoryCacheKey("${headshotUrl}_$sizePx")
+                .size(64)
+                .memoryCacheKey(cacheKey)
                 .diskCacheKey(headshotUrl)
-                .crossfade(100)
+                .crossfade(false)
                 .build()
         }
-        var showFallback by remember(headshotUrl) { mutableStateOf(true) }
+        var showFallback by remember(cacheKey) {
+            val cached = Coil.imageLoader(context).memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+            mutableStateOf(!cached)
+        }
         Box(
             modifier = Modifier
                 .size(size)
@@ -143,8 +148,8 @@ fun PlayerAvatar(
                 contentDescription = "Foto de $name",
                 modifier = Modifier.matchParentSize(),
                 contentScale = ContentScale.Crop,
-                onSuccess = { showFallback = false },
-                onError = { showFallback = true }
+                onSuccess = { if (showFallback) showFallback = false },
+                onError = { if (!showFallback) showFallback = true }
             )
         }
     } else {

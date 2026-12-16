@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
@@ -42,6 +43,7 @@ enum class LeagueCategory(val label: String) {
     NATIONAL_TEAMS("Selecciones")
 }
 
+@Immutable
 data class LeagueInfo(
     val slug: String,
     val name: String,
@@ -238,6 +240,7 @@ object SupportedLeagues {
         }
 }
 
+@Immutable
 data class TeamSummary(
     val id: String,
     val name: String,
@@ -251,6 +254,7 @@ data class TeamSummary(
     val quarterScores: List<Int> = emptyList()
 )
 
+@Immutable
 data class MatchStatItem(
     val key: String,
     val label: String,
@@ -260,6 +264,7 @@ data class MatchStatItem(
     val awayValue: Float
 )
 
+@Immutable
 data class MatchEvent(
     val id: String,
     val minuteDisplay: String,
@@ -273,6 +278,7 @@ data class MatchEvent(
     val secondaryPlayerName: String = ""
 )
 
+@Immutable
 data class LineupPlayer(
     val name: String,
     val jersey: String,
@@ -293,6 +299,7 @@ data class LineupPlayer(
     val matchFoulsSuffered: Int = 0
 )
 
+@Immutable
 data class TeamLineup(
     val teamId: String,
     val teamName: String,
@@ -301,6 +308,7 @@ data class TeamLineup(
     val isConfirmedOfficial: Boolean = false
 )
 
+@Immutable
 data class ExpandedMarkets(
     val over05Prob: Int = 92,
     val over15Prob: Int = 72,
@@ -336,6 +344,7 @@ data class ExpandedMarkets(
     val nflFirstHalfOver215Prob: Int = 52
 )
 
+@Immutable
 data class GridironSituation(
     val quarter: Int = 1,
     val down: Int = 0,
@@ -349,6 +358,7 @@ data class GridironSituation(
     val yardLineDisplay: String = ""
 )
 
+@Immutable
 data class MatchPrediction(
     val homeWinProb: Int,
     val drawProb: Int,
@@ -367,6 +377,7 @@ data class MatchPrediction(
     val expandedMarkets: ExpandedMarkets = ExpandedMarkets()
 )
 
+@Immutable
 data class StandingRow(
     val rank: Int,
     val teamId: String,
@@ -394,6 +405,7 @@ data class StandingRow(
     val pointsPerGame: Double get() = if (played > 0) points.toDouble() / played else 1.35
 }
 
+@Immutable
 data class RecentTeamMatch(
     val eventId: String,
     val dateDisplay: String,
@@ -417,6 +429,7 @@ data class RecentTeamMatch(
         }
 }
 
+@Immutable
 data class VenueSplitStats(
     val matchCount: Int,
     val wins: Int,
@@ -434,6 +447,7 @@ data class VenueSplitStats(
     val avgCornersFor: Double? = null
 )
 
+@Immutable
 data class TeamRecentFormSummary(
     val teamId: String,
     val teamName: String,
@@ -480,6 +494,7 @@ data class TeamRecentFormSummary(
         }
 }
 
+@Immutable
 data class PlayerMatchStatLine(
     val eventId: String,
     val dateDisplay: String,
@@ -633,6 +648,7 @@ data class PlayerMatchStatLine(
         }
 }
 
+@Immutable
 data class FeaturedPlayerSummary(
     val id: String,
     val name: String,
@@ -767,6 +783,7 @@ data class Top3PlayerPair(
     val baselineInsight: Top3DuelAiInsight
 )
 
+@Immutable
 data class LeagueTeamOption(
     val teamId: String,
     val name: String,
@@ -776,6 +793,7 @@ data class LeagueTeamOption(
     val leagueSlug: String = ""
 )
 
+@Immutable
 data class TeamPlayersOverview(
     val team: LeagueTeamOption,
     val featuredPlayers: List<FeaturedPlayerSummary>,
@@ -858,6 +876,7 @@ data class TeamAlertFilter(
     val notifyStartEnd: Boolean = true
 )
 
+@Immutable
 data class AlertPreferences(
     val notificationsEnabled: Boolean = true,
     val notifyKickoff: Boolean = true,
@@ -917,6 +936,7 @@ data class AccuracySummaryStats(
     val byLeague: List<LeagueAccuracyStat> = emptyList()
 )
 
+@Immutable
 data class MatchMarketOdds(
     val providerName: String = "",
     val homeMoneyline: String = "",
@@ -952,6 +972,7 @@ data class PenaltyShootoutKick(
     val scored: Boolean
 )
 
+@Immutable
 data class PenaltyShootoutData(
     val homeScore: Int,
     val awayScore: Int,
@@ -959,6 +980,7 @@ data class PenaltyShootoutData(
     val awayKicks: List<PenaltyShootoutKick> = emptyList()
 )
 
+@Immutable
 data class FootballMatch(
     val id: String,
     val leagueSlug: String,
@@ -1361,6 +1383,7 @@ fun FootballMatch.formatKeyStartersForAi(): String {
         }
 }
 
+@Immutable
 data class MatchCardKeyEvent(
     val displayText: String,
     val isRedCard: Boolean,
@@ -1436,6 +1459,7 @@ fun FootballMatch.latestLiveGoalHighlight(): String? {
     }
 }
 
+@Immutable
 data class TeamSeparatedCardHighlights(
     val homeLineText: String = "",
     val homeHasRedCard: Boolean = false,
@@ -1863,6 +1887,7 @@ data class LiveTacticalPulseResult(
     val generatedAtTime: String = ""
 )
 
+@Immutable
 data class LiveMomentumMetrics(
     val homePushPct: Int,
     val awayPushPct: Int,

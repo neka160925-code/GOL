@@ -2,10 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -48,13 +44,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,7 +57,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.example.data.MatchPrediction
 import com.example.data.MatchStatItem
@@ -190,17 +187,20 @@ fun TeamCrest(
     }
     if (logoUrl.isNotBlank()) {
         val context = LocalContext.current
-        val sizePx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(32) }
-        val request = remember(logoUrl, sizePx) {
+        val cacheKey = remember(logoUrl) { "${logoUrl}_64" }
+        val request = remember(logoUrl, cacheKey) {
             ImageRequest.Builder(context)
                 .data(logoUrl)
-                .size(sizePx)
-                .memoryCacheKey("${logoUrl}_$sizePx")
+                .size(64)
+                .memoryCacheKey(cacheKey)
                 .diskCacheKey(logoUrl)
-                .crossfade(100)
+                .crossfade(false)
                 .build()
         }
-        var showFallback by remember(logoUrl) { mutableStateOf(true) }
+        var showFallback by remember(cacheKey) {
+            val cached = Coil.imageLoader(context).memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+            mutableStateOf(!cached)
+        }
         Box(
             modifier = Modifier
                 .size(size)
@@ -224,8 +224,8 @@ fun TeamCrest(
                     .matchParentSize()
                     .padding((size * 0.11f).coerceIn(2.dp, 5.dp)),
                 contentScale = ContentScale.Fit,
-                onSuccess = { showFallback = false },
-                onError = { showFallback = true }
+                onSuccess = { if (showFallback) showFallback = false },
+                onError = { if (!showFallback) showFallback = true }
             )
         }
     } else {
@@ -258,16 +258,7 @@ private fun TeamMonogramFallback(
 
 @Composable
 fun LivePulseBadge(label: String = "EN VIVO") {
-    val transition = rememberInfiniteTransition(label = "liveDot")
-    val alpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(750),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "dotAlpha"
-    )
+    val sharedPulse = LocalSharedLivePulse.current
 
     Surface(
         shape = RoundedCornerShape(999.dp),
@@ -281,7 +272,7 @@ fun LivePulseBadge(label: String = "EN VIVO") {
             Box(
                 modifier = Modifier
                     .size(7.dp)
-                    .alpha(alpha)
+                    .graphicsLayer { alpha = sharedPulse.value }
                     .clip(CircleShape)
                     .background(LiveCrimson)
             )
@@ -303,16 +294,7 @@ fun AnimatedLiveClockBadge(
     label: String,
     modifier: Modifier = Modifier
 ) {
-    val transition = rememberInfiniteTransition(label = "liveClockDot")
-    val dotAlpha by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(750),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "liveClockDotAlpha"
-    )
+    val sharedPulse = LocalSharedLivePulse.current
     var previousLabel by remember { mutableStateOf(label) }
     var flashActive by remember { mutableStateOf(false) }
 
@@ -354,7 +336,7 @@ fun AnimatedLiveClockBadge(
             Box(
                 modifier = Modifier
                     .size(7.dp)
-                    .alpha(dotAlpha)
+                    .graphicsLayer { alpha = sharedPulse.value }
                     .clip(CircleShape)
                     .background(if (flashActive) TacticalCyan else LiveCrimson)
             )

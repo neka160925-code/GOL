@@ -25,13 +25,14 @@ class GolMetricsApplication : Application(), ImageLoaderFactory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("coil_crest_disk_cache"))
-                    .maxSizeBytes(60L * 1024L * 1024L)
+                    .maxSizeBytes(50L * 1024L * 1024L)
                     .build()
             }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
+            .allowHardware(true)
             .respectCacheHeaders(false)
-            .crossfade(100)
+            .crossfade(false)
             .build()
     }
 
