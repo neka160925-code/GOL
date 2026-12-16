@@ -167,7 +167,26 @@ object SupportedLeagues {
         "concacaf.nations.league"
     )
 
+    /** Las 8 ligas principales de carga inmediata (Fase 1 < 1 s): 7 de fútbol + NFL. */
+    val PRIMARY_FAST_SOCCER_SLUGS = listOf(
+        "mex.1",
+        "uefa.champions",
+        "esp.1",
+        "eng.1",
+        "ita.1",
+        "ger.1",
+        "fra.1"
+    )
+
+    val PRIMARY_FAST_AMERICAN_SLUGS = listOf("nfl")
+
     val AMERICAN_SLUGS = AMERICAN_LEAGUES.map { it.slug }
+
+    fun secondarySoccerSlugsExcluding(primarySlugs: Set<String>): List<String> {
+        return (TOP_GLOBAL_SLUGS + LEAGUES.map { it.slug })
+            .distinct()
+            .filter { it.isNotBlank() && it != "all" && it !in primarySlugs }
+    }
 
     fun allLeaguesFor(sport: SportMode): List<LeagueInfo> = when (sport) {
         SportMode.SOCCER -> LEAGUES

@@ -69,54 +69,34 @@ class AmericanFootballRepository {
                 .filter { it.status == MatchStatus.LIVE }
                 .distinctBy { it.id }
 
-            val standingsMap = live.map { it.leagueSlug }.distinct().map { slug ->
-                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
-            }.awaitAll().toMap()
+            // Sin descargar summary?event={id} en masa desde la lista; usar únicamente tablas ya cacheadas
+            val standingsMap = live.map { it.leagueSlug }.distinct()
+                .associateWith { slug -> standingsCache[slug].orEmpty() }
 
-            live.mapIndexed { idx, m ->
-                async(Dispatchers.IO) {
-                    val table = standingsMap[m.leagueSlug].orEmpty()
-                    val summaryMatch = if (idx < 6) {
-                        runCatching {
-                            val slug = m.leagueSlug.takeIf { it != "all_american" && it != "all" } ?: "nfl"
-                            val body = executeGet("$BASE_SITE_URL/$slug/summary?event=${m.id}", forceNetwork = true)
-                            if (!body.isNullOrBlank()) {
-                                AmericanFootballParser.parseSummary(
-                                    root = JSONObject(body),
-                                    leagueSlug = slug,
-                                    eventId = m.id,
-                                    standings = table,
-                                    parseIso = ::parseIsoMillis,
-                                    formatLocal = ::formatIsoToLocal
-                                )
-                            } else null
-                        }.getOrNull()
-                    } else null
-
-                    val target = summaryMatch ?: m
-                    val homeRow = target.homeStanding ?: table.find { it.teamId == target.homeTeam.id || it.teamName.equals(target.homeTeam.name, true) }
-                    val awayRow = target.awayStanding ?: table.find { it.teamId == target.awayTeam.id || it.teamName.equals(target.awayTeam.name, true) }
-                    val homeWithRec = enrichTeamRecord(target.homeTeam, homeRow)
-                    val awayWithRec = enrichTeamRecord(target.awayTeam, awayRow)
-                    val pred = AmericanFootballPredictionEngine.calculatePrediction(
-                        homeTeam = homeWithRec,
-                        awayTeam = awayWithRec,
-                        homeStanding = homeRow,
-                        awayStanding = awayRow,
-                        status = target.status,
-                        elapsedMinutes = target.currentMinute,
-                        liveStats = target.stats,
-                        situation = target.gridironSituation
-                    )
-                    target.copy(
-                        homeTeam = homeWithRec,
-                        awayTeam = awayWithRec,
-                        homeStanding = homeRow,
-                        awayStanding = awayRow,
-                        prediction = pred
-                    )
-                }
-            }.awaitAll().sortedByDescending { it.currentMinute }
+            live.map { target ->
+                val table = standingsMap[target.leagueSlug].orEmpty()
+                val homeRow = target.homeStanding ?: table.find { it.teamId == target.homeTeam.id || it.teamName.equals(target.homeTeam.name, true) }
+                val awayRow = target.awayStanding ?: table.find { it.teamId == target.awayTeam.id || it.teamName.equals(target.awayTeam.name, true) }
+                val homeWithRec = enrichTeamRecord(target.homeTeam, homeRow)
+                val awayWithRec = enrichTeamRecord(target.awayTeam, awayRow)
+                val pred = AmericanFootballPredictionEngine.calculatePrediction(
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    status = target.status,
+                    elapsedMinutes = target.currentMinute,
+                    liveStats = target.stats,
+                    situation = target.gridironSituation
+                )
+                target.copy(
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    prediction = pred
+                )
+            }.sortedByDescending { it.currentMinute }
         }
     }
 
@@ -177,6 +157,67 @@ class AmericanFootballRepository {
                 )
             }
 
+            sortMatchesForDateOption(enriched, dateOption)
+        }
+    }
+
+    suspend fun fetchMatchesForLeagueSlugs(
+        slugs: List<String>,
+        dateOption: DateFilterOption,
+        fetchStandingsOnline: Boolean = false
+    ): List<FootballMatch> = withContext(Dispatchers.IO) {
+        val cleanSlugs = slugs.filter { it.isNotBlank() && it != "all" && it != "all_american" }.distinct()
+        if (cleanSlugs.isEmpty()) return@withContext emptyList()
+        val dateParams = buildQueryDateParams(dateOption)
+
+        coroutineScope {
+            val results = cleanSlugs.flatMap { slug ->
+                dateParams.map { dateParam ->
+                    async(Dispatchers.IO) {
+                        runCatching { fetchScoreboard(slug, dateParam) }
+                    }
+                }
+            }.awaitAll()
+
+            if (results.all { it.isFailure }) {
+                throw results.firstNotNullOfOrNull { it.exceptionOrNull() }
+                    ?: IllegalStateException("No se pudo cargar el calendario de NFL/NCAAF.")
+            }
+
+            val raw = results.flatMap { it.getOrDefault(emptyList()) }.distinctBy { it.id }
+            val filtered = filterMatchesForDateOption(raw, dateOption)
+            val standingsMap = if (fetchStandingsOnline && !TactiQNetworkClient.isMeteredNetwork()) {
+                cleanSlugs.map { slug ->
+                    async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+                }.awaitAll().toMap()
+            } else {
+                cleanSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }
+            }
+
+            val enriched = filtered.map { match ->
+                val table = standingsMap[match.leagueSlug].orEmpty()
+                val homeRow = table.find { it.teamId == match.homeTeam.id || it.teamName.equals(match.homeTeam.name, true) }
+                val awayRow = table.find { it.teamId == match.awayTeam.id || it.teamName.equals(match.awayTeam.name, true) }
+                val homeWithRec = enrichTeamRecord(match.homeTeam, homeRow)
+                val awayWithRec = enrichTeamRecord(match.awayTeam, awayRow)
+                val pred = AmericanFootballPredictionEngine.calculatePrediction(
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    status = match.status,
+                    elapsedMinutes = match.currentMinute,
+                    liveStats = match.stats,
+                    situation = match.gridironSituation
+                )
+                match.copy(
+                    homeTeam = homeWithRec,
+                    awayTeam = awayWithRec,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    prediction = pred
+                )
+            }
             sortMatchesForDateOption(enriched, dateOption)
         }
     }

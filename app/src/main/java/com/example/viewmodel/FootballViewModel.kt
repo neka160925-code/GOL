@@ -652,7 +652,7 @@ class FootballViewModel(
     private var instantAlertsJob: Job? = null
     private var apkDownloadJob: Job? = null
     private var quickPreviewJob: Job? = null
-    private var livePrefetchJob: Job? = null
+    private var secondaryLeaguesLoadJob: Job? = null
     private var adjacentDaysPreloadJob: Job? = null
     private var preMatchScenariosJob: Job? = null
     private var dailyRadarJob: Job? = null
@@ -952,6 +952,7 @@ class FootballViewModel(
     override fun onCleared() {
         unregisterNetworkCallback?.invoke()
         unregisterNetworkCallback = null
+        secondaryLeaguesLoadJob?.cancel()
         silentRetryMatchesJob?.cancel()
         silentRetryLiveJob?.cancel()
         super.onCleared()
@@ -2559,7 +2560,6 @@ class FootballViewModel(
                             cachedDataTimestampText = ""
                         )
                     }
-                    prefetchActiveLiveMatches(liveList)
                 } else {
                     val cachedLive = matchesCacheRepository.loadLiveFallback(targetSport)
                     if (cachedLive != null && cachedLive.matches.isNotEmpty()) {
@@ -2618,26 +2618,48 @@ class FootballViewModel(
     suspend fun pollLiveMatchesListOnce() {
         val targetSport = _selectedSport.value
         val nowMs = System.currentTimeMillis()
-        val minGapMs = (TactiQNetworkClient.livePollIntervalMs() - 1_500L).coerceAtLeast(6_500L)
+        val minGapMs = 13_500L
         if (nowMs - lastLiveCenterPollAtMs < minGapMs) return
-        if (_liveMatchesState.value.matches.none { it.status == MatchStatus.LIVE }) return
+        val currentLiveMatches = _liveMatchesState.value.matches.filter { it.status == MatchStatus.LIVE }
+        if (currentLiveMatches.isEmpty()) return
+        val activeLiveSlugs = currentLiveMatches
+            .map { it.leagueSlug }
+            .filter { it.isNotBlank() && it != "all" && it != "all_american" && !it.startsWith("ext_") }
+            .distinct()
         lastLiveCenterPollAtMs = nowMs
         try {
             _liveMatchesState.update { it.copy(isRefreshing = true) }
-            val liveList = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+            // Auto-refresco inteligente: consultar únicamente las ligas que tienen partidos activos (in)
+            val refreshed = if (activeLiveSlugs.isNotEmpty()) {
+                val leagueMatches = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                    americanRepository.fetchMatchesForLeagueSlugs(
+                        slugs = activeLiveSlugs,
+                        dateOption = DateFilterOption.TODAY,
+                        fetchStandingsOnline = false
+                    )
+                } else {
+                    repository.fetchMatchesForLeagueSlugs(
+                        slugs = activeLiveSlugs,
+                        dateOption = DateFilterOption.TODAY,
+                        fetchStandingsOnline = false,
+                        includeGlobalAll = false
+                    )
+                }
+                leagueMatches.filter { it.status == MatchStatus.LIVE }.sortedByDescending { it.currentMinute }
+            } else if (targetSport == SportMode.AMERICAN_FOOTBALL) {
                 americanRepository.fetchLiveMatchesAllLeagues()
             } else {
                 repository.fetchLiveMatchesAllLeagues()
             }
             if (_selectedSport.value == targetSport) {
-                if (liveList.isNotEmpty()) {
-                    matchesCacheRepository.saveLiveSnapshot(targetSport, liveList)
+                if (refreshed.isNotEmpty()) {
+                    matchesCacheRepository.saveLiveSnapshot(targetSport, refreshed)
                 }
-                alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
-                syncWatchedStatusesAndService(liveList)
+                alertNotifier.evaluateLiveAlerts(refreshed, alertPreferences.value)
+                syncWatchedStatusesAndService(refreshed)
                 _liveMatchesState.update {
                     it.copy(
-                        matches = liveList,
+                        matches = refreshed,
                         isRefreshing = false,
                         errorMessage = null,
                         lastUpdatedText = nowTimeString(),
@@ -2670,7 +2692,7 @@ class FootballViewModel(
                 _liveMatchesState.value.matches.any { it.status == MatchStatus.LIVE }
             ) {
                 try {
-                    delay(TactiQNetworkClient.livePollIntervalMs())
+                    delay(15_000L)
                     if (!isForegroundResumed || currentRoute != ROUTE_LIVE || _selectedSport.value != targetSport) {
                         break
                     }
@@ -2695,6 +2717,8 @@ class FootballViewModel(
     ) {
         listPollingJob?.cancel()
         listPollingJob = null
+        secondaryLeaguesLoadJob?.cancel()
+        secondaryLeaguesLoadJob = null
         matchesLoadJob?.cancel()
         val targetSport = _selectedSport.value
         val league = _matchesState.value.selectedLeagueSlug
@@ -2794,11 +2818,32 @@ class FootballViewModel(
                 }
             }
             try {
-                // Carga automática en paralelo de todas las ligas configuradas (incluyendo FIFA Intercontinental, UEFA, CONMEBOL, CONCACAF y ligas nacionales)
-                val fetched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
-                    americanRepository.fetchMatches(league, dateOpt)
+                val isTwoPhaseAllLeagues = (league == "all" || league == "all_american") &&
+                    dateOpt in setOf(DateFilterOption.YESTERDAY, DateFilterOption.TODAY, DateFilterOption.TOMORROW)
+
+                // FASE 1 (< 1 s): descargar de inmediato únicamente ligas fijadas y las 8 principales (mex.1, uefa.champions, esp.1, eng.1, ita.1, ger.1, fra.1, nfl)
+                val primarySlugs = if (isTwoPhaseAllLeagues) buildPrimaryFastSlugs(targetSport) else emptyList()
+                val fetched = if (isTwoPhaseAllLeagues) {
+                    if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                        americanRepository.fetchMatchesForLeagueSlugs(
+                            slugs = primarySlugs,
+                            dateOption = dateOpt,
+                            fetchStandingsOnline = false
+                        )
+                    } else {
+                        repository.fetchMatchesForLeagueSlugs(
+                            slugs = primarySlugs,
+                            dateOption = dateOpt,
+                            fetchStandingsOnline = false,
+                            includeGlobalAll = false
+                        )
+                    }
                 } else {
-                    repository.fetchMatches(league, dateOpt)
+                    if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                        americanRepository.fetchMatches(league, dateOpt)
+                    } else {
+                        repository.fetchMatches(league, dateOpt)
+                    }
                 }
                 if (_selectedSport.value != targetSport) return@launchSafe
                 loadedMatchesScopeKey = scopeKey
@@ -2830,7 +2875,40 @@ class FootballViewModel(
                             cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
                         )
                     }
-                    prefetchActiveLiveMatches(fetched)
+                    if (isTwoPhaseAllLeagues) {
+                        // FASE 2: cargar ligas secundarias en segundo plano 500 ms después sin bloquear la interfaz
+                        launchSecondaryLeaguesPhase2(
+                            targetSport = targetSport,
+                            league = league,
+                            dateOpt = dateOpt,
+                            primarySlugs = primarySlugs.toSet(),
+                            phase1Matches = fetched,
+                            delayMs = 500L
+                        )
+                    }
+                    preloadAdjacentQuickDays(targetSport, league)
+                } else if (isTwoPhaseAllLeagues) {
+                    // Ningún partido en las ligas principales hoy: mostrar sin bloqueo y cargar secundarias de inmediato
+                    _matchesState.update { state ->
+                        val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == league
+                        state.copy(
+                            loadingDates = state.loadingDates - dateOpt,
+                            errorByDate = state.errorByDate - dateOpt,
+                            isLoading = if (isStillOnDate) false else state.isLoading,
+                            isRefreshing = if (isStillOnDate) false else state.isRefreshing,
+                            errorMessage = if (isStillOnDate) null else state.errorMessage,
+                            lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
+                            isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork
+                        )
+                    }
+                    launchSecondaryLeaguesPhase2(
+                        targetSport = targetSport,
+                        league = league,
+                        dateOpt = dateOpt,
+                        primarySlugs = primarySlugs.toSet(),
+                        phase1Matches = emptyList(),
+                        delayMs = 0L
+                    )
                     preloadAdjacentQuickDays(targetSport, league)
                 } else {
                     val cached = matchesCacheRepository.loadMatches(targetSport, league, dateOpt)
@@ -3082,6 +3160,85 @@ class FootballViewModel(
         }
     }
 
+    private fun buildPrimaryFastSlugs(targetSport: SportMode): List<String> {
+        val pinned = (latestAlertPrefs.favoriteLeagueSlugs + _matchesState.value.favoriteLeagueSlugs)
+            .filter { it.isNotBlank() && it != "all" && it != "all_american" && SupportedLeagues.sportOf(it) == targetSport }
+        val base = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+            SupportedLeagues.PRIMARY_FAST_AMERICAN_SLUGS
+        } else {
+            SupportedLeagues.PRIMARY_FAST_SOCCER_SLUGS
+        }
+        return (pinned + base).distinct()
+    }
+
+    private fun launchSecondaryLeaguesPhase2(
+        targetSport: SportMode,
+        league: String,
+        dateOpt: DateFilterOption,
+        primarySlugs: Set<String>,
+        phase1Matches: List<FootballMatch>,
+        delayMs: Long
+    ) {
+        secondaryLeaguesLoadJob?.cancel()
+        secondaryLeaguesLoadJob = viewModelScope.launch(Dispatchers.IO + safeCoroutineHandler) {
+            try {
+                if (delayMs > 0L) delay(delayMs)
+                if (!isActive || _selectedSport.value != targetSport) return@launch
+
+                val secondaryMatches = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                    val remaining = SupportedLeagues.AMERICAN_SLUGS.filter { it !in primarySlugs }
+                    if (remaining.isEmpty()) emptyList()
+                    else americanRepository.fetchMatchesForLeagueSlugs(
+                        slugs = remaining,
+                        dateOption = dateOpt,
+                        fetchStandingsOnline = false
+                    )
+                } else {
+                    val remaining = SupportedLeagues.secondarySoccerSlugsExcluding(primarySlugs)
+                    repository.fetchMatchesForLeagueSlugs(
+                        slugs = remaining,
+                        dateOption = dateOpt,
+                        fetchStandingsOnline = false,
+                        includeGlobalAll = true
+                    )
+                }
+
+                if (!isActive || _selectedSport.value != targetSport) return@launch
+
+                val merged = (phase1Matches + secondaryMatches).distinctBy { it.id }
+                val updatedStr = nowTimeString()
+                if (merged.isNotEmpty()) {
+                    matchesCacheRepository.saveMatches(targetSport, league, dateOpt, merged)
+                    alertNotifier.evaluateLiveAlerts(merged, alertPreferences.value)
+                    syncWatchedStatusesAndService(merged)
+                    runCatching { historyRepository.evaluateAgainstLoadedMatches(merged) }
+                }
+                storeDayInMemory(targetSport, league, dateOpt, merged, updatedStr)
+
+                _matchesState.update { state ->
+                    val isSameLeague = state.selectedLeagueSlug == league
+                    val isStillOnDate = isSameLeague && state.selectedDateOption == dateOpt
+                    state.copy(
+                        matches = if (isStillOnDate) merged else state.matches,
+                        matchesByDate = if (isSameLeague) state.matchesByDate + (dateOpt to merged) else state.matchesByDate,
+                        loadingDates = state.loadingDates - dateOpt,
+                        isLoading = if (isStillOnDate) false else state.isLoading,
+                        isRefreshing = if (isStillOnDate) false else state.isRefreshing,
+                        lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
+                        isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork,
+                        isShowingCachedData = if (isStillOnDate) false else state.isShowingCachedData,
+                        cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
+                    )
+                }
+                evaluatePollingState()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Carga en segundo plano Fase 2 omitida: ${e.message}")
+            }
+        }
+    }
+
     private fun startListPollingIfNeeded(targetSport: SportMode) {
         if (listPollingJob?.isActive == true) return
         if (!isForegroundResumed || currentRoute != ROUTE_MATCHES) return
@@ -3096,45 +3253,70 @@ class FootballViewModel(
                 _matchesState.value.matches.any { it.status == MatchStatus.LIVE }
             ) {
                 try {
-                    delay(TactiQNetworkClient.livePollIntervalMs())
+                    delay(15_000L)
                     if (!isForegroundResumed || currentRoute != ROUTE_MATCHES || _selectedSport.value != targetSport) {
                         break
                     }
-                    if (_matchesState.value.matches.none { it.status == MatchStatus.LIVE }) {
+                    val currentState = _matchesState.value
+                    val league = currentState.selectedLeagueSlug
+                    val dateOpt = currentState.selectedDateOption
+                    val currentList = currentState.rawMatchesFor(dateOpt)
+                    // Auto-refresco inteligente: consultar únicamente las ligas que tienen al menos 1 partido EN VIVO (in)
+                    val activeLiveSlugs = currentList
+                        .filter { it.status == MatchStatus.LIVE }
+                        .map { it.leagueSlug }
+                        .filter { it.isNotBlank() && it != "all" && it != "all_american" && !it.startsWith("ext_") }
+                        .distinct()
+
+                    if (activeLiveSlugs.isEmpty()) {
                         break
                     }
-                    val league = _matchesState.value.selectedLeagueSlug
-                    val dateOpt = _matchesState.value.selectedDateOption
-                    val fetched = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
-                        americanRepository.fetchMatches(league, dateOpt)
+
+                    val refreshedLiveLeagues = if (targetSport == SportMode.AMERICAN_FOOTBALL) {
+                        americanRepository.fetchMatchesForLeagueSlugs(
+                            slugs = activeLiveSlugs,
+                            dateOption = dateOpt,
+                            fetchStandingsOnline = false
+                        )
                     } else {
-                        repository.fetchMatches(league, dateOpt)
+                        repository.fetchMatchesForLeagueSlugs(
+                            slugs = activeLiveSlugs,
+                            dateOption = dateOpt,
+                            fetchStandingsOnline = false,
+                            includeGlobalAll = false
+                        )
                     }
-                    if (fetched.isNotEmpty() && _selectedSport.value == targetSport) {
+
+                    if (_selectedSport.value == targetSport && refreshedLiveLeagues.isNotEmpty()) {
                         val updatedStr = nowTimeString()
-                        matchesCacheRepository.saveMatches(targetSport, league, dateOpt, fetched)
-                        alertNotifier.evaluateLiveAlerts(fetched, alertPreferences.value)
-                        syncWatchedStatusesAndService(fetched)
-                        runCatching { historyRepository.evaluateAgainstLoadedMatches(fetched) }
-                        storeDayInMemory(targetSport, league, dateOpt, fetched, updatedStr)
+                        val refreshedById = refreshedLiveLeagues.associateBy { it.id }
+                        val existingIds = currentList.map { it.id }.toSet()
+                        val mergedList = currentList.map { existing ->
+                            refreshedById[existing.id] ?: existing
+                        } + refreshedLiveLeagues.filter { it.id !in existingIds }
+
+                        matchesCacheRepository.saveMatches(targetSport, league, dateOpt, mergedList)
+                        alertNotifier.evaluateLiveAlerts(refreshedLiveLeagues, alertPreferences.value)
+                        syncWatchedStatusesAndService(mergedList)
+                        runCatching { historyRepository.evaluateAgainstLoadedMatches(refreshedLiveLeagues) }
+                        storeDayInMemory(targetSport, league, dateOpt, mergedList, updatedStr)
                         _matchesState.update {
+                            val isStillOnDate = it.selectedDateOption == dateOpt && it.selectedLeagueSlug == league
                             it.copy(
-                                matches = if (it.selectedDateOption == dateOpt) fetched else it.matches,
+                                matches = if (isStillOnDate) mergedList else it.matches,
                                 matchesByDate = if (it.selectedLeagueSlug == league) {
-                                    it.matchesByDate + (dateOpt to fetched)
+                                    it.matchesByDate + (dateOpt to mergedList)
                                 } else {
                                     it.matchesByDate
                                 },
-                                lastUpdatedText = updatedStr,
-                                isRetryingNetwork = false,
-                                isShowingCachedData = false,
-                                cachedDataTimestampText = ""
+                                lastUpdatedText = if (isStillOnDate) updatedStr else it.lastUpdatedText,
+                                isRetryingNetwork = if (isStillOnDate) false else it.isRetryingNetwork,
+                                isShowingCachedData = if (isStillOnDate) false else it.isShowingCachedData,
+                                cachedDataTimestampText = if (isStillOnDate) "" else it.cachedDataTimestampText
                             )
                         }
-                        if (fetched.none { it.status == MatchStatus.LIVE }) {
+                        if (mergedList.none { it.status == MatchStatus.LIVE }) {
                             break
-                        } else {
-                            prefetchActiveLiveMatches(fetched)
                         }
                     }
                 } catch (e: CancellationException) {
@@ -3252,48 +3434,7 @@ class FootballViewModel(
         )
     }
 
-    private fun prefetchActiveLiveMatches(matches: List<FootballMatch>) {
-        // En datos móviles (isActiveNetworkMetered) omitir precargas pesadas en segundo plano
-        if (TactiQNetworkClient.isMeteredNetwork()) return
-
-        val favIds = latestAlertPrefs.favoriteTeamIds
-        val activeLive = matches
-            .filter { it.status == MatchStatus.LIVE && !it.id.startsWith("sim_") }
-            .sortedByDescending { it.homeTeam.id in favIds || it.awayTeam.id in favIds }
-            .take(6)
-        if (activeLive.isEmpty()) return
-
-        livePrefetchJob?.cancel()
-        livePrefetchJob = viewModelScope.launch(Dispatchers.IO + safeCoroutineHandler) {
-            try {
-                val now = System.currentTimeMillis()
-                for (liveMatch in activeLive) {
-                    if (!isActive) break
-                    val existing = prefetchedLiveDetails[liveMatch.id]
-                    if (existing != null && (now - existing.first) < 30_000L) continue
-                    val isAmerican = liveMatch.sport == SportMode.AMERICAN_FOOTBALL ||
-                        SupportedLeagues.sportOf(liveMatch.leagueSlug) == SportMode.AMERICAN_FOOTBALL
-                    val fetchedDetail = runCatching {
-                        if (isAmerican) {
-                            americanRepository.fetchMatchDetail(liveMatch.leagueSlug, liveMatch.id)
-                        } else {
-                            repository.fetchMatchDetail(liveMatch.leagueSlug, liveMatch.id)
-                        }
-                    }.getOrNull()
-                    if (fetchedDetail != null) {
-                        val merged = mergePreservingContext(liveMatch, fetchedDetail)
-                        prefetchedLiveDetails[liveMatch.id] = System.currentTimeMillis() to merged
-                        syncSingleMatchAcrossLists(merged)
-                        alertNotifier.evaluateLiveAlerts(listOf(merged), alertPreferences.value)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Silent live prefetch skipped: ${e.message}")
-            }
-        }
-    }
+    // Precarga masiva de summary?event={id} desde la lista eliminada: se descarga únicamente al abrir un partido o fijarlo en la Isla Dinámica.
 
     fun generatePreMatchMarketScenarios() {
         val match = _detailState.value.match ?: return

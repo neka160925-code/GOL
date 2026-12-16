@@ -90,59 +90,35 @@ class FootballRepository {
                 .filter { it.status == MatchStatus.LIVE }
                 .distinctBy { it.id }
 
-            val isMetered = TactiQNetworkClient.isMeteredNetwork()
             val activeSlugs = combinedLive.map { it.leagueSlug }
                 .filter { it != "all" }
                 .distinct()
-            val standingsMap = if (isMetered) {
-                activeSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }
-            } else {
-                val standingsDeferred = activeSlugs.map { slug ->
-                    async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+            // Usar únicamente tablas ya cacheadas y sin descargar summary?event={id} en masa desde la lista
+            val standingsMap = activeSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }
+
+            val hydratedLive = combinedLive.map { target ->
+                val leagueTable = standingsMap[target.leagueSlug].orEmpty()
+                val homeRow = target.homeStanding ?: leagueTable.find {
+                    it.teamId == target.homeTeam.id || it.teamName.equals(target.homeTeam.name, true)
                 }
-                standingsDeferred.awaitAll().toMap()
+                val awayRow = target.awayStanding ?: leagueTable.find {
+                    it.teamId == target.awayTeam.id || it.teamName.equals(target.awayTeam.name, true)
+                }
+                val updatedPred = PoissonPredictionEngine.calculatePrediction(
+                    homeTeam = target.homeTeam,
+                    awayTeam = target.awayTeam,
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    status = target.status,
+                    currentMinute = target.currentMinute,
+                    liveStats = target.stats
+                )
+                target.copy(
+                    homeStanding = homeRow,
+                    awayStanding = awayRow,
+                    prediction = updatedPred
+                )
             }
-
-            val maxSummaryHydration = if (isMetered) 3 else 8
-            val hydratedLive = combinedLive.mapIndexed { idx, match ->
-                async(Dispatchers.IO) {
-                    val liveSummary = if (idx < maxSummaryHydration) {
-                        runCatching {
-                            val slug = match.leagueSlug.takeIf { it != "all" } ?: "all"
-                            val url = "$BASE_SITE_URL/$slug/summary?event=${match.id}"
-                            val body = executeGet(url, forceNetwork = true)
-                                ?: if (slug != "all") executeGet("$BASE_SITE_URL/all/summary?event=${match.id}", forceNetwork = true) else null
-                            if (!body.isNullOrBlank()) {
-                                val table = standingsMap[match.leagueSlug].orEmpty()
-                                parseMatchSummary(body, match.leagueSlug, match.id, table)
-                            } else null
-                        }.getOrNull()
-                    } else null
-
-                    val target = liveSummary ?: match
-                    val leagueTable = standingsMap[target.leagueSlug].orEmpty()
-                    val homeRow = target.homeStanding ?: leagueTable.find {
-                        it.teamId == target.homeTeam.id || it.teamName.equals(target.homeTeam.name, true)
-                    }
-                    val awayRow = target.awayStanding ?: leagueTable.find {
-                        it.teamId == target.awayTeam.id || it.teamName.equals(target.awayTeam.name, true)
-                    }
-                    val updatedPred = PoissonPredictionEngine.calculatePrediction(
-                        homeTeam = target.homeTeam,
-                        awayTeam = target.awayTeam,
-                        homeStanding = homeRow,
-                        awayStanding = awayRow,
-                        status = target.status,
-                        currentMinute = target.currentMinute,
-                        liveStats = target.stats
-                    )
-                    target.copy(
-                        homeStanding = homeRow,
-                        awayStanding = awayRow,
-                        prediction = updatedPred
-                    )
-                }
-            }.awaitAll()
 
             hydratedLive.sortedByDescending { it.currentMinute }
         }
@@ -403,38 +379,60 @@ class FootballRepository {
     }
 
     /**
-     * Carga rápida y dirigida únicamente para un subconjunto de ligas (ligas fijadas en arranque
-     * instantáneo o expansión bajo demanda de una liga secundaria).
+     * Carga rápida y dirigida únicamente para un subconjunto de ligas (Fase 1 arranque < 1 s,
+     * Fase 2 ligas secundarias en segundo plano o auto-refresco solo de ligas con juegos en vivo).
      */
     suspend fun fetchMatchesForLeagueSlugs(
         slugs: List<String>,
-        dateOption: DateFilterOption
+        dateOption: DateFilterOption,
+        fetchStandingsOnline: Boolean = false,
+        includeGlobalAll: Boolean = false
     ): List<FootballMatch> = withContext(Dispatchers.IO) {
         val cleanSlugs = slugs.filter { it.isNotBlank() && it != "all" }.distinct()
-        if (cleanSlugs.isEmpty()) return@withContext emptyList()
+        if (cleanSlugs.isEmpty() && !includeGlobalAll) return@withContext emptyList()
         val dateParams = buildQueryDateParams("all", dateOption)
 
         coroutineScope {
-            val results = cleanSlugs.flatMap { slug ->
+            val specificDeferred = cleanSlugs.flatMap { slug ->
                 dateParams.map { dateParam ->
                     async(Dispatchers.IO) {
                         runCatching { fetchScoreboardForLeague(slug, dateParam) }
                     }
                 }
-            }.awaitAll()
+            }
+            val globalDeferred = if (includeGlobalAll) {
+                dateParams.map { dateParam ->
+                    async(Dispatchers.IO) {
+                        runCatching { fetchScoreboardForLeague("all", dateParam) }
+                    }
+                }
+            } else {
+                emptyList()
+            }
 
-            if (results.all { it.isFailure }) {
-                val firstErr = results.firstNotNullOfOrNull { it.exceptionOrNull() }
+            val specificResults = specificDeferred.awaitAll()
+            val globalResults = globalDeferred.awaitAll()
+            val allResults = specificResults + globalResults
+
+            if (allResults.isNotEmpty() && allResults.all { it.isFailure }) {
+                val firstErr = allResults.firstNotNullOfOrNull { it.exceptionOrNull() }
                 throw firstErr ?: IllegalStateException("No se pudo conectar con el servidor deportivo.")
             }
 
-            val mergedRaw = results.flatMap { it.getOrDefault(emptyList()) }.distinctBy { it.id }
+            // Priorizar metadatos específicos de cada liga sobre el scoreboard global "all"
+            val mergedRaw = (specificResults.flatMap { it.getOrDefault(emptyList()) } +
+                globalResults.flatMap { it.getOrDefault(emptyList()) })
+                .distinctBy { it.id }
             val filtered = filterMatchesForDateOption(mergedRaw, dateOption)
 
             val activeSlugs = filtered.map { it.leagueSlug }.filter { it.isNotBlank() && it != "all" }.distinct()
-            val standingsMap = activeSlugs.map { slug ->
-                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
-            }.awaitAll().toMap()
+            val standingsMap = if (fetchStandingsOnline && !TactiQNetworkClient.isMeteredNetwork()) {
+                activeSlugs.take(12).map { slug ->
+                    async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+                }.awaitAll().toMap()
+            } else {
+                activeSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }
+            }
 
             val enriched = filtered.map { match ->
                 val leagueTable = standingsMap[match.leagueSlug].orEmpty()
