@@ -10,17 +10,24 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Build
 import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.glance.appwidget.updateAll
+import okhttp3.Request
 import com.example.MatchDeepLink
 import com.example.R
 import com.example.data.AmericanFootballRepository
@@ -42,13 +49,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Marcador Fijo en Vivo estilo "Isla Dinámica" / Live Activity (ForegroundService + RemoteViews).
@@ -70,6 +80,8 @@ class LiveMatchDynamicBarService : Service() {
         val awayName: String,
         val homeAbbr: String,
         val awayAbbr: String,
+        val homeLogoUrl: String = "",
+        val awayLogoUrl: String = "",
         val homeScore: Int,
         val awayScore: Int,
         val localTimeDisplay: String,
@@ -80,11 +92,13 @@ class LiveMatchDynamicBarService : Service() {
 
     companion object {
         private const val TAG = "LiveMatchDynamicBar"
-        private const val CHANNEL_ID = "tactiq_dynamic_live_bar_v1"
-        private const val CHANNEL_NAME = "Marcador Fijo en Vivo"
+        private const val LEGACY_CHANNEL_ID = "tactiq_dynamic_live_bar_v1"
+        private const val CHANNEL_ID = "tactiq_dynamic_live_bar_v2"
+        private const val CHANNEL_NAME = "Marcador en Vivo"
         private const val NOTIFICATION_ID = 4301
         private const val POLL_INTERVAL_MS = 12_000L
         private const val AUTO_CLOSE_AFTER_FINAL_MS = 3L * 60L * 1000L
+        private const val CREST_SIZE_PX = 64
 
         const val ACTION_PIN = "com.example.notifications.ACTION_PIN_DYNAMIC_BAR"
         const val ACTION_CLOSE = "com.example.notifications.ACTION_CLOSE_DYNAMIC_BAR"
@@ -100,6 +114,8 @@ class LiveMatchDynamicBarService : Service() {
         private const val EXTRA_AWAY_NAME = "extra_away_name"
         private const val EXTRA_HOME_ABBR = "extra_home_abbr"
         private const val EXTRA_AWAY_ABBR = "extra_away_abbr"
+        private const val EXTRA_HOME_LOGO_URL = "extra_home_logo_url"
+        private const val EXTRA_AWAY_LOGO_URL = "extra_away_logo_url"
         private const val EXTRA_HOME_SCORE = "extra_home_score"
         private const val EXTRA_AWAY_SCORE = "extra_away_score"
         private const val EXTRA_LOCAL_TIME = "extra_local_time"
@@ -111,6 +127,7 @@ class LiveMatchDynamicBarService : Service() {
         val pinnedMatchIdFlow: StateFlow<String?> = _pinnedMatchIdFlow.asStateFlow()
 
         private val manuallyDismissedIds = ConcurrentHashMap.newKeySet<String>()
+        private val crestBitmapCache = ConcurrentHashMap<String, Bitmap>()
 
         fun hasNotificationPermission(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -192,6 +209,8 @@ class LiveMatchDynamicBarService : Service() {
                         match.awayTeam.shortName.take(3).uppercase(Locale.ROOT)
                     }
                 )
+                putExtra(EXTRA_HOME_LOGO_URL, match.homeTeam.logoUrl)
+                putExtra(EXTRA_AWAY_LOGO_URL, match.awayTeam.logoUrl)
                 putExtra(EXTRA_HOME_SCORE, match.homeTeam.score ?: 0)
                 putExtra(EXTRA_AWAY_SCORE, match.awayTeam.score ?: 0)
                 putExtra(EXTRA_LOCAL_TIME, match.localTimeDisplay)
@@ -285,8 +304,95 @@ class LiveMatchDynamicBarService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
 
+        // Descargar los escudos de ambos equipos de inmediato para mostrarlos cuanto antes
+        prefetchCrestsAndRefresh(incoming)
         startLivePollingLoop(incoming.matchId)
         return START_STICKY
+    }
+
+    private fun prefetchCrestsAndRefresh(snapshot: DynamicBarSnapshot) {
+        if (snapshot.homeLogoUrl.isBlank() && snapshot.awayLogoUrl.isBlank()) return
+        serviceScope.launch {
+            val loadedAny = ensureCrestsLoaded(snapshot.homeLogoUrl, snapshot.awayLogoUrl)
+            if (loadedAny) {
+                val active = currentSnapshot ?: return@launch
+                if (active.matchId != snapshot.matchId) return@launch
+                val notif = buildNotification(
+                    snapshot = active,
+                    pulseOn = pulsePhase,
+                    remainingFinalMin = computeRemainingFinalMinutes()
+                )
+                runCatching {
+                    NotificationManagerCompat.from(this@LiveMatchDynamicBarService)
+                        .notify(NOTIFICATION_ID, notif)
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureCrestsLoaded(homeUrl: String, awayUrl: String): Boolean = coroutineScope {
+        val homeDef = async(Dispatchers.IO) {
+            if (homeUrl.isNotBlank() && !crestBitmapCache.containsKey(homeUrl)) {
+                fetchScaledCrestBitmap(homeUrl) != null
+            } else {
+                false
+            }
+        }
+        val awayDef = async(Dispatchers.IO) {
+            if (awayUrl.isNotBlank() && !crestBitmapCache.containsKey(awayUrl)) {
+                fetchScaledCrestBitmap(awayUrl) != null
+            } else {
+                false
+            }
+        }
+        val homeLoaded = homeDef.await()
+        val awayLoaded = awayDef.await()
+        homeLoaded || awayLoaded
+    }
+
+    private suspend fun fetchScaledCrestBitmap(logoUrl: String): Bitmap? = withContext(Dispatchers.IO) {
+        val cleanUrl = logoUrl.trim()
+        if (cleanUrl.isBlank()) return@withContext null
+        crestBitmapCache[cleanUrl]?.let { return@withContext it }
+
+        runCatching {
+            val request = Request.Builder()
+                .url(cleanUrl)
+                .get()
+                .build()
+            TactiQNetworkClient.imageClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val bytes = response.body?.bytes() ?: return@use null
+                if (bytes.isEmpty()) return@use null
+                val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+                val scaled = scaleBitmapToSquare(raw, CREST_SIZE_PX)
+                if (scaled !== raw) {
+                    raw.recycle()
+                }
+                if (crestBitmapCache.size > 40) {
+                    crestBitmapCache.clear()
+                }
+                crestBitmapCache[cleanUrl] = scaled
+                scaled
+            }
+        }.onFailure { err ->
+            Log.d(TAG, "No se pudo descargar escudo $cleanUrl: ${err.message}")
+        }.getOrNull()
+    }
+
+    private fun scaleBitmapToSquare(source: Bitmap, targetSizePx: Int): Bitmap {
+        val output = Bitmap.createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val srcW = source.width.coerceAtLeast(1).toFloat()
+        val srcH = source.height.coerceAtLeast(1).toFloat()
+        val scale = minOf(targetSizePx / srcW, targetSizePx / srcH)
+        val dstW = srcW * scale
+        val dstH = srcH * scale
+        val left = (targetSizePx - dstW) / 2f
+        val top = (targetSizePx - dstH) / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(source, null, RectF(left, top, left + dstW, top + dstH), paint)
+        return output
     }
 
     private fun startLivePollingLoop(matchId: String) {
@@ -347,6 +453,8 @@ class LiveMatchDynamicBarService : Service() {
                         awayName = fresh.awayTeam.shortName.ifBlank { snap.awayName },
                         homeAbbr = fresh.homeTeam.abbreviation.ifBlank { snap.homeAbbr },
                         awayAbbr = fresh.awayTeam.abbreviation.ifBlank { snap.awayAbbr },
+                        homeLogoUrl = fresh.homeTeam.logoUrl.ifBlank { snap.homeLogoUrl },
+                        awayLogoUrl = fresh.awayTeam.logoUrl.ifBlank { snap.awayLogoUrl },
                         homeScore = newHome,
                         awayScore = newAway,
                         localTimeDisplay = fresh.localTimeDisplay.ifBlank { snap.localTimeDisplay },
@@ -378,6 +486,7 @@ class LiveMatchDynamicBarService : Service() {
                 }
 
                 val latestSnap = currentSnapshot ?: break
+                ensureCrestsLoaded(latestSnap.homeLogoUrl, latestSnap.awayLogoUrl)
                 val notif = buildNotification(
                     snapshot = latestSnap,
                     pulseOn = pulsePhase,
@@ -424,12 +533,13 @@ class LiveMatchDynamicBarService : Service() {
     private fun ensureChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_DEFAULT
+                NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Muestra un marcador oscuro fijo en la barra y pantalla de bloqueo mientras sigues un partido."
+                description = "Muestra el marcador fijo en vivo de TactiQ AI de forma silenciosa en la barra y pantalla de bloqueo."
                 setSound(null, null)
                 enableVibration(false)
                 enableLights(false)
@@ -508,16 +618,31 @@ class LiveMatchDynamicBarService : Service() {
             else -> "TactiQ AI · ${snapshot.statusDetail.ifBlank { "Actualizando cada 12s" }}"
         }
 
+        val homeCrest = snapshot.homeLogoUrl.takeIf { it.isNotBlank() }?.let { crestBitmapCache[it] }
+        val awayCrest = snapshot.awayLogoUrl.takeIf { it.isNotBlank() }?.let { crestBitmapCache[it] }
+
         val compactViews = RemoteViews(packageName, R.layout.notification_live_bar_compact).apply {
             setTextViewText(R.id.live_bar_status_badge, badgeText)
             setTextColor(R.id.live_bar_status_badge, badgeColor)
             setInt(R.id.live_bar_status_badge, "setBackgroundResource", badgeBgRes)
             setTextViewText(R.id.live_bar_home_name, snapshot.homeName)
+            if (homeCrest != null) {
+                setImageViewBitmap(R.id.live_bar_home_crest, homeCrest)
+                setViewVisibility(R.id.live_bar_home_crest, View.VISIBLE)
+            } else {
+                setViewVisibility(R.id.live_bar_home_crest, View.GONE)
+            }
             setTextViewText(R.id.live_bar_score_text, scoreDisplay)
             setTextColor(
                 R.id.live_bar_score_text,
                 if (snapshot.status == MatchStatus.PRE) 0xFF00B0FF.toInt() else 0xFF00E676.toInt()
             )
+            if (awayCrest != null) {
+                setImageViewBitmap(R.id.live_bar_away_crest, awayCrest)
+                setViewVisibility(R.id.live_bar_away_crest, View.VISIBLE)
+            } else {
+                setViewVisibility(R.id.live_bar_away_crest, View.GONE)
+            }
             setTextViewText(R.id.live_bar_away_name, snapshot.awayName)
             setOnClickPendingIntent(R.id.live_bar_close_btn, closePendingIntent)
         }
@@ -532,6 +657,12 @@ class LiveMatchDynamicBarService : Service() {
                 snapshot.leagueName
             }
             setTextViewText(R.id.live_bar_exp_league, leagueLabel)
+            if (homeCrest != null) {
+                setImageViewBitmap(R.id.live_bar_exp_home_crest, homeCrest)
+                setViewVisibility(R.id.live_bar_exp_home_crest, View.VISIBLE)
+            } else {
+                setViewVisibility(R.id.live_bar_exp_home_crest, View.GONE)
+            }
             setTextViewText(R.id.live_bar_exp_home_abbr, snapshot.homeAbbr)
             setTextViewText(R.id.live_bar_exp_home_name, snapshot.homeName)
             setTextViewText(R.id.live_bar_exp_score, scoreDisplay)
@@ -539,6 +670,12 @@ class LiveMatchDynamicBarService : Service() {
                 R.id.live_bar_exp_score,
                 if (snapshot.status == MatchStatus.LIVE) 0xFF00E676.toInt() else 0xFFFFFFFF.toInt()
             )
+            if (awayCrest != null) {
+                setImageViewBitmap(R.id.live_bar_exp_away_crest, awayCrest)
+                setViewVisibility(R.id.live_bar_exp_away_crest, View.VISIBLE)
+            } else {
+                setViewVisibility(R.id.live_bar_exp_away_crest, View.GONE)
+            }
             setTextViewText(R.id.live_bar_exp_away_abbr, snapshot.awayAbbr)
             setTextViewText(R.id.live_bar_exp_away_name, snapshot.awayName)
             setTextViewText(R.id.live_bar_exp_footer, footerText)
@@ -551,7 +688,7 @@ class LiveMatchDynamicBarService : Service() {
 
         val fallbackTitle = "${snapshot.homeName} $scoreDisplay ${snapshot.awayName}"
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_tactiq_ball)
             .setContentTitle(fallbackTitle)
             .setContentText("$badgeText · $footerText")
             .setOngoing(true)
@@ -560,7 +697,7 @@ class LiveMatchDynamicBarService : Service() {
             .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCustomContentView(compactViews)
             .setCustomBigContentView(expandedViews)
             .setContentIntent(openPendingIntent)
@@ -591,6 +728,8 @@ class LiveMatchDynamicBarService : Service() {
             awayName = intent.getStringExtra(EXTRA_AWAY_NAME).orEmpty().ifBlank { "Visita" },
             homeAbbr = intent.getStringExtra(EXTRA_HOME_ABBR).orEmpty().ifBlank { "LOC" },
             awayAbbr = intent.getStringExtra(EXTRA_AWAY_ABBR).orEmpty().ifBlank { "VIS" },
+            homeLogoUrl = intent.getStringExtra(EXTRA_HOME_LOGO_URL).orEmpty(),
+            awayLogoUrl = intent.getStringExtra(EXTRA_AWAY_LOGO_URL).orEmpty(),
             homeScore = intent.getIntExtra(EXTRA_HOME_SCORE, 0),
             awayScore = intent.getIntExtra(EXTRA_AWAY_SCORE, 0),
             localTimeDisplay = intent.getStringExtra(EXTRA_LOCAL_TIME).orEmpty(),

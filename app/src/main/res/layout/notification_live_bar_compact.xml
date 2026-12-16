@@ -6,7 +6,7 @@
     android:background="@drawable/bg_live_bar_surface"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="12dp"
+    android:paddingStart="10dp"
     android:paddingTop="8dp"
     android:paddingEnd="8dp"
     android:paddingBottom="8dp">
@@ -18,9 +18,9 @@
         android:background="@drawable/bg_live_bar_badge_live"
         android:ellipsize="end"
         android:maxLines="1"
-        android:paddingStart="7dp"
+        android:paddingStart="6dp"
         android:paddingTop="3dp"
-        android:paddingEnd="7dp"
+        android:paddingEnd="6dp"
         android:paddingBottom="3dp"
         android:text="🔴 68'"
         android:textColor="#FF6B81"
@@ -31,31 +31,49 @@
         android:id="@+id/live_bar_home_name"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
+        android:layout_marginStart="6dp"
         android:layout_weight="1"
         android:ellipsize="end"
         android:gravity="end"
         android:maxLines="1"
         android:text="Local"
         android:textColor="#F4F8FC"
-        android:textSize="13sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
+
+    <ImageView
+        android:id="@+id/live_bar_home_crest"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginStart="5dp"
+        android:contentDescription="@string/live_bar_home_crest_desc"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/live_bar_score_text"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
-        android:layout_marginEnd="8dp"
+        android:layout_marginStart="6dp"
+        android:layout_marginEnd="6dp"
         android:background="@drawable/bg_live_bar_score_pill"
-        android:paddingStart="10dp"
+        android:paddingStart="9dp"
         android:paddingTop="3dp"
-        android:paddingEnd="10dp"
+        android:paddingEnd="9dp"
         android:paddingBottom="3dp"
         android:text="0 - 0"
         android:textColor="#00E676"
-        android:textSize="16sp"
+        android:textSize="15sp"
         android:textStyle="bold" />
+
+    <ImageView
+        android:id="@+id/live_bar_away_crest"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginEnd="5dp"
+        android:contentDescription="@string/live_bar_away_crest_desc"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/live_bar_away_name"
@@ -68,7 +86,7 @@
         android:maxLines="1"
         android:text="Visita"
         android:textColor="#F4F8FC"
-        android:textSize="13sp"
+        android:textSize="12sp"
         android:textStyle="bold" />
 
     <TextView

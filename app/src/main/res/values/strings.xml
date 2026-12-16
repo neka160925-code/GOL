@@ -14,4 +14,6 @@
     <string name="live_bar_pin">Fijar en Barra</string>
     <string name="live_bar_pinned">Fijado en Barra</string>
     <string name="live_bar_close">Cerrar</string>
+    <string name="live_bar_home_crest_desc">Escudo del equipo local</string>
+    <string name="live_bar_away_crest_desc">Escudo del equipo visitante</string>
 </resources>

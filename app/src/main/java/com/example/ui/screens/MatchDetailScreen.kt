@@ -383,25 +383,45 @@ fun MatchDetailScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (match?.status == MatchStatus.LIVE) {
+                    if (uiState.isRetryingNetwork) {
+                        Text(
+                            text = if (uiState.lastUpdatedText.isNotBlank()) {
+                                "Reintentando red... • Últ. ${uiState.lastUpdatedText}"
+                            } else {
+                                "Reintentando red..."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (match?.status == MatchStatus.LIVE) {
                         val pollSec = (livePollIntervalMs / 1_000L).coerceIn(8L, 15L)
                         val netTag = if (isOnWifi) "Wi-Fi" else "Datos"
+                        val timeSuffix = uiState.lastUpdatedText.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                         Text(
-                            text = "En vivo cada ${pollSec}s ($netTag) • ${uiState.lastUpdatedText}",
+                            text = "En vivo cada ${pollSec}s ($netTag)$timeSuffix",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TurfEmerald
+                            color = TurfEmerald,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     } else if (match?.isInPreMatchLineupWindow() == true) {
+                        val timeSuffix = uiState.lastUpdatedText.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
                         Text(
-                            text = "Alineaciones cada 60s • ${uiState.lastUpdatedText}",
+                            text = "Alineaciones cada 60s$timeSuffix",
                             style = MaterialTheme.typography.labelSmall,
-                            color = TacticalCyan
+                            color = TacticalCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     } else if (uiState.lastUpdatedText.isNotBlank()) {
                         Text(
                             text = "Actualizado ${uiState.lastUpdatedText}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

@@ -997,8 +997,10 @@ class AmericanFootballRepository {
                 append(groupQuery)
             }
         }
-        val body = executeGet(url, forceNetwork = true) ?: return emptyList()
-        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val body = executeGet(url, forceNetwork = true)
+            ?: throw java.io.IOException("Respuesta HTTP distinta de 200 para $leagueSlug")
+        val root = runCatching { JSONObject(body) }.getOrNull()
+            ?: throw java.io.IOException("Respuesta JSON inválida para $leagueSlug")
         val events = root.optJSONArray("events") ?: return emptyList()
         val leagueName = SupportedLeagues.bySlug(leagueSlug).name
 
@@ -1037,7 +1039,7 @@ class AmericanFootballRepository {
                 serverClockOffsetMs = serverDate.time - System.currentTimeMillis()
                 hasServerClockOffset = true
             }
-            if (!response.isSuccessful) {
+            if (response.code != 200) {
                 Log.w(TAG, "HTTP ${response.code} for $targetUrl")
                 return null
             }

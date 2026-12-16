@@ -1892,8 +1892,10 @@ class FootballRepository {
     private fun fetchScoreboardForLeague(leagueSlug: String, dateRangeParam: String?): List<FootballMatch> {
         val effectiveDate = dateRangeParam?.takeIf { it.isNotBlank() } ?: espnYyyyMmDdOffset(0)
         val url = "$BASE_SITE_URL/$leagueSlug/scoreboard?dates=$effectiveDate"
-        val body = executeGet(url, forceNetwork = true) ?: return emptyList()
-        val root = runCatching { JSONObject(body) }.getOrNull() ?: return emptyList()
+        val body = executeGet(url, forceNetwork = true)
+            ?: throw java.io.IOException("Respuesta HTTP distinta de 200 para $leagueSlug")
+        val root = runCatching { JSONObject(body) }.getOrNull()
+            ?: throw java.io.IOException("Respuesta JSON inválida para $leagueSlug")
 
         val events = root.optJSONArray("events") ?: return emptyList()
         val leagueName = root.optJSONArray("leagues")
@@ -3997,7 +3999,7 @@ class FootballRepository {
                 serverClockOffsetMs = serverDate.time - System.currentTimeMillis()
                 hasServerClockOffset = true
             }
-            if (!response.isSuccessful) {
+            if (response.code != 200) {
                 Log.w(TAG, "HTTP ${response.code} for $targetUrl")
                 return null
             }

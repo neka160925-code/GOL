@@ -444,13 +444,27 @@ fun MatchesScreen(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (uiState.lastUpdatedText.isNotBlank()) {
+                    if (uiState.isRetryingNetwork) {
+                        Text(
+                            text = if (uiState.lastUpdatedText.isNotBlank()) {
+                                "Reintentando red... • Últ. ${uiState.lastUpdatedText}"
+                            } else {
+                                "Reintentando red..."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("matches_network_retrying_label")
+                        )
+                    } else if (uiState.lastUpdatedText.isNotBlank()) {
                         Text(
                             text = "Actualizado ${uiState.lastUpdatedText}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("matches_last_updated_label")
                         )
                     }
                 }

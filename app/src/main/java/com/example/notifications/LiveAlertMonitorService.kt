@@ -357,7 +357,7 @@ class LiveAlertMonitorService : Service() {
         )
 
         NotificationCompat.Builder(this, MatchAlertNotifier.MONITOR_CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_tactiq_ball)
             .setContentTitle("TactiQ AI • Alertas Activas")
             .setContentText("Siguiendo partidos favoritos en vivo")
             .setOngoing(true)

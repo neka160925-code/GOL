@@ -156,6 +156,10 @@ fun LiveMatchesScreen(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = when {
+                        uiState.isRetryingNetwork && uiState.lastUpdatedText.isNotBlank() ->
+                            "Reintentando red... • Últ. ${uiState.lastUpdatedText}"
+                        uiState.isRetryingNetwork ->
+                            "Reintentando red..."
                         hasLiveNow && uiState.lastUpdatedText.isNotBlank() ->
                             "Auto-refresco (${pollSeconds}s • $networkLabel) • ${uiState.lastUpdatedText}"
                         hasLiveNow ->
@@ -166,7 +170,7 @@ fun LiveMatchesScreen(
                             "Sin juegos en vivo • Actualización manual"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (uiState.isRetryingNetwork) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
