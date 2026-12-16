@@ -75,6 +75,7 @@ import com.example.update.ApkDownloadProgress
 import com.example.update.ApkDownloadStage
 import com.example.update.ApkInstallLaunchResult
 import com.example.update.ApkUpdateInstaller
+import com.example.update.ExistingDownloadInspection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -97,6 +98,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class MatchStatusFilter(val label: String) {
     ALL("Todos"),
@@ -170,6 +172,7 @@ data class AppUpdateUiState(
     val lastDownloadedTag: String = "",
     val availableUpdate: GitHubAppUpdateInfo? = null,
     val downloadProgress: ApkDownloadProgress = ApkDownloadProgress(),
+    val isDownloading: Boolean = false,
     val isDialogVisible: Boolean = false,
     val isChecking: Boolean = false,
     val statusMessage: String = ""
@@ -651,6 +654,7 @@ class FootballViewModel(
     private val liveCardTacticalJobs = mutableMapOf<String, Job>()
     private var instantAlertsJob: Job? = null
     private var apkDownloadJob: Job? = null
+    private val isUpdateDownloadLocked = AtomicBoolean(false)
     private var quickPreviewJob: Job? = null
     private var secondaryLeaguesLoadJob: Job? = null
     private var adjacentDaysPreloadJob: Job? = null
@@ -929,11 +933,10 @@ class FootballViewModel(
             appUpdatePrefsRepository.syncInstalledVersion(BuildConfig.VERSION_NAME)
             appUpdatePrefsRepository.prefsFlow.collect { updPrefs ->
                 val effectiveRepo = resolveEffectiveGithubRepo(updPrefs)
-                val effectiveInstalled = updPrefs.installedVersionName.ifBlank { BuildConfig.VERSION_NAME }
                 _appUpdateState.update {
                     it.copy(
                         configuredRepo = effectiveRepo,
-                        installedVersion = effectiveInstalled,
+                        installedVersion = BuildConfig.VERSION_NAME,
                         lastDownloadedTag = updPrefs.lastDownloadedTag
                     )
                 }
@@ -1092,9 +1095,9 @@ class FootballViewModel(
 
     fun checkForAppUpdate(silent: Boolean = false) {
         launchSafe {
-            val installedInDataStore = appUpdatePrefsRepository.syncInstalledVersion(BuildConfig.VERSION_NAME)
+            val effectiveInstalled = BuildConfig.VERSION_NAME.trim()
+            appUpdatePrefsRepository.syncInstalledVersion(effectiveInstalled)
             val prefs = appUpdatePrefsRepository.getSnapshot()
-            val effectiveInstalled = prefs.installedVersionName.ifBlank { installedInDataStore }
             val repo = resolveEffectiveGithubRepo(prefs)
             if (repo.isBlank()) {
                 if (!silent) {
@@ -1118,29 +1121,109 @@ class FootballViewModel(
                 )
             ) {
                 is UpdateCheckOutcome.UpdateAvailable -> {
-                    _appUpdateState.update { current ->
-                        val sameTag = current.availableUpdate?.tagName == outcome.info.tagName
-                        current.copy(
-                            configuredRepo = repo,
-                            installedVersion = effectiveInstalled,
-                            lastDownloadedTag = prefs.lastDownloadedTag,
-                            availableUpdate = outcome.info,
-                            downloadProgress = if (sameTag) current.downloadProgress else ApkDownloadProgress(),
-                            isDialogVisible = true,
-                            isChecking = false,
-                            statusMessage = "Nueva versión disponible: ${outcome.info.tagName}"
+                    if (!GitHubUpdateRepository.isStrictlyNewerVersion(outcome.info.tagName, effectiveInstalled)) {
+                        if (!silent) {
+                            _appUpdateState.update {
+                                it.copy(
+                                    installedVersion = effectiveInstalled,
+                                    isChecking = false,
+                                    isDialogVisible = false,
+                                    statusMessage = "Ya estás al día (${outcome.info.tagName})."
+                                )
+                            }
+                        }
+                        return@launchSafe
+                    }
+
+                    val existingState = withContext(Dispatchers.IO) {
+                        apkUpdateInstaller.inspectExistingDownload(
+                            updateInfo = outcome.info,
+                            savedDownloadId = prefs.activeDownloadId,
+                            savedDownloadTag = prefs.activeDownloadTag.ifBlank { prefs.lastDownloadedTag },
+                            savedApkPath = prefs.downloadedApkPath
                         )
+                    }
+
+                    when (existingState) {
+                        is ExistingDownloadInspection.InProgress -> {
+                            _appUpdateState.update { current ->
+                                current.copy(
+                                    configuredRepo = repo,
+                                    installedVersion = effectiveInstalled,
+                                    lastDownloadedTag = prefs.lastDownloadedTag,
+                                    availableUpdate = outcome.info,
+                                    isDownloading = true,
+                                    downloadProgress = ApkDownloadProgress(
+                                        stage = ApkDownloadStage.DOWNLOADING,
+                                        downloadId = existingState.downloadId,
+                                        totalBytes = outcome.info.apkSizeBytes.coerceAtLeast(0L)
+                                    ),
+                                    isDialogVisible = true,
+                                    isChecking = false,
+                                    statusMessage = "Descarga en curso para ${outcome.info.tagName}..."
+                                )
+                            }
+                            attachToExistingUpdateDownload(existingState.downloadId, outcome.info)
+                        }
+                        is ExistingDownloadInspection.AlreadyDownloaded -> {
+                            val fileSize = existingState.apkFile.length()
+                            appUpdatePrefsRepository.saveCompletedDownload(
+                                tagName = outcome.info.tagName,
+                                apkPath = existingState.apkFile.absolutePath
+                            )
+                            _appUpdateState.update { current ->
+                                current.copy(
+                                    configuredRepo = repo,
+                                    installedVersion = effectiveInstalled,
+                                    lastDownloadedTag = outcome.info.tagName,
+                                    availableUpdate = outcome.info,
+                                    isDownloading = false,
+                                    downloadProgress = ApkDownloadProgress(
+                                        stage = ApkDownloadStage.READY_TO_INSTALL,
+                                        progressFraction = 1f,
+                                        downloadedBytes = fileSize,
+                                        totalBytes = fileSize,
+                                        localFilePath = existingState.apkFile.absolutePath
+                                    ),
+                                    isDialogVisible = true,
+                                    isChecking = false,
+                                    statusMessage = "APK ${outcome.info.tagName} ya descargado y listo para instalar."
+                                )
+                            }
+                        }
+                        ExistingDownloadInspection.None -> {
+                            if (prefs.activeDownloadId > 0L) {
+                                appUpdatePrefsRepository.clearActiveDownload()
+                            }
+                            _appUpdateState.update { current ->
+                                val sameTag = current.availableUpdate?.tagName == outcome.info.tagName
+                                val keepProgress = sameTag && current.isDownloading
+                                current.copy(
+                                    configuredRepo = repo,
+                                    installedVersion = effectiveInstalled,
+                                    lastDownloadedTag = prefs.lastDownloadedTag,
+                                    availableUpdate = outcome.info,
+                                    isDownloading = keepProgress,
+                                    downloadProgress = if (keepProgress) current.downloadProgress else ApkDownloadProgress(),
+                                    isDialogVisible = true,
+                                    isChecking = false,
+                                    statusMessage = "Nueva versión disponible: ${outcome.info.tagName}"
+                                )
+                            }
+                        }
                     }
                 }
                 is UpdateCheckOutcome.UpToDate -> {
-                    if (!silent) {
-                        _appUpdateState.update {
-                            it.copy(
-                                installedVersion = effectiveInstalled,
-                                isChecking = false,
-                                statusMessage = "Ya estás al día (${outcome.latestTag})."
-                            )
-                        }
+                    if (prefs.activeDownloadId > 0L) {
+                        appUpdatePrefsRepository.clearActiveDownload()
+                    }
+                    _appUpdateState.update {
+                        it.copy(
+                            installedVersion = effectiveInstalled,
+                            isChecking = false,
+                            isDialogVisible = false,
+                            statusMessage = if (!silent) "Ya estás al día (${outcome.latestTag})." else it.statusMessage
+                        )
                     }
                 }
                 is UpdateCheckOutcome.NotConfigured -> {
@@ -1180,41 +1263,163 @@ class FootballViewModel(
         _appUpdateState.update { it.copy(isDialogVisible = false) }
     }
 
-    fun startInAppUpdateDownload() {
-        val updateInfo = _appUpdateState.value.availableUpdate ?: return
-        if (_appUpdateState.value.downloadProgress.stage == ApkDownloadStage.DOWNLOADING) return
+    /**
+     * Observa únicamente una descarga ya activa en DownloadManager (sin volver a llamar a enqueue).
+     */
+    private fun attachToExistingUpdateDownload(downloadId: Long, updateInfo: GitHubAppUpdateInfo) {
+        if (apkDownloadJob?.isActive == true) return
+        if (!isUpdateDownloadLocked.compareAndSet(false, true)) return
 
-        apkDownloadJob?.cancel()
         apkDownloadJob = launchSafe {
-            apkUpdateInstaller.startDownload(updateInfo).collect { progress ->
-                _appUpdateState.update {
-                    it.copy(
-                        downloadProgress = progress,
-                        statusMessage = when (progress.stage) {
-                            ApkDownloadStage.DOWNLOADING -> "Descargando ${updateInfo.tagName} (${progress.percentInt}%)..."
-                            ApkDownloadStage.READY_TO_INSTALL -> "Descarga lista para instalar (${updateInfo.tagName})."
-                            ApkDownloadStage.FAILED -> progress.errorMessage
-                            else -> it.statusMessage
-                        }
-                    )
+            try {
+                appUpdatePrefsRepository.saveActiveDownload(updateInfo.tagName, downloadId)
+                apkUpdateInstaller.observeExistingDownload(downloadId, updateInfo).collect { progress ->
+                    handleApkDownloadProgress(updateInfo, progress)
                 }
-                if (progress.stage == ApkDownloadStage.READY_TO_INSTALL) {
-                    appUpdatePrefsRepository.saveLastDownloadedTag(updateInfo.tagName)
-                    launchInstallerAndUpdateState(progress.localFilePath, updateInfo.tagName)
+            } finally {
+                isUpdateDownloadLocked.set(false)
+                _appUpdateState.update { current ->
+                    if (current.downloadProgress.stage == ApkDownloadStage.DOWNLOADING) {
+                        current.copy(isDownloading = false)
+                    } else {
+                        current
+                    }
                 }
             }
         }
     }
 
-    fun retryInstallDownloadedApk() {
-        val state = _appUpdateState.value
-        val filePath = state.downloadProgress.localFilePath
-        val tag = state.availableUpdate?.tagName.orEmpty()
-        if (filePath.isBlank()) {
-            startInAppUpdateDownload()
+    /**
+     * Se dispara ÚNICAMENTE cuando el usuario pulsa explícitamente "Actualizar Ahora".
+     * Aplica candado atómico en memoria + persistencia en DataStore + verificación en DownloadManager y disco.
+     */
+    fun startInAppUpdateDownload() {
+        val updateInfo = _appUpdateState.value.availableUpdate ?: return
+        if (!GitHubUpdateRepository.isStrictlyNewerVersion(updateInfo.tagName, BuildConfig.VERSION_NAME)) {
+            _appUpdateState.update {
+                it.copy(
+                    isDownloading = false,
+                    isDialogVisible = false,
+                    statusMessage = "Ya tienes instalada esta versión (v${BuildConfig.VERSION_NAME})."
+                )
+            }
             return
         }
-        launchInstallerAndUpdateState(filePath, tag)
+        if (_appUpdateState.value.isDownloading ||
+            _appUpdateState.value.downloadProgress.stage == ApkDownloadStage.DOWNLOADING ||
+            apkDownloadJob?.isActive == true
+        ) {
+            return
+        }
+        if (!isUpdateDownloadLocked.compareAndSet(false, true)) return
+
+        // Bloquear inmediatamente el botón antes de lanzar la corrutina
+        _appUpdateState.update {
+            it.copy(
+                isDownloading = true,
+                downloadProgress = it.downloadProgress.copy(
+                    stage = ApkDownloadStage.DOWNLOADING,
+                    errorMessage = ""
+                ),
+                statusMessage = "Verificando descarga de ${updateInfo.tagName}..."
+            )
+        }
+
+        apkDownloadJob = launchSafe {
+            try {
+                val prefs = appUpdatePrefsRepository.getSnapshot()
+                apkUpdateInstaller.startDownload(
+                    updateInfo = updateInfo,
+                    savedDownloadId = prefs.activeDownloadId,
+                    savedDownloadTag = prefs.activeDownloadTag.ifBlank { prefs.lastDownloadedTag },
+                    savedApkPath = prefs.downloadedApkPath,
+                    onDownloadEnqueued = { downloadId ->
+                        appUpdatePrefsRepository.saveActiveDownload(updateInfo.tagName, downloadId)
+                    }
+                ).collect { progress ->
+                    handleApkDownloadProgress(updateInfo, progress)
+                }
+            } finally {
+                isUpdateDownloadLocked.set(false)
+                _appUpdateState.update { current ->
+                    if (current.downloadProgress.stage != ApkDownloadStage.DOWNLOADING && current.isDownloading) {
+                        current.copy(isDownloading = false)
+                    } else if (current.downloadProgress.stage == ApkDownloadStage.DOWNLOADING) {
+                        current.copy(isDownloading = false)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun handleApkDownloadProgress(
+        updateInfo: GitHubAppUpdateInfo,
+        progress: ApkDownloadProgress
+    ) {
+        val stillDownloading = progress.stage == ApkDownloadStage.DOWNLOADING
+        _appUpdateState.update {
+            it.copy(
+                isDownloading = stillDownloading,
+                downloadProgress = progress,
+                statusMessage = when (progress.stage) {
+                    ApkDownloadStage.DOWNLOADING -> "Descargando ${updateInfo.tagName} (${progress.percentInt}%)..."
+                    ApkDownloadStage.READY_TO_INSTALL -> "Descarga lista para instalar (${updateInfo.tagName})."
+                    ApkDownloadStage.FAILED -> progress.errorMessage
+                    else -> it.statusMessage
+                }
+            )
+        }
+        when (progress.stage) {
+            ApkDownloadStage.READY_TO_INSTALL -> {
+                appUpdatePrefsRepository.saveCompletedDownload(
+                    tagName = updateInfo.tagName,
+                    apkPath = progress.localFilePath
+                )
+                launchInstallerAndUpdateState(progress.localFilePath, updateInfo.tagName)
+            }
+            ApkDownloadStage.FAILED -> {
+                appUpdatePrefsRepository.clearActiveDownload()
+            }
+            else -> Unit
+        }
+    }
+
+    fun retryInstallDownloadedApk() {
+        val state = _appUpdateState.value
+        val updateInfo = state.availableUpdate
+        val tag = updateInfo?.tagName.orEmpty()
+        val filePath = state.downloadProgress.localFilePath
+        if (filePath.isNotBlank()) {
+            launchInstallerAndUpdateState(filePath, tag)
+            return
+        }
+        if (updateInfo == null) return
+        launchSafe {
+            val prefs = appUpdatePrefsRepository.getSnapshot()
+            val existingFile = withContext(Dispatchers.IO) {
+                apkUpdateInstaller.findExistingDownloadedApk(
+                    updateInfo = updateInfo,
+                    savedDownloadId = prefs.activeDownloadId,
+                    savedDownloadTag = prefs.activeDownloadTag.ifBlank { prefs.lastDownloadedTag },
+                    savedApkPath = prefs.downloadedApkPath
+                )
+            }
+            if (existingFile != null) {
+                launchInstallerAndUpdateState(existingFile.absolutePath, tag)
+            } else {
+                _appUpdateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        downloadProgress = ApkDownloadProgress(
+                            stage = ApkDownloadStage.FAILED,
+                            errorMessage = "El archivo APK no se encontró. Pulsa 'Actualizar Ahora' para descargarlo."
+                        )
+                    )
+                }
+            }
+        }
     }
 
     private fun launchInstallerAndUpdateState(apkFilePath: String, tagName: String) {
@@ -1222,6 +1427,7 @@ class FootballViewModel(
             ApkInstallLaunchResult.LAUNCHED -> {
                 _appUpdateState.update {
                     it.copy(
+                        isDownloading = false,
                         lastDownloadedTag = tagName.ifBlank { it.lastDownloadedTag },
                         statusMessage = "Instalador nativo abierto para $tagName."
                     )
@@ -1230,6 +1436,7 @@ class FootballViewModel(
             ApkInstallLaunchResult.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
                 _appUpdateState.update {
                     it.copy(
+                        isDownloading = false,
                         downloadProgress = it.downloadProgress.copy(
                             stage = ApkDownloadStage.PERMISSION_REQUIRED
                         ),
@@ -1240,6 +1447,7 @@ class FootballViewModel(
             ApkInstallLaunchResult.FILE_MISSING -> {
                 _appUpdateState.update {
                     it.copy(
+                        isDownloading = false,
                         downloadProgress = ApkDownloadProgress(
                             stage = ApkDownloadStage.FAILED,
                             errorMessage = "El archivo APK descargado no se encontró. Pulsa 'Actualizar Ahora' para reintentar."
@@ -1250,6 +1458,7 @@ class FootballViewModel(
             ApkInstallLaunchResult.FAILED -> {
                 _appUpdateState.update {
                     it.copy(
+                        isDownloading = false,
                         downloadProgress = it.downloadProgress.copy(
                             stage = ApkDownloadStage.FAILED,
                             errorMessage = "No se pudo abrir el instalador nativo. Usa 'Abrir descarga en navegador'."
@@ -1264,12 +1473,16 @@ class FootballViewModel(
         if (isForegroundResumed == resumed) return
         isForegroundResumed = resumed
         if (resumed) {
-            val dl = _appUpdateState.value.downloadProgress
+            val state = _appUpdateState.value
+            val dl = state.downloadProgress
             if (dl.stage == ApkDownloadStage.PERMISSION_REQUIRED &&
                 dl.localFilePath.isNotBlank() &&
                 apkUpdateInstaller.canRequestPackageInstalls()
             ) {
-                retryInstallDownloadedApk()
+                launchInstallerAndUpdateState(
+                    apkFilePath = dl.localFilePath,
+                    tagName = state.availableUpdate?.tagName.orEmpty()
+                )
             }
         }
         evaluatePollingState()

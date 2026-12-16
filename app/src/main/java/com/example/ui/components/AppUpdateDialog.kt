@@ -67,15 +67,18 @@ fun AppUpdateDialog(
     updateInfo: GitHubAppUpdateInfo,
     installedVersion: String,
     downloadProgress: ApkDownloadProgress = ApkDownloadProgress(),
+    isDownloading: Boolean = false,
     onUpdateNowClick: () -> Unit,
     onInstallDownloadedClick: () -> Unit,
     onOpenInBrowserClick: () -> Unit,
     onDismissClick: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    val isDownloading = downloadProgress.stage == ApkDownloadStage.DOWNLOADING
-    val isReadyOrNeedsPerm = downloadProgress.stage == ApkDownloadStage.READY_TO_INSTALL ||
-        downloadProgress.stage == ApkDownloadStage.PERMISSION_REQUIRED
+    val effectiveIsDownloading = isDownloading || downloadProgress.stage == ApkDownloadStage.DOWNLOADING
+    val isReadyOrNeedsPerm = !effectiveIsDownloading && (
+        downloadProgress.stage == ApkDownloadStage.READY_TO_INSTALL ||
+            downloadProgress.stage == ApkDownloadStage.PERMISSION_REQUIRED
+        )
 
     Dialog(
         onDismissRequest = onDismissClick,
@@ -385,6 +388,7 @@ fun AppUpdateDialog(
 
                 Button(
                     onClick = {
+                        if (effectiveIsDownloading) return@Button
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (isReadyOrNeedsPerm) {
                             onInstallDownloadedClick()
@@ -392,7 +396,7 @@ fun AppUpdateDialog(
                             onUpdateNowClick()
                         }
                     },
-                    enabled = !isDownloading,
+                    enabled = !effectiveIsDownloading,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = TurfEmerald,
@@ -405,7 +409,7 @@ fun AppUpdateDialog(
                         .height(48.dp)
                         .testTag("app_update_now_btn")
                 ) {
-                    if (isDownloading) {
+                    if (effectiveIsDownloading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             color = PitchObsidian,
@@ -490,7 +494,7 @@ fun AppUpdateDialog(
                             .testTag("app_update_later_btn")
                     ) {
                         Text(
-                            text = if (isDownloading) "Seguir en segundo plano" else "Más tarde",
+                            text = if (effectiveIsDownloading) "Seguir en segundo plano" else "Más tarde",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

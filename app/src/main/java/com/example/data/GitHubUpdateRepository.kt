@@ -103,37 +103,62 @@ class GitHubUpdateRepository {
         }
 
         /**
-         * Returns > 0 if [remoteTag] represents a strictly newer version than [localVersionOrTag].
+         * Normaliza una cadena de versión eliminando la "v"/"V" inicial, espacios
+         * y posibles sufijos de pre-release/metadata (-rc1, +build).
+         * Ejemplo: "v1.0.25" -> "1.0.25".
+         */
+        fun normalizeVersion(version: String): String {
+            return version.trim()
+                .trimStart('v', 'V')
+                .trim()
+                .substringBefore('-')
+                .substringBefore('+')
+                .trim()
+        }
+
+        /**
+         * Compara numéricamente por segmentos (major.minor.patch...) dos versiones normalizadas.
+         * Devuelve > 0 solo si [remoteTag] es estrictamente mayor que [localVersionOrTag],
+         * < 0 si es menor, y 0 si son iguales o si alguna cadena no es numéricamente válida.
          */
         fun compareVersions(remoteTag: String, localVersionOrTag: String): Int {
             val remoteParts = extractNumericParts(remoteTag)
             val localParts = extractNumericParts(localVersionOrTag)
-            if (remoteParts.isNotEmpty() && localParts.isNotEmpty()) {
-                val maxLen = maxOf(remoteParts.size, localParts.size)
-                for (i in 0 until maxLen) {
-                    val r = remoteParts.getOrElse(i) { 0 }
-                    val l = localParts.getOrElse(i) { 0 }
-                    if (r != l) return r.compareTo(l)
-                }
+            if (remoteParts.isEmpty() || localParts.isEmpty()) {
                 return 0
             }
-            val rClean = remoteTag.trim().removePrefix("v").removePrefix("V")
-            val lClean = localVersionOrTag.trim().removePrefix("v").removePrefix("V")
-            return if (rClean.equals(lClean, ignoreCase = true)) 0 else 1
+            val maxLen = maxOf(remoteParts.size, localParts.size)
+            for (i in 0 until maxLen) {
+                val r = remoteParts.getOrElse(i) { 0 }
+                val l = localParts.getOrElse(i) { 0 }
+                if (r != l) return r.compareTo(l)
+            }
+            return 0
+        }
+
+        /**
+         * Devuelve true estrictamente cuando [remoteTag] es mayor que [installedVersionName].
+         * Nunca devuelve true si son iguales, menores o inválidas.
+         */
+        fun isStrictlyNewerVersion(remoteTag: String, installedVersionName: String): Boolean {
+            return compareVersions(remoteTag, installedVersionName) > 0
         }
 
         private fun extractNumericParts(version: String): List<Int> {
-            val core = version.trim()
-                .removePrefix("v")
-                .removePrefix("V")
-                .substringBefore('-')
-                .substringBefore('+')
+            val core = normalizeVersion(version)
             if (core.isBlank()) return emptyList()
             val segments = core.split('.')
-            val parsed = segments.mapNotNull { seg ->
-                seg.trim().takeWhile { it.isDigit() }.toIntOrNull()
+            if (segments.isEmpty()) return emptyList()
+            val parsed = ArrayList<Int>(segments.size)
+            for (rawSeg in segments) {
+                val seg = rawSeg.trim()
+                if (seg.isEmpty() || !seg.all { it.isDigit() }) {
+                    return emptyList()
+                }
+                val value = seg.toIntOrNull() ?: return emptyList()
+                parsed.add(value)
             }
-            return if (parsed.size == segments.size) parsed else emptyList()
+            return parsed
         }
     }
 
@@ -186,11 +211,20 @@ class GitHubUpdateRepository {
                     return@runCatching UpdateCheckOutcome.Failed("Sin tag_name en el Release")
                 }
 
-                val newerThanInstalled = compareVersions(tagName, installedVersionName) > 0
-                val newerThanDownloaded = lastDownloadedTag.isBlank() ||
-                    compareVersions(tagName, lastDownloadedTag) > 0
+                val newerThanInstalled = isStrictlyNewerVersion(
+                    remoteTag = tagName,
+                    installedVersionName = installedVersionName
+                )
+                if (!newerThanInstalled) {
+                    return@runCatching UpdateCheckOutcome.UpToDate(tagName)
+                }
 
-                if (!newerThanInstalled || !newerThanDownloaded) {
+                val newerThanDownloaded = lastDownloadedTag.isBlank() ||
+                    isStrictlyNewerVersion(
+                        remoteTag = tagName,
+                        installedVersionName = lastDownloadedTag
+                    )
+                if (!newerThanDownloaded) {
                     return@runCatching UpdateCheckOutcome.UpToDate(tagName)
                 }
 

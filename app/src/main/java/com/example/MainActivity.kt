@@ -720,6 +720,7 @@ fun GolMetricsApp(
                 updateInfo = pendingUpdate,
                 installedVersion = appUpdateState.installedVersion,
                 downloadProgress = appUpdateState.downloadProgress,
+                isDownloading = appUpdateState.isDownloading,
                 onUpdateNowClick = viewModel::startInAppUpdateDownload,
                 onInstallDownloadedClick = viewModel::retryInstallDownloadedApk,
                 onOpenInBrowserClick = {
