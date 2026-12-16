@@ -1027,12 +1027,9 @@ class AmericanFootballRepository {
         val targetUrl = if (forceNetwork) appendCacheBuster(url) else url
         val builder = Request.Builder()
             .url(targetUrl)
-            .header("Accept", "application/json")
         if (forceNetwork) {
             builder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-            builder.header("Cache-Control", "no-cache, no-store, must-revalidate")
-            builder.header("Pragma", "no-cache")
-            builder.header("Expires", "0")
+            builder.header("Cache-Control", "no-cache")
         }
         client.newCall(builder.build()).execute().use { response ->
             response.headers.getDate("Date")?.let { serverDate ->

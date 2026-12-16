@@ -3046,6 +3046,9 @@ class FootballViewModel(
                                 return@async
                             }
 
+                            // En datos móviles (red medida) evitar descargas pesadas en segundo plano de otros días
+                            if (TactiQNetworkClient.isMeteredNetwork()) return@async
+
                             val fetched = runCatching {
                                 if (targetSport == SportMode.AMERICAN_FOOTBALL) {
                                     americanRepository.fetchMatches(leagueSlug, opt)
@@ -3250,6 +3253,9 @@ class FootballViewModel(
     }
 
     private fun prefetchActiveLiveMatches(matches: List<FootballMatch>) {
+        // En datos móviles (isActiveNetworkMetered) omitir precargas pesadas en segundo plano
+        if (TactiQNetworkClient.isMeteredNetwork()) return
+
         val favIds = latestAlertPrefs.favoriteTeamIds
         val activeLive = matches
             .filter { it.status == MatchStatus.LIVE && !it.id.startsWith("sim_") }

@@ -90,17 +90,23 @@ class FootballRepository {
                 .filter { it.status == MatchStatus.LIVE }
                 .distinctBy { it.id }
 
+            val isMetered = TactiQNetworkClient.isMeteredNetwork()
             val activeSlugs = combinedLive.map { it.leagueSlug }
                 .filter { it != "all" }
                 .distinct()
-            val standingsDeferred = activeSlugs.map { slug ->
-                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+            val standingsMap = if (isMetered) {
+                activeSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }
+            } else {
+                val standingsDeferred = activeSlugs.map { slug ->
+                    async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+                }
+                standingsDeferred.awaitAll().toMap()
             }
-            val standingsMap = standingsDeferred.awaitAll().toMap()
 
+            val maxSummaryHydration = if (isMetered) 3 else 8
             val hydratedLive = combinedLive.mapIndexed { idx, match ->
                 async(Dispatchers.IO) {
-                    val liveSummary = if (idx < 8) {
+                    val liveSummary = if (idx < maxSummaryHydration) {
                         runCatching {
                             val slug = match.leagueSlug.takeIf { it != "all" } ?: "all"
                             val url = "$BASE_SITE_URL/$slug/summary?event=${match.id}"
@@ -349,14 +355,19 @@ class FootballRepository {
             // Strictly filter by local calendar day & status so off-season/default scoreboards never leak stale dates
             val allMatches = filterMatchesForDateOption(rawMatches, dateOption)
 
-            // Fetch standings for active leagues found first (so every league playing today gets standings)
-            val standingsSlugs = (allMatches.map { it.leagueSlug } + targetSlugs)
+            // En datos móviles (red medida) evitar descargas pesadas extra de tablas para mostrar partidos al instante
+            val isMetered = TactiQNetworkClient.isMeteredNetwork()
+            val standingsSlugs = allMatches.map { it.leagueSlug }
                 .filter { it.isNotBlank() && it != "all" && !it.startsWith("ext_") }
                 .distinct()
-                .take(28)
-            val standingsMap = standingsSlugs.map { slug ->
-                async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
-            }.awaitAll().toMap()
+                .take(16)
+            val standingsMap = if (isMetered) {
+                standingsSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }
+            } else {
+                standingsSlugs.map { slug ->
+                    async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
+                }.awaitAll().toMap()
+            }
 
             // Enrich predictions with real league standings
             val enriched = allMatches.map { match ->
@@ -3987,12 +3998,9 @@ class FootballRepository {
         val targetUrl = if (forceNetwork) appendCacheBuster(url) else url
         val builder = Request.Builder()
             .url(targetUrl)
-            .header("Accept", "application/json")
         if (forceNetwork) {
             builder.cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
-            builder.header("Cache-Control", "no-cache, no-store, must-revalidate")
-            builder.header("Pragma", "no-cache")
-            builder.header("Expires", "0")
+            builder.header("Cache-Control", "no-cache")
         }
         client.newCall(builder.build()).execute().use { response ->
             response.headers.getDate("Date")?.let { serverDate ->
