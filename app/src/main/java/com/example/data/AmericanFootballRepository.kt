@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import com.example.data.network.HttpStatusException
 import com.example.data.network.TactiQNetworkClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -186,8 +187,8 @@ class AmericanFootballRepository {
 
             val raw = results.flatMap { it.getOrDefault(emptyList()) }.distinctBy { it.id }
             val filtered = filterMatchesForDateOption(raw, dateOption)
-            val standingsMap = if (fetchStandingsOnline && !TactiQNetworkClient.isMeteredNetwork()) {
-                cleanSlugs.map { slug ->
+            val standingsMap = if (fetchStandingsOnline) {
+                cleanSlugs.take(6).map { slug ->
                     async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
                 }.awaitAll().toMap()
             } else {
@@ -1038,8 +1039,8 @@ class AmericanFootballRepository {
                 append(groupQuery)
             }
         }
-        val body = executeGet(url, forceNetwork = true)
-            ?: throw java.io.IOException("Respuesta HTTP distinta de 200 para $leagueSlug")
+        val body = executeGet(url, forceNetwork = true, throwOnHttpError = true)
+            ?: throw java.io.IOException("Respuesta HTTP vacía para $leagueSlug")
         val root = runCatching { JSONObject(body) }.getOrNull()
             ?: throw java.io.IOException("Respuesta JSON inválida para $leagueSlug")
         val events = root.optJSONArray("events") ?: return emptyList()
@@ -1064,7 +1065,11 @@ class AmericanFootballRepository {
         return "${url}${sep}_t=${System.currentTimeMillis()}"
     }
 
-    private fun executeGet(url: String, forceNetwork: Boolean = true): String? {
+    private fun executeGet(
+        url: String,
+        forceNetwork: Boolean = true,
+        throwOnHttpError: Boolean = false
+    ): String? {
         val targetUrl = if (forceNetwork) appendCacheBuster(url) else url
         val builder = Request.Builder()
             .url(targetUrl)
@@ -1078,7 +1083,10 @@ class AmericanFootballRepository {
                 hasServerClockOffset = true
             }
             if (response.code != 200) {
-                Log.w(TAG, "HTTP ${response.code} for $targetUrl")
+                Log.w(TAG, "HTTP ${response.code} ${response.message} for $targetUrl")
+                if (throwOnHttpError) {
+                    throw HttpStatusException(response.code, response.message, targetUrl)
+                }
                 return null
             }
             return response.body?.string()

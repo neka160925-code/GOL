@@ -384,11 +384,16 @@ fun MatchDetailScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (uiState.isRetryingNetwork) {
+                        val retryLabel = if (uiState.networkErrorReason.isNotBlank()) {
+                            "Reintentando red (${uiState.networkErrorReason})..."
+                        } else {
+                            "Reintentando red..."
+                        }
                         Text(
                             text = if (uiState.lastUpdatedText.isNotBlank()) {
-                                "Reintentando red... • Últ. ${uiState.lastUpdatedText}"
+                                "$retryLabel • Últ. ${uiState.lastUpdatedText}"
                             } else {
-                                "Reintentando red..."
+                                retryLabel
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = AmberGold,

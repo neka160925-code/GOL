@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import com.example.data.network.HttpStatusException
 import com.example.data.network.TactiQNetworkClient
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -331,19 +332,20 @@ class FootballRepository {
             // Strictly filter by local calendar day & status so off-season/default scoreboards never leak stale dates
             val allMatches = filterMatchesForDateOption(rawMatches, dateOption)
 
-            // En datos móviles (red medida) evitar descargas pesadas extra de tablas para mostrar partidos al instante
-            val isMetered = TactiQNetworkClient.isMeteredNetwork()
+            // Usar tablas cacheadas primero y limitar consultas extra en paralelo para evitar HTTP 429 o saturación Wi-Fi
             val standingsSlugs = allMatches.map { it.leagueSlug }
                 .filter { it.isNotBlank() && it != "all" && !it.startsWith("ext_") }
                 .distinct()
-                .take(16)
-            val standingsMap = if (isMetered) {
-                standingsSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }
-            } else {
-                standingsSlugs.map { slug ->
+            val cachedStandingsMap = standingsSlugs.associateWith { slug -> standingsCache[slug].orEmpty() }.toMutableMap()
+            val missingStandingsSlugs = standingsSlugs.filter { cachedStandingsMap[it].isNullOrEmpty() }.take(6)
+            if (missingStandingsSlugs.isNotEmpty()) {
+                missingStandingsSlugs.map { slug ->
                     async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
-                }.awaitAll().toMap()
+                }.awaitAll().forEach { (slug, rows) ->
+                    if (rows.isNotEmpty()) cachedStandingsMap[slug] = rows
+                }
             }
+            val standingsMap = cachedStandingsMap
 
             // Enrich predictions with real league standings
             val enriched = allMatches.map { match ->
@@ -426,8 +428,8 @@ class FootballRepository {
             val filtered = filterMatchesForDateOption(mergedRaw, dateOption)
 
             val activeSlugs = filtered.map { it.leagueSlug }.filter { it.isNotBlank() && it != "all" }.distinct()
-            val standingsMap = if (fetchStandingsOnline && !TactiQNetworkClient.isMeteredNetwork()) {
-                activeSlugs.take(12).map { slug ->
+            val standingsMap = if (fetchStandingsOnline) {
+                activeSlugs.take(6).map { slug ->
                     async(Dispatchers.IO) { slug to runCatching { fetchStandings(slug) }.getOrDefault(emptyList()) }
                 }.awaitAll().toMap()
             } else {
@@ -1901,8 +1903,8 @@ class FootballRepository {
     private fun fetchScoreboardForLeague(leagueSlug: String, dateRangeParam: String?): List<FootballMatch> {
         val effectiveDate = dateRangeParam?.takeIf { it.isNotBlank() } ?: espnYyyyMmDdOffset(0)
         val url = "$BASE_SITE_URL/$leagueSlug/scoreboard?dates=$effectiveDate"
-        val body = executeGet(url, forceNetwork = true)
-            ?: throw java.io.IOException("Respuesta HTTP distinta de 200 para $leagueSlug")
+        val body = executeGet(url, forceNetwork = true, throwOnHttpError = true)
+            ?: throw java.io.IOException("Respuesta HTTP vacía para $leagueSlug")
         val root = runCatching { JSONObject(body) }.getOrNull()
             ?: throw java.io.IOException("Respuesta JSON inválida para $leagueSlug")
 
@@ -3992,7 +3994,11 @@ class FootballRepository {
         return "${url}${sep}_t=${System.currentTimeMillis()}"
     }
 
-    private fun executeGet(url: String, forceNetwork: Boolean = true): String? {
+    private fun executeGet(
+        url: String,
+        forceNetwork: Boolean = true,
+        throwOnHttpError: Boolean = false
+    ): String? {
         val targetUrl = if (forceNetwork) appendCacheBuster(url) else url
         val builder = Request.Builder()
             .url(targetUrl)
@@ -4006,7 +4012,10 @@ class FootballRepository {
                 hasServerClockOffset = true
             }
             if (response.code != 200) {
-                Log.w(TAG, "HTTP ${response.code} for $targetUrl")
+                Log.w(TAG, "HTTP ${response.code} ${response.message} for $targetUrl")
+                if (throwOnHttpError) {
+                    throw HttpStatusException(response.code, response.message, targetUrl)
+                }
                 return null
             }
             return response.body?.string()

@@ -229,6 +229,7 @@ data class MatchesUiState(
     val errorMessage: String? = null,
     val lastUpdatedText: String = "",
     val isRetryingNetwork: Boolean = false,
+    val networkErrorReason: String = "",
     val isShowingCachedData: Boolean = false,
     val cachedDataTimestampText: String = "",
     val loadingQuickPreviewMatchId: String? = null,
@@ -434,6 +435,7 @@ data class MatchDetailUiState(
     val errorMessage: String? = null,
     val lastUpdatedText: String = "",
     val isRetryingNetwork: Boolean = false,
+    val networkErrorReason: String = "",
     val aiState: AiAnalysisUiState = AiAnalysisUiState.Idle,
     val playerAiStates: Map<String, PlayerAiUiState> = emptyMap(),
     val top3AiState: Top3AiUiState = Top3AiUiState.Idle,
@@ -456,6 +458,7 @@ data class LiveMatchesUiState(
     val errorMessage: String? = null,
     val lastUpdatedText: String = "",
     val isRetryingNetwork: Boolean = false,
+    val networkErrorReason: String = "",
     val isShowingCachedData: Boolean = false,
     val cachedDataTimestampText: String = "",
     val liveCardTacticalStates: Map<String, LiveTacticalUiState> = emptyMap()
@@ -1093,13 +1096,21 @@ class FootballViewModel(
         val mState = _matchesState.value
         val lState = _liveMatchesState.value
         val dState = _detailState.value
-        if (mState.isRetryingNetwork || mState.isShowingCachedData || (mState.errorMessage != null && mState.matches.isEmpty()) || mState.matches.any { it.status == MatchStatus.LIVE }) {
+        if (matchesLoadJob?.isActive != true &&
+            (mState.isRetryingNetwork || mState.isShowingCachedData || (mState.errorMessage != null && mState.matches.isEmpty()))
+        ) {
             loadMatches(showFullLoader = false, forceRefresh = true, silentBackground = true)
         }
-        if (currentRoute == ROUTE_LIVE && (lState.isRetryingNetwork || lState.isShowingCachedData || lState.errorMessage != null || lState.matches.any { it.status == MatchStatus.LIVE })) {
+        if (currentRoute == ROUTE_LIVE &&
+            liveLoadJob?.isActive != true &&
+            (lState.isRetryingNetwork || lState.isShowingCachedData || lState.errorMessage != null)
+        ) {
             loadLiveMatches(showFullLoader = false)
         }
-        if (currentRoute == ROUTE_MATCH_DETAIL && (dState.isRetryingNetwork || dState.match?.status == MatchStatus.LIVE)) {
+        if (currentRoute == ROUTE_MATCH_DETAIL &&
+            detailLoadJob?.isActive != true &&
+            dState.isRetryingNetwork
+        ) {
             refreshMatchDetailNow()
         }
     }
@@ -1118,13 +1129,14 @@ class FootballViewModel(
                 val st = _matchesState.value
                 if (st.selectedLeagueSlug != league || st.selectedDateOption != dateOpt) break
                 if (!st.isRetryingNetwork && !st.isShowingCachedData && st.errorMessage == null && st.matches.isNotEmpty()) break
-                val fetched = runCatching {
+                val fetchResult = runCatching {
                     if (targetSport == SportMode.AMERICAN_FOOTBALL) {
                         americanRepository.fetchMatches(league, dateOpt)
                     } else {
                         repository.fetchMatches(league, dateOpt)
                     }
-                }.getOrNull()
+                }
+                val fetched = fetchResult.getOrNull()
                 if (fetched != null && _selectedSport.value == targetSport) {
                     val updatedStr = nowTimeString()
                     if (fetched.isNotEmpty()) {
@@ -1149,12 +1161,21 @@ class FootballViewModel(
                             errorMessage = if (isStillOnDate) null else state.errorMessage,
                             lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
                             isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork,
+                            networkErrorReason = if (isStillOnDate) "" else state.networkErrorReason,
                             isShowingCachedData = if (isStillOnDate) false else state.isShowingCachedData,
                             cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
                         )
                     }
                     evaluatePollingState()
                     break
+                } else {
+                    val reason = TactiQNetworkClient.formatNetworkErrorReason(fetchResult.exceptionOrNull())
+                    Log.w(TAG, "Silent matches retry failed [$reason]: ${fetchResult.exceptionOrNull()?.message}")
+                    _matchesState.update { state ->
+                        if (state.selectedDateOption == dateOpt && state.selectedLeagueSlug == league) {
+                            state.copy(networkErrorReason = reason)
+                        } else state
+                    }
                 }
             }
         }
@@ -1169,33 +1190,41 @@ class FootballViewModel(
                 if (!isActive || _selectedSport.value != targetSport) break
                 val st = _liveMatchesState.value
                 if (!st.isRetryingNetwork && !st.isShowingCachedData && st.errorMessage == null) break
-                val liveList = runCatching {
+                val liveResult = runCatching {
                     if (targetSport == SportMode.AMERICAN_FOOTBALL) {
                         americanRepository.fetchLiveMatchesAllLeagues()
                     } else {
                         repository.fetchLiveMatchesAllLeagues()
                     }
-                }.getOrNull() ?: continue
+                }
+                val liveList = liveResult.getOrNull()
+                if (liveList == null) {
+                    val reason = TactiQNetworkClient.formatNetworkErrorReason(liveResult.exceptionOrNull())
+                    Log.w(TAG, "Silent live retry failed [$reason]: ${liveResult.exceptionOrNull()?.message}")
+                    _liveMatchesState.update { it.copy(networkErrorReason = reason) }
+                    continue
+                }
                 if (_selectedSport.value != targetSport) break
                 if (liveList.isNotEmpty()) {
                     matchesCacheRepository.saveLiveSnapshot(targetSport, liveList)
                     alertNotifier.evaluateLiveAlerts(liveList, alertPreferences.value)
                     syncWatchedStatusesAndService(liveList)
-                    _liveMatchesState.update {
-                        it.copy(
-                            matches = liveList,
-                            isLoading = false,
-                            isRefreshing = false,
-                            errorMessage = null,
-                            lastUpdatedText = nowTimeString(),
-                            isRetryingNetwork = false,
-                            isShowingCachedData = false,
-                            cachedDataTimestampText = ""
-                        )
-                    }
-                    evaluatePollingState()
-                    break
                 }
+                _liveMatchesState.update {
+                    it.copy(
+                        matches = liveList,
+                        isLoading = false,
+                        isRefreshing = false,
+                        errorMessage = null,
+                        lastUpdatedText = nowTimeString(),
+                        isRetryingNetwork = false,
+                        networkErrorReason = "",
+                        isShowingCachedData = false,
+                        cachedDataTimestampText = ""
+                    )
+                }
+                evaluatePollingState()
+                break
             }
         }
     }
@@ -2899,44 +2928,33 @@ class FootballViewModel(
                             errorMessage = null,
                             lastUpdatedText = nowTimeString(),
                             isRetryingNetwork = false,
+                            networkErrorReason = "",
                             isShowingCachedData = false,
                             cachedDataTimestampText = ""
                         )
                     }
                 } else {
-                    val cachedLive = matchesCacheRepository.loadLiveFallback(targetSport)
-                    if (cachedLive != null && cachedLive.matches.isNotEmpty()) {
-                        _liveMatchesState.update {
-                            it.copy(
-                                matches = cachedLive.matches,
-                                isLoading = false,
-                                isRefreshing = false,
-                                errorMessage = null,
-                                isRetryingNetwork = true,
-                                isShowingCachedData = true,
-                                cachedDataTimestampText = cachedLive.savedAtDisplay
-                            )
-                        }
-                        scheduleSilentLiveRetry(targetSport)
-                    } else {
-                        _liveMatchesState.update {
-                            it.copy(
-                                matches = emptyList(),
-                                isLoading = false,
-                                isRefreshing = false,
-                                errorMessage = null,
-                                lastUpdatedText = nowTimeString(),
-                                isRetryingNetwork = false,
-                                isShowingCachedData = false,
-                                cachedDataTimestampText = ""
-                            )
-                        }
+                    // HTTP 200 válido sin partidos en vivo activos: no activar reintentos falsos ni mostrar caché vencida.
+                    silentRetryLiveJob?.cancel()
+                    _liveMatchesState.update {
+                        it.copy(
+                            matches = emptyList(),
+                            isLoading = false,
+                            isRefreshing = false,
+                            errorMessage = null,
+                            lastUpdatedText = nowTimeString(),
+                            isRetryingNetwork = false,
+                            networkErrorReason = "",
+                            isShowingCachedData = false,
+                            cachedDataTimestampText = ""
+                        )
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error loading live matches", e)
+                val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+                Log.e(TAG, "Error loading live matches [$reason]: ${e.message}", e)
                 if (_selectedSport.value == targetSport) {
                     val cachedLive = matchesCacheRepository.loadLiveFallback(targetSport)
                     val fallbackList = _liveMatchesState.value.matches.ifEmpty { cachedLive?.matches.orEmpty() }
@@ -2945,8 +2963,9 @@ class FootballViewModel(
                             matches = fallbackList,
                             isLoading = false,
                             isRefreshing = false,
-                            errorMessage = if (fallbackList.isEmpty()) "No pudimos actualizar los partidos en vivo. Reintentando..." else null,
+                            errorMessage = if (fallbackList.isEmpty()) "No pudimos actualizar los partidos en vivo ($reason). Reintentando..." else null,
                             isRetryingNetwork = true,
+                            networkErrorReason = reason,
                             isShowingCachedData = fallbackList.isNotEmpty(),
                             cachedDataTimestampText = cachedLive?.savedAtDisplay ?: it.cachedDataTimestampText
                         )
@@ -3010,6 +3029,7 @@ class FootballViewModel(
                         errorMessage = null,
                         lastUpdatedText = nowTimeString(),
                         isRetryingNetwork = false,
+                        networkErrorReason = "",
                         isShowingCachedData = false,
                         cachedDataTimestampText = ""
                     )
@@ -3019,8 +3039,15 @@ class FootballViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Live center poll skipped: ${e.message}")
-            _liveMatchesState.update { it.copy(isRefreshing = false, isRetryingNetwork = true) }
+            val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+            Log.w(TAG, "Live center poll skipped [$reason]: ${e.message}")
+            _liveMatchesState.update {
+                it.copy(
+                    isRefreshing = false,
+                    isRetryingNetwork = true,
+                    networkErrorReason = reason
+                )
+            }
         }
     }
 
@@ -3220,6 +3247,7 @@ class FootballViewModel(
                             errorMessage = if (isStillOnDate) null else state.errorMessage,
                             lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
                             isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork,
+                            networkErrorReason = if (isStillOnDate) "" else state.networkErrorReason,
                             isShowingCachedData = if (isStillOnDate) false else state.isShowingCachedData,
                             cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
                         )
@@ -3247,7 +3275,8 @@ class FootballViewModel(
                             isRefreshing = if (isStillOnDate) false else state.isRefreshing,
                             errorMessage = if (isStillOnDate) null else state.errorMessage,
                             lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
-                            isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork
+                            isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork,
+                            networkErrorReason = if (isStillOnDate) "" else state.networkErrorReason
                         )
                     }
                     launchSecondaryLeaguesPhase2(
@@ -3260,57 +3289,37 @@ class FootballViewModel(
                     )
                     preloadAdjacentQuickDays(targetSport, league)
                 } else {
-                    val cached = matchesCacheRepository.loadMatches(targetSport, league, dateOpt)
-                    if (cached != null && cached.matches.isNotEmpty()) {
-                        storeDayInMemory(targetSport, league, dateOpt, cached.matches, cached.savedAtDisplay)
-                        _matchesState.update { state ->
-                            val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == league
-                            state.copy(
-                                matches = if (isStillOnDate) cached.matches else state.matches,
-                                matchesByDate = if (state.selectedLeagueSlug == league) {
-                                    state.matchesByDate + (dateOpt to cached.matches)
-                                } else {
-                                    state.matchesByDate
-                                },
-                                loadingDates = state.loadingDates - dateOpt,
-                                isLoading = if (isStillOnDate) false else state.isLoading,
-                                isRefreshing = if (isStillOnDate) false else state.isRefreshing,
-                                errorMessage = if (isStillOnDate) null else state.errorMessage,
-                                isRetryingNetwork = if (isStillOnDate) true else state.isRetryingNetwork,
-                                isShowingCachedData = if (isStillOnDate) true else state.isShowingCachedData,
-                                cachedDataTimestampText = if (isStillOnDate) cached.savedAtDisplay else state.cachedDataTimestampText
-                            )
-                        }
-                        scheduleSilentMatchesRetry(targetSport, league, dateOpt)
-                    } else {
-                        storeDayInMemory(targetSport, league, dateOpt, emptyList(), updatedStr)
-                        _matchesState.update { state ->
-                            val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == league
-                            state.copy(
-                                matches = if (isStillOnDate) emptyList() else state.matches,
-                                matchesByDate = if (state.selectedLeagueSlug == league) {
-                                    state.matchesByDate + (dateOpt to emptyList())
-                                } else {
-                                    state.matchesByDate
-                                },
-                                loadingDates = state.loadingDates - dateOpt,
-                                errorByDate = state.errorByDate - dateOpt,
-                                isLoading = if (isStillOnDate) false else state.isLoading,
-                                isRefreshing = if (isStillOnDate) false else state.isRefreshing,
-                                errorMessage = if (isStillOnDate) null else state.errorMessage,
-                                lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
-                                isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork,
-                                isShowingCachedData = if (isStillOnDate) false else state.isShowingCachedData,
-                                cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
-                            )
-                        }
+                    // HTTP 200 válido sin partidos programados para este filtro/fecha: no activar reintento falso ni caché vencida.
+                    silentRetryMatchesJob?.cancel()
+                    storeDayInMemory(targetSport, league, dateOpt, emptyList(), updatedStr)
+                    _matchesState.update { state ->
+                        val isStillOnDate = state.selectedDateOption == dateOpt && state.selectedLeagueSlug == league
+                        state.copy(
+                            matches = if (isStillOnDate) emptyList() else state.matches,
+                            matchesByDate = if (state.selectedLeagueSlug == league) {
+                                state.matchesByDate + (dateOpt to emptyList())
+                            } else {
+                                state.matchesByDate
+                            },
+                            loadingDates = state.loadingDates - dateOpt,
+                            errorByDate = state.errorByDate - dateOpt,
+                            isLoading = if (isStillOnDate) false else state.isLoading,
+                            isRefreshing = if (isStillOnDate) false else state.isRefreshing,
+                            errorMessage = if (isStillOnDate) null else state.errorMessage,
+                            lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
+                            isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork,
+                            networkErrorReason = if (isStillOnDate) "" else state.networkErrorReason,
+                            isShowingCachedData = if (isStillOnDate) false else state.isShowingCachedData,
+                            cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
+                        )
                     }
                     preloadAdjacentQuickDays(targetSport, league)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error loading matches", e)
+                val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+                Log.e(TAG, "Error loading matches [$reason]: ${e.message}", e)
                 if (_selectedSport.value == targetSport) {
                     val cached = matchesCacheRepository.loadMatches(targetSport, league, dateOpt)
                         ?: matchesCacheRepository.loadLaunchSnapshot(targetSport, league, dateOpt)
@@ -3333,12 +3342,13 @@ class FootballViewModel(
                                 isRefreshing = false,
                                 errorMessage = null,
                                 isRetryingNetwork = true,
+                                networkErrorReason = reason,
                                 isShowingCachedData = true,
                                 cachedDataTimestampText = cached?.savedAtDisplay ?: it.cachedDataTimestampText.ifBlank { "reciente" }
                             )
                         }
                     } else {
-                        val errMsg = "Red lenta o sin conexión. Reintentando automáticamente en segundo plano..."
+                        val errMsg = "Red lenta o sin conexión ($reason). Reintentando automáticamente en segundo plano..."
                         _matchesState.update {
                             it.copy(
                                 loadingDates = it.loadingDates - dateOpt,
@@ -3347,6 +3357,7 @@ class FootballViewModel(
                                 isRefreshing = false,
                                 errorMessage = if (it.selectedDateOption == dateOpt) errMsg else it.errorMessage,
                                 isRetryingNetwork = true,
+                                networkErrorReason = reason,
                                 isShowingCachedData = false
                             )
                         }
@@ -3578,6 +3589,7 @@ class FootballViewModel(
                         isRefreshing = if (isStillOnDate) false else state.isRefreshing,
                         lastUpdatedText = if (isStillOnDate) updatedStr else state.lastUpdatedText,
                         isRetryingNetwork = if (isStillOnDate) false else state.isRetryingNetwork,
+                        networkErrorReason = if (isStillOnDate) "" else state.networkErrorReason,
                         isShowingCachedData = if (isStillOnDate) false else state.isShowingCachedData,
                         cachedDataTimestampText = if (isStillOnDate) "" else state.cachedDataTimestampText
                     )
@@ -3666,6 +3678,7 @@ class FootballViewModel(
                                 },
                                 lastUpdatedText = if (isStillOnDate) updatedStr else it.lastUpdatedText,
                                 isRetryingNetwork = if (isStillOnDate) false else it.isRetryingNetwork,
+                                networkErrorReason = if (isStillOnDate) "" else it.networkErrorReason,
                                 isShowingCachedData = if (isStillOnDate) false else it.isShowingCachedData,
                                 cachedDataTimestampText = if (isStillOnDate) "" else it.cachedDataTimestampText
                             )
@@ -3677,8 +3690,14 @@ class FootballViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Background list poll failed: ${e.message}")
-                    _matchesState.update { it.copy(isRetryingNetwork = true) }
+                    val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+                    Log.w(TAG, "Background list poll failed [$reason]: ${e.message}")
+                    _matchesState.update {
+                        it.copy(
+                            isRetryingNetwork = true,
+                            networkErrorReason = reason
+                        )
+                    }
                 }
             }
         }
@@ -3991,7 +4010,8 @@ class FootballViewModel(
                             isLiveRefreshing = false,
                             errorMessage = null,
                             lastUpdatedText = nowTimeString(),
-                            isRetryingNetwork = false
+                            isRetryingNetwork = false,
+                            networkErrorReason = ""
                         )
                     }
                     if (countConfirmedLineupSides(merged) > prevConfirmedSides) {
@@ -3999,13 +4019,27 @@ class FootballViewModel(
                     }
                     evaluatePollingState()
                 } else {
-                    _detailState.update { it.copy(isLiveRefreshing = false, isRetryingNetwork = true) }
+                    Log.w(TAG, "Manual detail refresh returned null (sin datos)")
+                    _detailState.update {
+                        it.copy(
+                            isLiveRefreshing = false,
+                            isRetryingNetwork = true,
+                            networkErrorReason = "Sin datos"
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Manual detail refresh error", e)
-                _detailState.update { it.copy(isLiveRefreshing = false, isRetryingNetwork = true) }
+                val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+                Log.w(TAG, "Manual detail refresh error [$reason]: ${e.message}", e)
+                _detailState.update {
+                    it.copy(
+                        isLiveRefreshing = false,
+                        isRetryingNetwork = true,
+                        networkErrorReason = reason
+                    )
+                }
             }
         }
     }
@@ -4040,31 +4074,36 @@ class FootballViewModel(
                             isLoading = false,
                             isLiveRefreshing = false,
                             lastUpdatedText = nowTimeString(),
-                            isRetryingNetwork = false
+                            isRetryingNetwork = false,
+                            networkErrorReason = ""
                         )
                     }
                     if (countConfirmedLineupSides(merged) > prevConfirmedSides) {
                         reFeedAiAfterConfirmedLineups(merged.id)
                     }
                 } else {
+                    Log.w(TAG, "Initial match detail returned null (sin datos)")
                     _detailState.update { state ->
                         state.copy(
                             isLoading = false,
                             isLiveRefreshing = false,
-                            isRetryingNetwork = true
+                            isRetryingNetwork = true,
+                            networkErrorReason = "Sin datos"
                         )
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error fetching initial match detail", e)
+                val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+                Log.e(TAG, "Error fetching initial match detail [$reason]: ${e.message}", e)
                 _detailState.update {
                     it.copy(
                         isLoading = false,
                         isLiveRefreshing = false,
                         isRetryingNetwork = true,
-                        errorMessage = if (it.match == null) "Error al cargar estadísticas del partido." else null
+                        networkErrorReason = reason,
+                        errorMessage = if (it.match == null) "Error al cargar estadísticas del partido ($reason)." else null
                     )
                 }
             }
@@ -4112,20 +4151,35 @@ class FootballViewModel(
                         match = refreshed,
                         isLiveRefreshing = false,
                         lastUpdatedText = nowTimeString(),
-                        isRetryingNetwork = false
+                        isRetryingNetwork = false,
+                        networkErrorReason = ""
                     )
                 }
                 if (countConfirmedLineupSides(refreshed) > prevConfirmedSides) {
                     reFeedAiAfterConfirmedLineups(refreshed.id)
                 }
             } else {
-                _detailState.update { it.copy(isLiveRefreshing = false, isRetryingNetwork = true) }
+                Log.w(TAG, "Detail live poll returned null (sin datos)")
+                _detailState.update {
+                    it.copy(
+                        isLiveRefreshing = false,
+                        isRetryingNetwork = true,
+                        networkErrorReason = "Sin datos"
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Detail live poll skipped: ${e.message}")
-            _detailState.update { it.copy(isLiveRefreshing = false, isRetryingNetwork = true) }
+            val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+            Log.w(TAG, "Detail live poll skipped [$reason]: ${e.message}")
+            _detailState.update {
+                it.copy(
+                    isLiveRefreshing = false,
+                    isRetryingNetwork = true,
+                    networkErrorReason = reason
+                )
+            }
         }
     }
 
@@ -4158,8 +4212,15 @@ class FootballViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.w(TAG, "Detail poll skipped: ${e.message}")
-                    _detailState.update { it.copy(isLiveRefreshing = false, isRetryingNetwork = true) }
+                    val reason = TactiQNetworkClient.formatNetworkErrorReason(e)
+                    Log.w(TAG, "Detail poll skipped [$reason]: ${e.message}")
+                    _detailState.update {
+                        it.copy(
+                            isLiveRefreshing = false,
+                            isRetryingNetwork = true,
+                            networkErrorReason = reason
+                        )
+                    }
                 }
             }
         }
@@ -4191,7 +4252,8 @@ class FootballViewModel(
                 },
                 upcomingSearchMatches = if (inSearch) state.upcomingSearchMatches.map { if (it.id == updated.id) updated else it } else state.upcomingSearchMatches,
                 lastUpdatedText = nowTimeString(),
-                isRetryingNetwork = false
+                isRetryingNetwork = false,
+                networkErrorReason = ""
             )
         }
         inMemoryDayCache.entries.forEach { (key, entry) ->
@@ -4206,7 +4268,8 @@ class FootballViewModel(
             else state.copy(
                 matches = state.matches.map { if (it.id == updated.id) updated else it },
                 lastUpdatedText = nowTimeString(),
-                isRetryingNetwork = false
+                isRetryingNetwork = false,
+                networkErrorReason = ""
             )
         }
         refreshStandingsLiveVariationIfActive()

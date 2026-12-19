@@ -154,12 +154,17 @@ fun LiveMatchesScreen(
                     }
                 }
                 Spacer(Modifier.height(2.dp))
+                val retryLabel = if (uiState.networkErrorReason.isNotBlank()) {
+                    "Reintentando red (${uiState.networkErrorReason})..."
+                } else {
+                    "Reintentando red..."
+                }
                 Text(
                     text = when {
                         uiState.isRetryingNetwork && uiState.lastUpdatedText.isNotBlank() ->
-                            "Reintentando red... • Últ. ${uiState.lastUpdatedText}"
+                            "$retryLabel • Últ. ${uiState.lastUpdatedText}"
                         uiState.isRetryingNetwork ->
-                            "Reintentando red..."
+                            retryLabel
                         hasLiveNow && uiState.lastUpdatedText.isNotBlank() ->
                             "Auto-refresco (${pollSeconds}s • $networkLabel) • ${uiState.lastUpdatedText}"
                         hasLiveNow ->
